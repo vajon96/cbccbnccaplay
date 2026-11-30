@@ -13,3 +13,4 @@ export {
   type LoginMethodOption,
 } from "./AuthSessionUI";
 export { ForgotPasswordModal, type ForgotPasswordModalProps } from "./ForgotPasswordModal";
+export { CadetClaimWorkflow } from "./CadetClaimWorkflow";

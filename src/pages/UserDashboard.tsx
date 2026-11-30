@@ -1,18 +1,18 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import {
   Shield,
+  ShieldCheck,
   LogOut,
   Loader2,
   MessageSquare,
   Megaphone,
-  UserPlus,
-  ArrowRight,
-  FileText,
-  Mail,
   CheckCircle2,
   AlertTriangle,
   Award,
+  ExternalLink,
+  FileText,
+  User,
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -32,21 +32,25 @@ import { isCadetRole, normalizeRole } from "../lib/rbac";
 import { useAuth } from "../context/AuthContext";
 import { NotificationCenter } from "../components/modular/NotificationCenter";
 import { CadetProfileView } from "../components/cadet/CadetProfileView";
+import { StandardUserProfileView } from "../components/cadet/StandardUserProfileView";
+import { ProfessionalCadetProfileView } from "../components/cadet/ProfessionalCadetProfileView";
+import { UserClaimAndCompletionPanel } from "../components/cadet/UserClaimAndCompletionPanel";
+import { getDynamicProfileBundle } from "../services/cadetSystemService";
 import { CadetProfile } from "../types";
+import { DynamicProfileBundle, UserPersonalProfile } from "../types/cadetProfile";
 import { useDocumentMeta } from "../hooks/useDocumentMeta";
 import { apiFetch } from "../lib/api";
 
 export function UserDashboard() {
-  useDocumentMeta({
-    title: "Cadet Dashboard | Cox's Bazar City College BNCC Platoon",
-    description: "Manage cadet profile, QR identification, admit card, and platoon notifications.",
-  });
   const [user, setUser] = useState<CadetProfile | null>(null);
   const [portalProfile, setPortalProfile] = useState<{
     displayName?: string;
     email?: string;
     role?: string;
   } | null>(null);
+  const [profileBundle, setProfileBundle] = useState<DynamicProfileBundle | null>(null);
+  const [applicantViewMode, setApplicantViewMode] = useState<"profile" | "dossier">("dossier");
+  const [cadetViewMode, setCadetViewMode] = useState<"cadet" | "admit">("cadet");
   const [loading, setLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
@@ -66,6 +70,26 @@ export function UserDashboard() {
     logout,
   } = useAuth();
   const navigate = useNavigate();
+
+  const isCadetMode = Boolean(profileBundle?.cadetProfile);
+
+  useDocumentMeta({
+    title: isCadetMode
+      ? `${profileBundle?.cadetProfile?.fullNameEnglish || "Cadet"} Dashboard | Cox's Bazar City College BNCC`
+      : "Member Dashboard | Cox's Bazar City College BNCC Platoon",
+    description:
+      "Dynamic BNCC member & official Cadet dashboard with service records, certificates, attendance, and notifications.",
+  });
+
+  const refreshDynamicBundle = useCallback(async (uid: string) => {
+    if (!uid) return;
+    try {
+      const b = await getDynamicProfileBundle(uid);
+      if (b) setProfileBundle(b);
+    } catch {
+      // Fallback gracefully
+    }
+  }, []);
 
   useEffect(() => {
     if (authLoading) return;
@@ -92,6 +116,7 @@ export function UserDashboard() {
       : session.applicantId || (session.id && session.id !== uid ? session.id : "");
 
     if (!isImpersonating && uid) {
+      void refreshDynamicBundle(uid);
       void getDoc(doc(db, "users", uid))
         .then((uSnap) => {
           if (uSnap.exists()) {
@@ -114,6 +139,20 @@ export function UserDashboard() {
     }
 
     let unsubUser = () => {};
+    let unsubCadetDoc = () => {};
+
+    // Realtime listener on /cadet_profiles/{uid} so dashboard transforms instantly when admin designates user
+    if (!isImpersonating && uid) {
+      unsubCadetDoc = onSnapshot(
+        doc(db, "cadet_profiles", uid),
+        () => {
+          void refreshDynamicBundle(uid);
+        },
+        () => {
+          // Non-fatal if collection rule blocks read before creation
+        }
+      );
+    }
 
     if (targetApplicantId && targetApplicantId !== uid) {
       const docRef = doc(db, "applicants", targetApplicantId);
@@ -242,10 +281,19 @@ export function UserDashboard() {
 
     return () => {
       unsubUser();
+      unsubCadetDoc();
       unsubGlobal();
       unsubPersonal();
     };
-  }, [authLoading, firebaseUser?.uid, authUser?.id, authUser?.applicantId, isImpersonating, navigate]);
+  }, [
+    authLoading,
+    firebaseUser?.uid,
+    authUser?.id,
+    authUser?.applicantId,
+    isImpersonating,
+    navigate,
+    refreshDynamicBundle,
+  ]);
 
   const handleLogout = async () => {
     await logout();
@@ -274,19 +322,20 @@ export function UserDashboard() {
   };
 
   const showEmailVerifyBanner = Boolean(firebaseUser && !emailVerified && !isImpersonating);
+  const currentUid = firebaseUser?.uid || authUser?.uid || "";
 
   if (loading) {
     return (
       <div className="min-h-screen bg-[#020B18] flex flex-col items-center justify-center space-y-4">
         <Loader2 className="w-12 h-12 text-[#C5A059] animate-spin" />
         <p className="text-xs font-bold text-slate-300 uppercase tracking-widest">
-          Loading Cadet Portal...
+          Loading BNCC Portal...
         </p>
       </div>
     );
   }
 
-  if (dbError && !user) {
+  if (dbError && !user && !profileBundle) {
     return (
       <div className="min-h-screen bg-[#020B18] flex flex-col items-center justify-center p-6 text-center space-y-5">
         <div className="w-16 h-16 bg-[#C5A059]/20 border border-[#C5A059]/40 rounded-2xl flex items-center justify-center text-[#C5A059]">
@@ -316,14 +365,14 @@ export function UserDashboard() {
 
   const EmailVerificationNotice = showEmailVerifyBanner ? (
     <div className="max-w-7xl mx-auto px-4 pt-5">
-      <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start gap-3">
-          <AlertTriangle size={18} className="text-amber-300 shrink-0 mt-0.5" />
+          <AlertTriangle size={18} className="text-amber-500 shrink-0 mt-0.5" />
           <div className="space-y-0.5 text-xs">
             <p className="font-bold text-amber-200">
               আপনার ইমেইল এখনো যাচাই (Verified) হয়নি ({firebaseUser?.email})
             </p>
-            <p className="text-amber-100/80">
+            <p className="text-amber-100/85">
               অ্যাকাউন্টের নিরাপত্তা নিশ্চিত করতে আপনার ইনবক্সের ভেরিফিকেশন লিংকে ক্লিক করুন।
             </p>
             {verificationFeedback && (
@@ -349,42 +398,102 @@ export function UserDashboard() {
     </div>
   ) : null;
 
-  if (!user) {
-    const activeSession = authUser || getSession();
-    const displayName =
-      portalProfile?.displayName ||
-      activeSession?.name ||
-      firebaseUser?.displayName ||
-      "BNCC Portal Member";
-    const displayEmail =
-      portalProfile?.email || activeSession?.email || firebaseUser?.email || "";
+  const AnnouncementsBar = (
+    <AnimatePresence>
+      {notifications.filter((n) => n.type === "Announcement" || n.type === "Alert").length > 0 && (
+        <div className="max-w-7xl mx-auto px-4 pt-5">
+          <motion.div
+            initial={{ opacity: 0, y: -10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-3"
+          >
+            <div className="flex items-center gap-2 text-[#C5A059] text-xs font-black uppercase tracking-wider">
+              <Megaphone size={16} />
+              <span>Admin Announcements &amp; Notices</span>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {notifications
+                .filter((n) => n.type === "Announcement" || n.type === "Alert")
+                .slice(0, 2)
+                .map((notif: any) => (
+                  <div
+                    key={notif.id}
+                    className={`p-4 rounded-2xl border ${
+                      notif.type === "Alert"
+                        ? "bg-red-500/15 border-red-500/35 text-red-100"
+                        : "bg-[#002147] border-[#C5A059]/40 text-slate-100"
+                    }`}
+                  >
+                    <div className="flex justify-between items-center mb-1">
+                      <h4 className="text-xs font-black uppercase tracking-tight text-[#C5A059]">
+                        {notif.title}
+                      </h4>
+                      <span className="text-[10px] text-slate-300 font-bold tabular-nums">
+                        {notif.timestamp?.toDate
+                          ? notif.timestamp.toDate().toLocaleDateString()
+                          : "Notice"}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-slate-200">{notif.message}</p>
+                  </div>
+                ))}
+            </div>
+          </motion.div>
+        </div>
+      )}
+    </AnimatePresence>
+  );
 
+  // DATABASE-DRIVEN TRANSFORMATION 1: OFFICIAL BNCC CADET DASHBOARD
+  if (profileBundle?.cadetProfile && !isImpersonating) {
     return (
-      <div className="min-h-screen bg-[#020B18] text-slate-200">
-        <header className="bg-[#002147]/95 border-b border-[#C5A059]/30 sticky top-0 z-30 backdrop-blur-md">
-          <div className="max-w-7xl mx-auto px-4 h-20 flex items-center justify-between">
-            <div className="flex items-center gap-4">
-              <div className="w-11 h-11 bg-[#C5A059]/20 border border-[#C5A059]/40 rounded-2xl flex items-center justify-center text-[#C5A059]">
-                <Shield size={22} />
+      <div className="min-h-screen bg-[#F5F7FA] text-slate-900">
+        <header className="bg-[#002147] border-b border-[#C5A059]/40 sticky top-0 z-30 shadow-md text-white">
+          <div className="max-w-7xl mx-auto px-4 h-20 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-11 h-11 bg-[#C5A059]/20 border border-[#C5A059]/50 rounded-2xl flex items-center justify-center text-[#C5A059] shrink-0">
+                <ShieldCheck size={22} />
               </div>
-              <div>
-                <h1 className="text-lg font-black uppercase tracking-tight text-white">
-                  BNCC Applicant Portal
+              <div className="min-w-0">
+                <h1 className="text-base sm:text-lg font-extrabold tracking-tight truncate">
+                  BNCC Cadet Dashboard
                 </h1>
-                <p className="text-[10px] text-[#C5A059] font-extrabold uppercase tracking-widest">
-                  Portal Member Account • Unlinked
+                <p className="text-[11px] font-mono text-[#C5A059] truncate">
+                  {profileBundle.cadetProfile.cadetNumber} · {profileBundle.cadetProfile.cadetStatus}
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              {currentUid && (
+                <Link
+                  to={`/profile/${encodeURIComponent(currentUid)}`}
+                  className="hidden md:inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl text-xs font-bold text-white"
+                >
+                  <ExternalLink size={14} className="text-[#C5A059]" />
+                  <span>Profile URL</span>
+                </Link>
+              )}
+
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => setCadetViewMode((m) => (m === "cadet" ? "admit" : "cadet"))}
+                  className="min-h-[40px] px-3 py-2 bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText size={14} className="text-[#C5A059]" />
+                  <span className="hidden sm:inline">
+                    {cadetViewMode === "cadet" ? "Admission Card" : "Cadet Dashboard"}
+                  </span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => navigate("/messenger")}
-                className="min-h-[44px] p-2.5 bg-white/10 hover:bg-white/20 border border-white/15 rounded-xl text-xs font-bold text-slate-100 hover:text-white transition-all flex items-center gap-2 cursor-pointer"
-                title="Open Messenger"
+                className="min-h-[40px] p-2.5 bg-white/10 hover:bg-white/20 border border-white/15 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
               >
-                <MessageSquare size={18} className="text-[#C5A059]" />
+                <MessageSquare size={16} className="text-[#C5A059]" />
                 <span className="hidden sm:inline">Messenger</span>
               </button>
 
@@ -393,75 +502,169 @@ export function UserDashboard() {
               <button
                 type="button"
                 onClick={handleLogout}
-                className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 bg-red-500/15 text-red-300 hover:bg-red-600 hover:text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all border border-red-500/30 group cursor-pointer"
+                className="min-h-[40px] flex items-center gap-1.5 px-3.5 py-2 bg-red-500/20 text-red-200 hover:bg-red-600 hover:text-white rounded-xl text-xs font-bold border border-red-500/35 cursor-pointer"
               >
-                <LogOut size={16} className="group-hover:-translate-x-1 transition-transform" />
-                <span>Logout</span>
+                <LogOut size={15} />
+                <span className="hidden sm:inline">Logout</span>
               </button>
             </div>
           </div>
         </header>
 
-        {EmailVerificationNotice}
+        {showEmailVerifyBanner && (
+          <div className="bg-[#020B18] pb-4">{EmailVerificationNotice}</div>
+        )}
+        {AnnouncementsBar}
 
-        <main className="max-w-4xl mx-auto px-4 py-10 space-y-6">
-          <div className="bg-[#061830] border border-white/10 rounded-3xl p-8 space-y-6 shadow-2xl">
-            <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-6">
-              <div className="space-y-1">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                  Applicant Portal Account • Enrollment Pending
-                </span>
-                <h2 className="text-2xl font-black text-white pt-1">{displayName}</h2>
-                {displayEmail && (
-                  <p className="text-xs text-slate-300 flex items-center gap-1.5">
-                    <Mail size={13} className="text-[#C5A059]" />
-                    <span>{displayEmail}</span>
-                  </p>
-                )}
-              </div>
-              <Link
-                to="/enroll"
-                className="min-h-[44px] px-5 py-3 bg-[#C5A059] hover:bg-[#d6b36c] text-[#002147] font-black text-xs uppercase tracking-wider rounded-xl flex items-center gap-2 transition-all"
-              >
-                <UserPlus size={16} />
-                <span>নতুন ভর্তি আবেদন করুন</span>
-                <ArrowRight size={15} />
-              </Link>
-            </div>
-
-            <div className="p-5 rounded-2xl bg-[#020B18] border border-white/10 space-y-2 text-sm text-slate-300">
-              <p className="font-bold text-white flex items-center gap-2">
-                <FileText size={16} className="text-[#C5A059]" />
-                আপনার পোর্টাল অ্যাকাউন্টের সাথে এখনো কোনো ক্যাডেট/ভর্তি আবেদন যুক্ত নেই
-              </p>
-              <p className="text-xs leading-relaxed text-slate-400">
-                নতুন ক্যাডেট হিসেবে আবেদন করতে উপরের{" "}
-                <strong className="text-white">&ldquo;নতুন ভর্তি আবেদন করুন&rdquo;</strong> বাটনে
-                ক্লিক করুন। ইতিমধ্যে আবেদন করে থাকলে আপনার লগইন পেজ থেকে Cadet / Applicant ID
-                লিঙ্ক করতে পারবেন।
-              </p>
-            </div>
-
-            <div className="flex flex-wrap gap-3 pt-1">
-              <Link
-                to="/exam/dashboard"
-                className="min-h-[44px] inline-flex items-center px-4 py-2.5 bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl text-xs font-bold text-white transition-all"
-              >
-                Exam Portal
-              </Link>
-              <Link
-                to="/notices"
-                className="min-h-[44px] inline-flex items-center px-4 py-2.5 bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl text-xs font-bold text-white transition-all"
-              >
-                Notice Board
-              </Link>
-            </div>
+        {cadetViewMode === "admit" && user ? (
+          <div className="bg-[#020B18] py-6">
+            <CadetProfileView user={user} onProfileUpdated={(updated) => setUser(updated)} />
           </div>
-        </main>
+        ) : (
+          <div className="pb-10 space-y-6">
+            <ProfessionalCadetProfileView
+              bundle={profileBundle}
+              canEditPersonal={true}
+              onRefresh={() => refreshDynamicBundle(currentUid)}
+            />
+            <UserClaimAndCompletionPanel
+              userDisplayName={
+                profileBundle.cadetProfile.fullNameEnglish || profileBundle.user.displayName
+              }
+              userEmail={firebaseUser?.email || profileBundle.user.email}
+              showFinder={false}
+              onClaimApprovedOrUpdated={() => {
+                if (currentUid) void refreshDynamicBundle(currentUid);
+              }}
+            />
+          </div>
+        )}
       </div>
     );
   }
 
+  // DATABASE-DRIVEN TRANSFORMATION 2: STANDARD USER (NO LINKED CADET OR APPLICANT)
+  if (!user) {
+    const activeSession = authUser || getSession();
+    const fallbackBundle: DynamicProfileBundle = profileBundle || {
+      user: {
+        uid: currentUid || activeSession?.id || "user",
+        permanentUserId:
+          activeSession?.permanentUserId || `USR-${(currentUid || "MEMBER").slice(0, 10).toUpperCase()}`,
+        email: portalProfile?.email || activeSession?.email || firebaseUser?.email || "",
+        displayName:
+          portalProfile?.displayName ||
+          activeSession?.name ||
+          firebaseUser?.displayName ||
+          "BNCC Portal Member",
+        photoURL: firebaseUser?.photoURL || "",
+        role: portalProfile?.role || activeSession?.role || "user",
+        accountStatus: "Active",
+        cadetStatus: "Standard User",
+        profileUrl: currentUid ? `/profile/${currentUid}` : "/dashboard",
+      },
+      userProfile: {
+        uid: currentUid || activeSession?.id || "user",
+        permanentUserId:
+          activeSession?.permanentUserId || `USR-${(currentUid || "MEMBER").slice(0, 10).toUpperCase()}`,
+        fullNameEnglish:
+          portalProfile?.displayName ||
+          activeSession?.name ||
+          firebaseUser?.displayName ||
+          "BNCC Portal Member",
+        email: portalProfile?.email || activeSession?.email || firebaseUser?.email || "",
+        photoURL: firebaseUser?.photoURL || "",
+      },
+      cadetProfile: null,
+      serviceRecords: [],
+      rankHistory: [],
+      trainingRecords: [],
+      attendance: [],
+      certificates: [],
+      achievements: [],
+      documents: [],
+      activities: [],
+    };
+
+    const handleUpdatedStandard = (nextProfile: UserPersonalProfile) => {
+      setProfileBundle((prev) =>
+        prev
+          ? {
+              ...prev,
+              userProfile: nextProfile,
+              user: { ...prev.user, displayName: nextProfile.fullNameEnglish || prev.user.displayName },
+            }
+          : { ...fallbackBundle, userProfile: nextProfile }
+      );
+    };
+
+    return (
+      <div className="min-h-screen bg-[#F5F7FA] text-slate-900">
+        <header className="bg-[#002147] border-b border-[#C5A059]/30 sticky top-0 z-30 text-white shadow-md">
+          <div className="max-w-7xl mx-auto px-4 h-20 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-11 h-11 bg-[#C5A059]/20 border border-[#C5A059]/40 rounded-2xl flex items-center justify-center text-[#C5A059] shrink-0">
+                <User size={22} />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-base sm:text-lg font-extrabold tracking-tight truncate">
+                  Member Profile &amp; Portal
+                </h1>
+                <p className="text-[11px] font-mono text-[#C5A059] truncate">
+                  {fallbackBundle.user.permanentUserId} · {fallbackBundle.user.cadetStatus}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => navigate("/messenger")}
+                className="min-h-[40px] p-2.5 bg-white/10 hover:bg-white/20 border border-white/15 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+              >
+                <MessageSquare size={16} className="text-[#C5A059]" />
+                <span className="hidden sm:inline">Messenger</span>
+              </button>
+
+              <NotificationCenter notifications={notifications} />
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="min-h-[40px] flex items-center gap-1.5 px-3.5 py-2 bg-red-500/20 text-red-200 hover:bg-red-600 hover:text-white rounded-xl text-xs font-bold border border-red-500/35 cursor-pointer"
+              >
+                <LogOut size={15} />
+                <span className="hidden sm:inline">Logout</span>
+              </button>
+            </div>
+          </div>
+        </header>
+
+        {showEmailVerifyBanner && (
+          <div className="bg-[#020B18] pb-4">{EmailVerificationNotice}</div>
+        )}
+        {AnnouncementsBar}
+
+        {currentUid && !isImpersonating && (
+          <UserClaimAndCompletionPanel
+            userDisplayName={fallbackBundle.user.displayName}
+            userEmail={firebaseUser?.email || fallbackBundle.user.email}
+            onClaimApprovedOrUpdated={() => {
+              if (currentUid) void refreshDynamicBundle(currentUid);
+            }}
+          />
+        )}
+
+        <StandardUserProfileView
+          bundle={fallbackBundle}
+          canEdit={Boolean(currentUid && !isImpersonating)}
+          onUpdated={handleUpdatedStandard}
+        />
+      </div>
+    );
+  }
+
+  // LINKED APPLICANT (PRE-CADET DESIGNATION OR IMPERSONATED DOSSIER VIEW)
   const appStatusLower = String(user.status || "").toLowerCase();
   const isApprovedCadet =
     isOfficialCadet ||
@@ -471,31 +674,39 @@ export function UserDashboard() {
 
   return (
     <div className="min-h-screen bg-[#020B18] text-slate-200">
-      {/* Top Header */}
       <header className="bg-[#002147]/95 border-b border-[#C5A059]/30 sticky top-0 z-30 backdrop-blur-md">
-        <div className="max-w-7xl mx-auto px-4 h-20 flex items-center justify-between">
-          <div className="flex items-center gap-4">
-            <div className="w-11 h-11 bg-[#C5A059]/20 border border-[#C5A059]/40 rounded-2xl flex items-center justify-center text-[#C5A059]">
+        <div className="max-w-7xl mx-auto px-4 h-20 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-4 min-w-0">
+            <div className="w-11 h-11 bg-[#C5A059]/20 border border-[#C5A059]/40 rounded-2xl flex items-center justify-center text-[#C5A059] shrink-0">
               <Shield size={22} />
             </div>
-            <div>
-              <h1 className="text-lg font-black uppercase tracking-tight text-white">
+            <div className="min-w-0">
+              <h1 className="text-lg font-black uppercase tracking-tight text-white truncate">
                 {isApprovedCadet ? "BNCC Cadet Portal" : "BNCC Applicant Portal"}
               </h1>
-              <p className="text-[10px] text-[#C5A059] font-extrabold uppercase tracking-widest">
-                {isApprovedCadet
-                  ? "Official Inducted Cadet Profile"
-                  : "Admission Applicant Profile"}
+              <p className="text-[10px] text-[#C5A059] font-extrabold uppercase tracking-widest truncate">
+                {profileBundle?.user.permanentUserId || "Admission Applicant Profile"}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {profileBundle && !isImpersonating && (
+              <button
+                type="button"
+                onClick={() =>
+                  setApplicantViewMode((m) => (m === "dossier" ? "profile" : "dossier"))
+                }
+                className="min-h-[42px] px-3.5 py-2 bg-white/10 hover:bg-white/20 border border-white/15 rounded-xl text-xs font-bold text-white cursor-pointer"
+              >
+                {applicantViewMode === "dossier" ? "Standard User Profile" : "Admission Dossier"}
+              </button>
+            )}
+
             <button
               type="button"
               onClick={() => navigate("/messenger")}
-              className="min-h-[44px] p-2.5 bg-white/10 hover:bg-white/20 border border-white/15 rounded-xl text-xs font-bold text-slate-100 hover:text-white transition-all flex items-center gap-2 cursor-pointer"
-              title="Open Messenger"
+              className="min-h-[42px] p-2.5 bg-white/10 hover:bg-white/20 border border-white/15 rounded-xl text-xs font-bold text-slate-100 hover:text-white flex items-center gap-2 cursor-pointer"
             >
               <MessageSquare size={18} className="text-[#C5A059]" />
               <span className="hidden sm:inline">Messenger</span>
@@ -506,10 +717,10 @@ export function UserDashboard() {
             <button
               type="button"
               onClick={handleLogout}
-              className="min-h-[44px] flex items-center gap-2 px-4 py-2.5 bg-red-500/15 text-red-300 hover:bg-red-600 hover:text-white rounded-xl text-xs font-black uppercase tracking-wider transition-all border border-red-500/30 group cursor-pointer"
+              className="min-h-[42px] flex items-center gap-2 px-4 py-2 bg-red-500/15 text-red-300 hover:bg-red-600 hover:text-white rounded-xl text-xs font-black uppercase tracking-wider border border-red-500/30 cursor-pointer"
             >
-              <LogOut size={16} className="group-hover:-translate-x-1 transition-transform" />
-              <span>Logout</span>
+              <LogOut size={16} />
+              <span className="hidden sm:inline">Logout</span>
             </button>
           </div>
         </div>
@@ -517,7 +728,6 @@ export function UserDashboard() {
 
       {EmailVerificationNotice}
 
-      {/* Account Classification Banner (Applicant vs Inducted Cadet) */}
       <div className="max-w-7xl mx-auto px-4 pt-5">
         <div
           className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
@@ -537,15 +747,15 @@ export function UserDashboard() {
             <div className="text-xs">
               <p className="font-bold text-white">
                 {isApprovedCadet
-                  ? "অনুমোদিত ক্যাডেট স্ট্যাটাস (Official BNCC Cadet)"
+                  ? "ভর্তি আবেদন অনুমোদিত (Pending Official Cadet Designation)"
                   : appStatusLower === "rejected"
                   ? "আবেদন স্ট্যাটাস: বাতিলকৃত (Applicant Account)"
                   : "আবেদনকারী স্ট্যাটাস: যাচাইয়ের অপেক্ষায় (Pending Applicant)"}
               </p>
               <p className="text-slate-300 mt-0.5">
                 {isApprovedCadet
-                  ? "আপনার ভর্তি আবেদন অনুমোদিত হয়েছে; পূর্ণাঙ্গ ক্যাডেট প্রোফাইল, QR আইডি ও মেসেঞ্জার সক্রিয় রয়েছে।"
-                  : "আপনার আবেদন এখনো অ্যাডমিন অনুমোদনের অপেক্ষায় রয়েছে। অনুমোদন সম্পন্ন হলে ক্যাডেট রোল ও পূর্ণাঙ্গ সুযোগ সক্রিয় হবে।"}
+                  ? "অ্যাডমিন প্যানেল থেকে অফিসিয়াল Cadet Number নির্ধারণ করার সাথে সাথেই আপনার প্রোফাইল পূর্ণাঙ্গ BNCC Cadet Dashboard-এ রূপান্তরিত হবে।"
+                  : "আপনার আবেদন অ্যাডমিন অনুমোদনের অপেক্ষায় রয়েছে। অনুমোদন ও ক্যাডেট নম্বর যুক্ত হলে পূর্ণাঙ্গ ক্যাডেট ড্যাশবোর্ড সক্রিয় হবে।"}
               </p>
             </div>
           </div>
@@ -558,64 +768,35 @@ export function UserDashboard() {
                 : "bg-amber-500/20 text-amber-300 border border-amber-500/40"
             }`}
           >
-            {isApprovedCadet ? "CADET • APPROVED" : `APPLICANT • ${user.status || "Pending"}`}
+            {isApprovedCadet ? "APPLICANT • APPROVED" : `APPLICANT • ${user.status || "Pending"}`}
           </span>
         </div>
       </div>
 
-      {/* Admin Broadcast Announcements Bar */}
-      <AnimatePresence>
-        {notifications.filter((n) => n.type === "Announcement" || n.type === "Alert").length > 0 && (
-          <div className="max-w-7xl mx-auto px-4 pt-6">
-            <motion.div
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              className="space-y-3"
-            >
-              <div className="flex items-center gap-2 text-[#C5A059] text-xs font-black uppercase tracking-wider">
-                <Megaphone size={16} />
-                <span>Admin Announcements &amp; Notices</span>
-              </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {notifications
-                  .filter((n) => n.type === "Announcement" || n.type === "Alert")
-                  .slice(0, 2)
-                  .map((notif: any) => (
-                    <div
-                      key={notif.id}
-                      className={`p-4 rounded-2xl border ${
-                        notif.type === "Alert"
-                          ? "bg-red-500/10 border-red-500/30 text-red-200"
-                          : "bg-[#C5A059]/10 border-[#C5A059]/30 text-amber-100"
-                      } relative overflow-hidden`}
-                    >
-                      <div className="flex justify-between items-center mb-1">
-                        <h4
-                          className={`text-xs font-black uppercase tracking-tight ${
-                            notif.type === "Alert" ? "text-red-300" : "text-[#C5A059]"
-                          }`}
-                        >
-                          {notif.title}
-                        </h4>
-                        <span className="text-[10px] text-slate-300 font-bold tabular-nums">
-                          {notif.timestamp?.toDate
-                            ? notif.timestamp.toDate().toLocaleDateString()
-                            : "Notice"}
-                        </span>
-                      </div>
-                      <p className="text-xs leading-relaxed text-slate-200">{notif.message}</p>
-                    </div>
-                  ))}
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {AnnouncementsBar}
 
-      {/* Main Cadet Profile Dashboard View */}
-      <div className="py-6">
-        <CadetProfileView user={user} onProfileUpdated={(updated) => setUser(updated)} />
-      </div>
+      {applicantViewMode === "profile" && profileBundle ? (
+        <div className="bg-[#F5F7FA] mt-6 pb-8">
+          <UserClaimAndCompletionPanel
+            userDisplayName={profileBundle.user.displayName}
+            userEmail={firebaseUser?.email || profileBundle.user.email}
+            onClaimApprovedOrUpdated={() => {
+              if (currentUid) void refreshDynamicBundle(currentUid);
+            }}
+          />
+          <StandardUserProfileView
+            bundle={profileBundle}
+            canEdit={!isImpersonating}
+            onUpdated={(nextProfile) =>
+              setProfileBundle((prev) => (prev ? { ...prev, userProfile: nextProfile } : null))
+            }
+          />
+        </div>
+      ) : (
+        <div className="py-6">
+          <CadetProfileView user={user} onProfileUpdated={(updated) => setUser(updated)} />
+        </div>
+      )}
     </div>
   );
 }

@@ -2,7 +2,7 @@ import { Link, useLocation } from "react-router-dom";
 import {
   Menu, X, Home, Users, Image as ImageIcon, Medal, UserPlus,
   MessageCircle, LogIn, FileText, BookOpen, Info, Activity,
-  Phone, Bell, Globe, LayoutDashboard, ChevronDown, QrCode
+  Phone, Bell, Globe, LayoutDashboard, ChevronDown, QrCode, ShieldCheck
 } from "lucide-react";
 import { useState, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
@@ -68,6 +68,7 @@ export function Navbar() {
     { name: t("navGuide"), path: "/how-to-become-cadet", icon: BookOpen },
     { name: t("navOfflineForm"), path: "/offline-application", icon: FileText },
     { name: t("navQrScan"), path: "/qr-scan", icon: QrCode },
+    { name: "Verify Cadet", path: "/verify-cadet", icon: ShieldCheck },
     { name: t("navContact"), path: "/contact", icon: Phone },
   ];
 

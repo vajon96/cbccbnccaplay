@@ -121,6 +121,12 @@ const AdminQrDashboard = lazyWithRetry(() =>
 const PublicQrScan = lazyWithRetry(() =>
   import("./pages/PublicQrScan").then((m) => ({ default: m.PublicQrScan }))
 );
+const ProfilePage = lazyWithRetry(() =>
+  import("./pages/ProfilePage").then((m) => ({ default: m.ProfilePage }))
+);
+const CadetVerifyPage = lazyWithRetry(() =>
+  import("./pages/CadetVerifyPage").then((m) => ({ default: m.CadetVerifyPage }))
+);
 const OfflineApplicationPublicPage = lazyWithRetry(() =>
   import("./pages/OfflineApplicationPublicPage").then((m) => ({
     default: m.OfflineApplicationPublicPage,
@@ -204,6 +210,8 @@ export default function App() {
                     <Route path="/notice-board" element={<NoticeBoardPage />} />
                     <Route path="/contact" element={<ContactPage />} />
                     <Route path="/qr-scan" element={<PublicQrScan />} />
+                    <Route path="/verify-cadet" element={<CadetVerifyPage />} />
+                    <Route path="/verify-cadet/:queryId" element={<CadetVerifyPage />} />
                     <Route path="/offline-application" element={<OfflineApplicationPublicPage />} />
                     <Route path="/offline-form" element={<OfflineApplicationPublicPage />} />
                     <Route path="/admin" element={<Login />} />
@@ -215,6 +223,14 @@ export default function App() {
                       element={
                         <ProtectedRoute>
                           <UserDashboard />
+                        </ProtectedRoute>
+                      }
+                    />
+                    <Route
+                      path="/profile/:userId"
+                      element={
+                        <ProtectedRoute>
+                          <ProfilePage />
                         </ProtectedRoute>
                       }
                     />
@@ -313,6 +329,7 @@ export default function App() {
                         </ProtectedRoute>
                       }
                     />
+                    <Route path="*" element={<Home />} />
                   </Routes>
                 </Suspense>
               </main>

@@ -7,6 +7,7 @@ import crypto from "crypto";
 import bcrypt from "bcryptjs";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
+import { registerCentralCadetRoutes } from "./src/server/centralCadetRoutes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -101,6 +102,7 @@ const STAFF_AUTH_FILE = path.join(DATA_ROOT_DIR, "staff-auth.json");
 const QR_TOKENS_FILE = path.join(DATA_ROOT_DIR, "qr-tokens.json");
 const PASSWORD_RESETS_FILE = path.join(DATA_ROOT_DIR, "password-resets.json");
 const SECURITY_AUDIT_FILE = path.join(DATA_ROOT_DIR, "security-audit.json");
+const CADET_SYSTEM_FILE = path.join(DATA_ROOT_DIR, "cadet-system.json");
 
 // Ephemeral cryptographic secret generated per process boot when SESSION_SECRET env var is unset
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString("hex");
@@ -580,8 +582,16 @@ async function resolveRequestSession(req: express.Request): Promise<ServerSessio
     resolvedName = staffMatch.name || resolvedName;
     resolvedPermissions = staffMatch.permissions;
   } else {
+    const cadetStore = readCadetSystemStore();
+    const activeCadet = cadetStore.cadetProfiles.find(
+      (cp: any) => cp.userId === claims.sub && cp.cadetStatus === "Active Cadet"
+    );
     const matchedApp = readStoredApplicants().find((a) => a.ownerUid === claims.sub);
-    if (matchedApp) {
+    if (activeCadet) {
+      resolvedRole = "cadet";
+      resolvedName = activeCadet.fullNameEnglish || activeCadet.fullNameBangla || resolvedName;
+      resolvedReg = activeCadet.cadetNumber || matchedApp?.registrationNumber;
+    } else if (matchedApp) {
       const st = String(matchedApp.status || "").toLowerCase();
       resolvedRole = st === "approved" || st === "joined" || matchedApp.role === "cadet" ? "cadet" : "user";
       resolvedName = matchedApp.fullNameEnglish || matchedApp.fullNameBangla || resolvedName;
@@ -652,8 +662,16 @@ app.post("/api/auth/firebase", rateLimit(10 * 60 * 1000, 40), async (req, res) =
       derivedName = staffMatch.name || derivedName;
       derivedPermissions = staffMatch.permissions;
     } else {
+      const cadetStore = readCadetSystemStore();
+      const activeCadet = cadetStore.cadetProfiles.find(
+        (cp: any) => cp.userId === claims.sub && cp.cadetStatus === "Active Cadet"
+      );
       const matchedApp = readStoredApplicants().find((a) => a.ownerUid === claims.sub);
-      if (matchedApp) {
+      if (activeCadet) {
+        derivedRole = "cadet";
+        derivedName = activeCadet.fullNameEnglish || activeCadet.fullNameBangla || derivedName;
+        derivedReg = activeCadet.cadetNumber || matchedApp?.registrationNumber;
+      } else if (matchedApp) {
         const st = String(matchedApp.status || "").toLowerCase();
         derivedRole = st === "approved" || st === "joined" || matchedApp.role === "cadet" ? "cadet" : "user";
         derivedId = matchedApp.id;
@@ -764,8 +782,16 @@ app.post("/api/auth/session-sync", rateLimit(10 * 60 * 1000, 60), async (req, re
       safeRole = existingSession.role;
       safePermissions = existingSession.permissions;
     } else {
+      const cadetStore = readCadetSystemStore();
+      const activeCadet = cadetStore.cadetProfiles.find(
+        (cp: any) => cp.userId === claims.sub && cp.cadetStatus === "Active Cadet"
+      );
       const matchedApp = readStoredApplicants().find((a) => a.ownerUid === claims.sub);
-      if (matchedApp) {
+      if (activeCadet) {
+        safeRole = "cadet";
+        safeId = claims.sub;
+        safeReg = activeCadet.cadetNumber;
+      } else if (matchedApp) {
         const st = String(matchedApp.status || "").toLowerCase();
         safeRole = st === "approved" || st === "joined" || matchedApp.role === "cadet" ? "cadet" : "user";
         safeId = matchedApp.id;
@@ -4511,6 +4537,1349 @@ app.get("/api/exam/health", (_req, res) => {
   res.json({ status: "ok", module: "Examination System", timestamp: new Date().toISOString() });
 });
 
+// =========================================================================
+// DYNAMIC USER PROFILE & BNCC CADET PROFILE MANAGEMENT API
+// =========================================================================
+
+interface CadetSystemStore {
+  users: any[];
+  userProfiles: any[];
+  cadetProfiles: any[];
+  serviceRecords: any[];
+  rankHistory: any[];
+  trainingRecords: any[];
+  attendance: any[];
+  certificates: any[];
+  achievements: any[];
+  documents: any[];
+  activities: any[];
+  orgConfig: {
+    id: string;
+    wings: string[];
+    regiments: string[];
+    battalions: string[];
+    companies: string[];
+    institutions: string[];
+    platoons: string[];
+    ranks: string[];
+    appointments: string[];
+    updatedAt?: string;
+    updatedBy?: string;
+  };
+  auditLogs: any[];
+}
+
+function defaultCadetOrgConfig() {
+  return {
+    id: "global",
+    wings: ["Army", "Navy", "Air"],
+    regiments: [
+      "Karnaphuli Regiment",
+      "Ramna Regiment",
+      "Sundarban Regiment",
+      "Mainamati Regiment",
+      "Mahasthangarh Regiment",
+    ],
+    battalions: [
+      "15 BNCC Battalion",
+      "14 BNCC Battalion",
+      "16 BNCC Battalion",
+      "17 BNCC Battalion",
+    ],
+    companies: ["A Company", "B Company", "C Company", "D Company", "E Company"],
+    institutions: [
+      "Cox's Bazar City College",
+      "Cox's Bazar Government College",
+      "Cox's Bazar Government Mohila College",
+    ],
+    platoons: [
+      "Cox's Bazar City College Mixed Platoon",
+      "Cox's Bazar City College Male Platoon",
+      "Cox's Bazar City College Female Platoon",
+    ],
+    ranks: [
+      "Cadet",
+      "Lance Corporal",
+      "Corporal",
+      "Sergeant",
+      "Cadet Under Officer (CUO)",
+      "Cadet Adjutant",
+      "Cadet Senior Under Officer",
+    ],
+    appointments: [
+      "General Cadet",
+      "Squad Leader",
+      "Section Commander",
+      "Platoon Quartermaster",
+      "Platoon Sergeant",
+      "Platoon Senior Cadet",
+      "Drill Coordinator",
+      "Flag Bearer",
+    ],
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function emptyCadetSystemStore(): CadetSystemStore {
+  return {
+    users: [],
+    userProfiles: [],
+    cadetProfiles: [],
+    serviceRecords: [],
+    rankHistory: [],
+    trainingRecords: [],
+    attendance: [],
+    certificates: [],
+    achievements: [],
+    documents: [],
+    activities: [],
+    orgConfig: defaultCadetOrgConfig(),
+    auditLogs: [],
+  };
+}
+
+function readCadetSystemStore(): CadetSystemStore {
+  const fallback = emptyCadetSystemStore();
+  try {
+    if (!fs.existsSync(CADET_SYSTEM_FILE)) return fallback;
+    const raw = fs.readFileSync(CADET_SYSTEM_FILE, "utf8");
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return fallback;
+    return {
+      users: Array.isArray(parsed.users) ? parsed.users : [],
+      userProfiles: Array.isArray(parsed.userProfiles) ? parsed.userProfiles : [],
+      cadetProfiles: Array.isArray(parsed.cadetProfiles) ? parsed.cadetProfiles : [],
+      serviceRecords: Array.isArray(parsed.serviceRecords) ? parsed.serviceRecords : [],
+      rankHistory: Array.isArray(parsed.rankHistory) ? parsed.rankHistory : [],
+      trainingRecords: Array.isArray(parsed.trainingRecords) ? parsed.trainingRecords : [],
+      attendance: Array.isArray(parsed.attendance) ? parsed.attendance : [],
+      certificates: Array.isArray(parsed.certificates) ? parsed.certificates : [],
+      achievements: Array.isArray(parsed.achievements) ? parsed.achievements : [],
+      documents: Array.isArray(parsed.documents) ? parsed.documents : [],
+      activities: Array.isArray(parsed.activities) ? parsed.activities : [],
+      orgConfig:
+        parsed.orgConfig && typeof parsed.orgConfig === "object"
+          ? { ...defaultCadetOrgConfig(), ...parsed.orgConfig }
+          : defaultCadetOrgConfig(),
+      auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function writeCadetSystemStore(store: CadetSystemStore) {
+  fs.mkdirSync(DATA_ROOT_DIR, { recursive: true });
+  fs.writeFileSync(CADET_SYSTEM_FILE, JSON.stringify(store, null, 2), "utf8");
+}
+
+function makePermanentUserId(uid: string): string {
+  const clean = String(uid || "")
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .toUpperCase();
+  if (!clean) return `USR-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+  return `USR-${clean.slice(0, 8)}`;
+}
+
+function makeCadetSystemAuditEntry(params: {
+  actor: ServerSessionUser;
+  action: string;
+  targetUserId?: string;
+  targetCadetNumber?: string;
+  details: string;
+  beforeState?: Record<string, any>;
+  afterState?: Record<string, any>;
+}) {
+  return {
+    id: `aud_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    actorUid: params.actor.uid || params.actor.id,
+    actorName: params.actor.name || params.actor.email || "Administrator",
+    actorRole: params.actor.role,
+    action: params.action,
+    targetUserId: params.targetUserId,
+    targetCadetNumber: params.targetCadetNumber,
+    details: params.details,
+    beforeState: params.beforeState,
+    afterState: params.afterState,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+function buildPublicCadetProjection(cadet: any) {
+  if (!cadet) return null;
+  const approvedPhoto = Boolean(cadet.publicPhotoApproved) ? cadet.photoUrl || "" : "";
+  return {
+    id: cadet.publicVerificationId || cadet.cadetNumber,
+    cadetProfileId: cadet.id || cadet.userId,
+    publicVerificationId: cadet.publicVerificationId || cadet.cadetNumber,
+    cadetNumber: cadet.cadetNumber,
+    fullNameEnglish: cadet.fullNameEnglish,
+    fullNameBangla: cadet.fullNameBangla || "",
+    photoUrl: approvedPhoto,
+    publicPhotoApproved: Boolean(cadet.publicPhotoApproved),
+    wing: cadet.wing,
+    regiment: cadet.regiment,
+    battalion: cadet.battalion,
+    company: cadet.company,
+    institution: cadet.institution,
+    platoon: cadet.platoon,
+    currentRank: cadet.currentRank,
+    currentAppointment: cadet.currentAppointment || "",
+    cadetStatus: cadet.cadetStatus,
+    verificationStatus: cadet.verificationStatus || "Verified",
+    joiningDate: cadet.joiningDate || "",
+    endDate: cadet.endDate || "",
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+const VALID_CADET_STATUSES = new Set([
+  "Standard User",
+  "Applicant",
+  "Pending Cadet Verification",
+  "Active Cadet",
+  "Ex-Cadet",
+  "Suspended",
+  "Inactive",
+]);
+
+app.get("/api/cadet-system/org-config", (_req, res) => {
+  const store = readCadetSystemStore();
+  return res.json({ config: store.orgConfig });
+});
+
+app.put("/api/cadet-system/org-config", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const store = readCadetSystemStore();
+  const body = req.body || {};
+  const cleanList = (arr: unknown, fallback: string[]) =>
+    Array.isArray(arr)
+      ? arr
+          .map((item) => safeCleanText(item, 140))
+          .filter(Boolean)
+          .slice(0, 60)
+      : fallback;
+  store.orgConfig = {
+    id: "global",
+    wings: cleanList(body.wings, store.orgConfig.wings),
+    regiments: cleanList(body.regiments, store.orgConfig.regiments),
+    battalions: cleanList(body.battalions, store.orgConfig.battalions),
+    companies: cleanList(body.companies, store.orgConfig.companies),
+    institutions: cleanList(body.institutions, store.orgConfig.institutions),
+    platoons: cleanList(body.platoons, store.orgConfig.platoons),
+    ranks: cleanList(body.ranks, store.orgConfig.ranks),
+    appointments: cleanList(body.appointments, store.orgConfig.appointments),
+    updatedAt: new Date().toISOString(),
+    updatedBy: actor.name || actor.email || actor.id,
+  };
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "ORG_CONFIG_UPDATED",
+      details: "Updated BNCC organizational lists (wings/regiments/battalions/ranks/appointments).",
+    })
+  );
+  store.auditLogs = store.auditLogs.slice(0, 1000);
+  writeCadetSystemStore(store);
+  return res.json({ success: true, config: store.orgConfig });
+});
+
+app.post("/api/cadet-system/users/sync", requireAuth(), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const session = (req as any).serverUser as ServerSessionUser;
+  const uid = safeCleanText(session.uid || session.id, 128);
+  if (!uid) {
+    return res.status(400).json({ error: "Invalid user identity" });
+  }
+  const body = req.body || {};
+  const store = readCadetSystemStore();
+  const existingIdx = store.users.findIndex((u) => u.uid === uid);
+  const existingUser = existingIdx >= 0 ? store.users[existingIdx] : null;
+  const linkedCadet = store.cadetProfiles.find((c) => c.userId === uid);
+  const permId = existingUser?.permanentUserId || makePermanentUserId(uid);
+
+  const syncedUser = {
+    uid,
+    permanentUserId: permId,
+    email: safeCleanText(body.email || session.email || existingUser?.email || "", 160),
+    displayName: safeCleanText(
+      body.displayName || session.name || existingUser?.displayName || "BNCC Member",
+      160
+    ),
+    photoURL:
+      typeof body.photoURL === "string" && body.photoURL.length <= 500000
+        ? body.photoURL
+        : existingUser?.photoURL || "",
+    phone: safeCleanText(body.phone || existingUser?.phone || "", 32),
+    role: linkedCadet?.cadetStatus === "Active Cadet" ? "cadet" : existingUser?.role || session.role || "user",
+    accountStatus: existingUser?.accountStatus || "Active",
+    isActive: existingUser?.isActive !== false,
+    cadetStatus: linkedCadet?.cadetStatus || existingUser?.cadetStatus || "Standard User",
+    cadetProfileId: linkedCadet?.id || existingUser?.cadetProfileId || "",
+    cadetNumber: linkedCadet?.cadetNumber || existingUser?.cadetNumber || "",
+    profileUrl: `/profile/${uid}`,
+    applicantId: safeCleanText(body.applicantId || existingUser?.applicantId || "", 64),
+    registrationNumber: safeCleanText(
+      body.registrationNumber || existingUser?.registrationNumber || "",
+      64
+    ),
+    emailVerified: Boolean(body.emailVerified ?? existingUser?.emailVerified),
+    provider: safeCleanText(body.provider || existingUser?.provider || "password", 40),
+    createdAt: existingUser?.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+    lastLoginAt: new Date().toISOString(),
+  };
+
+  if (existingIdx >= 0) {
+    store.users[existingIdx] = syncedUser;
+  } else {
+    store.users.unshift(syncedUser);
+  }
+
+  const profIdx = store.userProfiles.findIndex((p) => p.uid === uid);
+  if (profIdx < 0) {
+    store.userProfiles.unshift({
+      uid,
+      permanentUserId: permId,
+      fullNameEnglish: syncedUser.displayName,
+      fullNameBangla: safeCleanText(body.fullNameBangla || "", 160),
+      email: syncedUser.email,
+      phone: syncedUser.phone,
+      photoURL: syncedUser.photoURL,
+      institution: safeCleanText(body.institution || "Cox's Bazar City College", 180),
+      skills: { leadership: "", communication: "", computer: "", firstAid: "", other: [] },
+      updatedAt: new Date().toISOString(),
+    });
+  }
+
+  writeCadetSystemStore(store);
+  return res.json({ success: true, user: syncedUser });
+});
+
+app.get("/api/cadet-system/users", requireAuth(FULL_ADMIN_ROLES), (_req, res) => {
+  const store = readCadetSystemStore();
+  const applicants = readStoredApplicants();
+  const userMap = new Map<string, any>();
+
+  for (const u of store.users) {
+    if (u?.uid) userMap.set(u.uid, { ...u });
+  }
+
+  // Merge any applicant-backed users so admins can search and designate from one unified list
+  for (const appRecord of applicants) {
+    const uid = String(appRecord.ownerUid && appRecord.ownerUid !== "public_applicant" ? appRecord.ownerUid : appRecord.id);
+    if (!uid) continue;
+    const prev = userMap.get(uid);
+    const linkedCadet = store.cadetProfiles.find((c) => c.userId === uid);
+    userMap.set(uid, {
+      uid,
+      permanentUserId: prev?.permanentUserId || makePermanentUserId(uid),
+      email: prev?.email || appRecord.studentEmail || "",
+      displayName: prev?.displayName || appRecord.fullNameEnglish || appRecord.fullNameBangla || "Applicant",
+      fullNameBangla: appRecord.fullNameBangla || prev?.fullNameBangla || "",
+      phone: prev?.phone || appRecord.studentPhone || "",
+      photoURL: prev?.photoURL || appRecord.photo || "",
+      role: linkedCadet?.cadetStatus === "Active Cadet" ? "cadet" : prev?.role || appRecord.role || "user",
+      accountStatus: prev?.accountStatus || appRecord.accountStatus || "Active",
+      cadetStatus:
+        linkedCadet?.cadetStatus ||
+        prev?.cadetStatus ||
+        (String(appRecord.status || "").toLowerCase() === "approved" ? "Pending Cadet Verification" : "Applicant"),
+      cadetProfileId: linkedCadet?.id || prev?.cadetProfileId || "",
+      cadetNumber: linkedCadet?.cadetNumber || prev?.cadetNumber || "",
+      applicantId: appRecord.id,
+      registrationNumber: appRecord.registrationNumber || appRecord.id,
+      institution: appRecord.collegeName || prev?.institution || "Cox's Bazar City College",
+      profileUrl: `/profile/${uid}`,
+      createdAt: prev?.createdAt || appRecord.createdAtIso || "",
+      updatedAt: prev?.updatedAt || appRecord.updatedAtIso || "",
+    });
+  }
+
+  return res.json({
+    users: Array.from(userMap.values()),
+    cadetProfiles: store.cadetProfiles,
+  });
+});
+
+app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
+  const session = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const isStaff = FULL_ADMIN_ROLES.includes(session.role) || QR_INSPECTOR_ROLES.includes(session.role);
+  const isSelf = session.uid === userId || session.id === userId;
+  if (!isStaff && !isSelf) {
+    return res.status(403).json({ error: "Access denied to requested profile" });
+  }
+
+  const store = readCadetSystemStore();
+  let userRec = store.users.find((u) => u.uid === userId);
+  const matchedApp = readStoredApplicants().find(
+    (a) => a.ownerUid === userId || a.id === userId
+  );
+
+  if (!userRec && !matchedApp && !isSelf) {
+    return res.status(404).json({ error: "User profile not found" });
+  }
+
+  const permId = userRec?.permanentUserId || makePermanentUserId(userId);
+  if (!userRec) {
+    userRec = {
+      uid: userId,
+      permanentUserId: permId,
+      email: matchedApp?.studentEmail || (isSelf ? session.email || "" : ""),
+      displayName: matchedApp?.fullNameEnglish || (isSelf ? session.name : "BNCC Member"),
+      phone: matchedApp?.studentPhone || "",
+      photoURL: matchedApp?.photo || "",
+      role: matchedApp?.role || (isSelf ? session.role : "user"),
+      accountStatus: "Active",
+      cadetStatus: matchedApp ? "Applicant" : "Standard User",
+      applicantId: matchedApp?.id || "",
+      registrationNumber: matchedApp?.registrationNumber || "",
+      profileUrl: `/profile/${userId}`,
+    };
+  }
+
+  const personal = store.userProfiles.find((p) => p.uid === userId) || {
+    uid: userId,
+    permanentUserId: permId,
+    fullNameEnglish: userRec.displayName || matchedApp?.fullNameEnglish || "BNCC Member",
+    fullNameBangla: matchedApp?.fullNameBangla || "",
+    dob: matchedApp?.dob || "",
+    gender: matchedApp?.gender || "",
+    bloodGroup: matchedApp?.bloodGroup || "",
+    phone: userRec.phone || matchedApp?.studentPhone || "",
+    email: userRec.email || matchedApp?.studentEmail || "",
+    emergencyContactName: (matchedApp as any)?.emergencyContactName || "",
+    emergencyContactPhone:
+      (matchedApp as any)?.emergencyContactPhone || (matchedApp as any)?.guardianPhone || "",
+    emergencyContactRelation: (matchedApp as any)?.emergencyContactRelation || "",
+    presentAddress: matchedApp?.presentAddress || "",
+    permanentAddress: matchedApp?.permanentAddress || "",
+    institution: matchedApp?.collegeName || "Cox's Bazar City College",
+    educationalQualification: matchedApp?.studyStatus || "",
+    department: matchedApp?.subject || "",
+    academicSession: matchedApp?.session || "",
+    classRoll: matchedApp?.classRoll || "",
+    photoURL: userRec.photoURL || matchedApp?.photo || "",
+    skills: { leadership: "", communication: "", computer: "", firstAid: "", other: [] },
+  };
+
+  const cadetProfile = store.cadetProfiles.find((c) => c.userId === userId) || null;
+  const serviceRecords = store.serviceRecords
+    .filter((r) => r.userId === userId)
+    .sort((a, b) => String(b.effectiveDate || "").localeCompare(String(a.effectiveDate || "")));
+  const rankHistory = store.rankHistory
+    .filter((r) => r.userId === userId)
+    .sort((a, b) => String(b.promotionDate || "").localeCompare(String(a.promotionDate || "")));
+  const trainingRecords = store.trainingRecords.filter((r) => r.userId === userId);
+  const attendance = store.attendance
+    .filter((r) => r.userId === userId)
+    .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")));
+  const certificates = store.certificates.filter((r) => r.userId === userId);
+  const achievements = store.achievements.filter((r) => r.userId === userId);
+  const documents = store.documents.filter((r) => r.userId === userId);
+  const activities = store.activities.filter((r) => r.userId === userId);
+
+  return res.json({
+    bundle: {
+      user: {
+        ...userRec,
+        cadetStatus: cadetProfile?.cadetStatus || userRec.cadetStatus || "Standard User",
+        cadetProfileId: cadetProfile?.id || userRec.cadetProfileId || "",
+        cadetNumber: cadetProfile?.cadetNumber || userRec.cadetNumber || "",
+      },
+      userProfile: personal,
+      cadetProfile,
+      serviceRecords,
+      rankHistory,
+      trainingRecords,
+      attendance,
+      certificates,
+      achievements,
+      documents,
+      activities,
+    },
+  });
+});
+
+app.patch("/api/cadet-system/profile/:userId/personal", requireAuth(), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const session = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const isStaff = FULL_ADMIN_ROLES.includes(session.role);
+  const isSelf = session.uid === userId || session.id === userId;
+  if (!isStaff && !isSelf) {
+    return res.status(403).json({ error: "Not authorized to update this profile" });
+  }
+
+  const body = req.body || {};
+  const store = readCadetSystemStore();
+  const idx = store.userProfiles.findIndex((p) => p.uid === userId);
+  const existing = idx >= 0 ? store.userProfiles[idx] : null;
+  const userRec = store.users.find((u) => u.uid === userId);
+  const permId = existing?.permanentUserId || userRec?.permanentUserId || makePermanentUserId(userId);
+
+  const updated = {
+    ...(existing || {}),
+    uid: userId,
+    permanentUserId: permId,
+    fullNameEnglish: safeCleanText(body.fullNameEnglish ?? existing?.fullNameEnglish ?? session.name, 160),
+    fullNameBangla: safeCleanText(body.fullNameBangla ?? existing?.fullNameBangla ?? "", 160),
+    dob: safeCleanText(body.dob ?? existing?.dob ?? "", 32),
+    gender: safeCleanText(body.gender ?? existing?.gender ?? "", 32),
+    bloodGroup: safeCleanText(body.bloodGroup ?? existing?.bloodGroup ?? "", 16),
+    phone: safeCleanText(body.phone ?? existing?.phone ?? "", 32),
+    email: safeCleanText(body.email ?? existing?.email ?? "", 160),
+    emergencyContactName: safeCleanText(body.emergencyContactName ?? existing?.emergencyContactName ?? "", 160),
+    emergencyContactPhone: safeCleanText(body.emergencyContactPhone ?? existing?.emergencyContactPhone ?? "", 32),
+    emergencyContactRelation: safeCleanText(body.emergencyContactRelation ?? existing?.emergencyContactRelation ?? "", 64),
+    presentAddress: safeCleanText(body.presentAddress ?? existing?.presentAddress ?? "", 500),
+    permanentAddress: safeCleanText(body.permanentAddress ?? existing?.permanentAddress ?? "", 500),
+    institution: safeCleanText(body.institution ?? existing?.institution ?? "", 180),
+    educationalQualification: safeCleanText(body.educationalQualification ?? existing?.educationalQualification ?? "", 120),
+    department: safeCleanText(body.department ?? existing?.department ?? "", 120),
+    academicSession: safeCleanText(body.academicSession ?? existing?.academicSession ?? "", 64),
+    classRoll: safeCleanText(body.classRoll ?? existing?.classRoll ?? "", 40),
+    bio: safeCleanText(body.bio ?? existing?.bio ?? "", 1000),
+    photoURL:
+      typeof body.photoURL === "string" && body.photoURL.length <= 500000
+        ? body.photoURL
+        : existing?.photoURL || "",
+    skills:
+      body.skills && typeof body.skills === "object"
+        ? {
+            leadership: safeCleanText(body.skills.leadership || "", 200),
+            communication: safeCleanText(body.skills.communication || "", 200),
+            computer: safeCleanText(body.skills.computer || "", 200),
+            firstAid: safeCleanText(body.skills.firstAid || "", 200),
+            other: Array.isArray(body.skills.other)
+              ? body.skills.other.map((s: unknown) => safeCleanText(s, 60)).filter(Boolean).slice(0, 20)
+              : existing?.skills?.other || [],
+          }
+        : existing?.skills || { leadership: "", communication: "", computer: "", firstAid: "", other: [] },
+    updatedAt: new Date().toISOString(),
+  };
+
+  if (idx >= 0) {
+    store.userProfiles[idx] = updated;
+  } else {
+    store.userProfiles.unshift(updated);
+  }
+  writeCadetSystemStore(store);
+  return res.json({ success: true, userProfile: updated });
+});
+
+app.post("/api/cadet-system/admin/designate-cadet", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const body = req.body || {};
+  const userId = safeCleanText(body.userId, 128);
+  const cadetNumber = safeCleanText(body.cadetNumber, 64).toUpperCase();
+  const wing = safeCleanText(body.wing, 40);
+  const regiment = safeCleanText(body.regiment, 120);
+  const battalion = safeCleanText(body.battalion, 120);
+  const company = safeCleanText(body.company, 80);
+  const institution = safeCleanText(body.institution, 180);
+  const platoon = safeCleanText(body.platoon, 180);
+  const joiningDate = safeCleanText(body.joiningDate, 32);
+  const initialRank = safeCleanText(body.initialRank || body.currentRank || "Cadet", 80);
+  const initialAppointment = safeCleanText(body.currentAppointment || "General Cadet", 100);
+  const cadetStatus = safeCleanText(body.cadetStatus || "Active Cadet", 40);
+
+  if (!userId || !cadetNumber || !wing || !regiment || !battalion || !institution || !joiningDate) {
+    return res.status(400).json({ error: "Required Cadet designation fields are missing." });
+  }
+  if (!VALID_CADET_STATUSES.has(cadetStatus)) {
+    return res.status(400).json({ error: "Invalid Cadet Status value." });
+  }
+
+  const store = readCadetSystemStore();
+  // Prevent duplicate active Cadet Profiles for same user
+  const existingProfile = store.cadetProfiles.find((c) => c.userId === userId);
+  if (existingProfile) {
+    return res.status(409).json({
+      error: "এই ব্যবহারকারীর নামে ইতিমধ্যেই একটি Cadet Profile যুক্ত রয়েছে। ডুপ্লিকেট প্রোফাইল তৈরি করা যাবে না।",
+    });
+  }
+  // Prevent duplicate Cadet Number globally
+  const duplicateNumber = store.cadetProfiles.find(
+    (c) => String(c.cadetNumber || "").trim().toUpperCase() === cadetNumber
+  );
+  if (duplicateNumber) {
+    return res.status(409).json({
+      error: `Cadet Number "${cadetNumber}" ইতিমধ্যেই অন্য ক্যাডেটকে প্রদান করা হয়েছে। অনুগ্রহ করে স্বতন্ত্র নম্বর দিন।`,
+    });
+  }
+
+  const uIdx = store.users.findIndex((u) => u.uid === userId);
+  const existingUser = uIdx >= 0 ? store.users[uIdx] : null;
+  const matchedApp = readStoredApplicants().find((a) => a.ownerUid === userId || a.id === userId);
+  const permId = existingUser?.permanentUserId || makePermanentUserId(userId);
+  const nowIso = new Date().toISOString();
+  const publicVerificationId = `BNCC-VRF-${cadetNumber.replace(/[^A-Z0-9-]/g, "")}`;
+
+  const fullNameEnglish = safeCleanText(
+    body.fullNameEnglish || existingUser?.displayName || matchedApp?.fullNameEnglish || "BNCC Cadet",
+    160
+  );
+  const fullNameBangla = safeCleanText(
+    body.fullNameBangla || matchedApp?.fullNameBangla || "",
+    160
+  );
+  const photoUrl =
+    typeof body.photoUrl === "string" && body.photoUrl.length <= 500000
+      ? body.photoUrl
+      : existingUser?.photoURL || matchedApp?.photo || "";
+
+  const newCadetProfile = {
+    id: userId,
+    userId,
+    permanentUserId: permId,
+    applicantId: safeCleanText(body.applicantId || existingUser?.applicantId || matchedApp?.id || "", 64),
+    cadetNumber,
+    publicVerificationId,
+    fullNameEnglish,
+    fullNameBangla,
+    photoUrl,
+    publicPhotoApproved: Boolean(body.publicPhotoApproved ?? true),
+    wing,
+    regiment,
+    battalion,
+    company: company || "E Company",
+    institution,
+    platoon: platoon || "Cox's Bazar City College Mixed Platoon",
+    joiningDate,
+    currentRank: initialRank,
+    currentAppointment: initialAppointment,
+    cadetStatus,
+    verificationStatus: cadetStatus === "Active Cadet" ? "Verified" : "Pending",
+    previousUnitInfo: safeCleanText(body.previousUnitInfo || "", 500),
+    approvedByUid: actor.uid || actor.id,
+    approvedByName: actor.name || actor.email || "Administrator",
+    approvedAt: nowIso,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  store.cadetProfiles.unshift(newCadetProfile);
+
+  // Sync user record while strictly preserving permanent User ID
+  const nextUser = {
+    ...(existingUser || {}),
+    uid: userId,
+    permanentUserId: permId,
+    email: existingUser?.email || matchedApp?.studentEmail || safeCleanText(body.email || "", 160),
+    displayName: fullNameEnglish,
+    photoURL: photoUrl || existingUser?.photoURL || "",
+    role:
+      existingUser?.role && ["super_admin", "admin", "moderator", "sub_admin"].includes(existingUser.role)
+        ? existingUser.role
+        : cadetStatus === "Active Cadet"
+        ? "cadet"
+        : "user",
+    accountStatus: existingUser?.accountStatus || "Active",
+    isActive: true,
+    cadetStatus,
+    cadetProfileId: userId,
+    cadetNumber,
+    profileUrl: `/profile/${userId}`,
+    updatedAt: nowIso,
+  };
+  if (uIdx >= 0) store.users[uIdx] = nextUser;
+  else store.users.unshift(nextUser);
+
+  // Initial Rank History entry
+  store.rankHistory.unshift({
+    id: `rnk_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    rank: initialRank,
+    appointmentTitle: initialAppointment,
+    promotionDate: joiningDate,
+    appointmentStartDate: joiningDate,
+    approvedByUid: actor.uid || actor.id,
+    approvedByName: actor.name || actor.email || "Administrator",
+    approvalNotes: "Initial official Cadet designation",
+    createdAt: nowIso,
+  });
+
+  // Initial Service Timeline events
+  store.serviceRecords.unshift(
+    {
+      id: `srv_${Date.now()}_2_${crypto.randomBytes(2).toString("hex")}`,
+      userId,
+      cadetProfileId: userId,
+      eventType: "CADET_NUMBER_ASSIGNED",
+      title: `Official Cadet Number Assigned: ${cadetNumber}`,
+      description: `Designated under ${wing} Wing, ${regiment}, ${battalion} with initial rank ${initialRank}.`,
+      unitInfo: `${wing} · ${regiment} · ${battalion}`,
+      effectiveDate: joiningDate,
+      recordedByUid: actor.uid || actor.id,
+      recordedByName: actor.name || actor.email || "Administrator",
+      createdAt: nowIso,
+    },
+    {
+      id: `srv_${Date.now()}_1_${crypto.randomBytes(2).toString("hex")}`,
+      userId,
+      cadetProfileId: userId,
+      eventType: "ENROLLMENT",
+      title: "BNCC Cadet Enrollment Recorded",
+      description: `Enrolled at ${institution} (${platoon || "BNCC Platoon"}).`,
+      unitInfo: institution,
+      effectiveDate: joiningDate,
+      recordedByUid: actor.uid || actor.id,
+      recordedByName: actor.name || actor.email || "Administrator",
+      createdAt: nowIso,
+    }
+  );
+
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "CADET_DESIGNATED",
+      targetUserId: userId,
+      targetCadetNumber: cadetNumber,
+      details: `Designated ${fullNameEnglish} (${permId}) as ${cadetStatus} [${cadetNumber}] in ${wing} Wing / ${battalion}.`,
+      afterState: newCadetProfile,
+    })
+  );
+
+  writeCadetSystemStore(store);
+  return res.status(201).json({
+    success: true,
+    cadetProfile: newCadetProfile,
+    publicVerification: buildPublicCadetProjection(newCadetProfile),
+  });
+});
+
+app.patch("/api/cadet-system/admin/cadet/:userId/status", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const nextStatus = safeCleanText(req.body?.cadetStatus, 40);
+  const reason = safeCleanText(req.body?.reason || "", 400);
+  const endDate = safeCleanText(req.body?.endDate || "", 32);
+
+  if (!VALID_CADET_STATUSES.has(nextStatus)) {
+    return res.status(400).json({ error: "Invalid Cadet status" });
+  }
+
+  const store = readCadetSystemStore();
+  const cIdx = store.cadetProfiles.findIndex((c) => c.userId === userId);
+  if (cIdx < 0) {
+    return res.status(404).json({ error: "Cadet profile not found" });
+  }
+
+  const prev = store.cadetProfiles[cIdx];
+  const nowIso = new Date().toISOString();
+  const updated = {
+    ...prev,
+    cadetStatus: nextStatus,
+    verificationStatus:
+      nextStatus === "Suspended" || nextStatus === "Inactive"
+        ? "Revoked"
+        : nextStatus === "Pending Cadet Verification"
+        ? "Pending"
+        : "Verified",
+    endDate: nextStatus === "Ex-Cadet" ? endDate || prev.endDate || nowIso.slice(0, 10) : prev.endDate,
+    revocationReason: reason || prev.revocationReason,
+    statusUpdatedBy: actor.name || actor.email || actor.id,
+    statusUpdatedAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.cadetProfiles[cIdx] = updated;
+
+  const uIdx = store.users.findIndex((u) => u.uid === userId);
+  if (uIdx >= 0) {
+    const existingRole = store.users[uIdx].role;
+    const preserveStaff = ["super_admin", "admin", "moderator", "sub_admin"].includes(existingRole);
+    store.users[uIdx] = {
+      ...store.users[uIdx],
+      cadetStatus: nextStatus,
+      role: preserveStaff ? existingRole : nextStatus === "Active Cadet" ? "cadet" : "user",
+      updatedAt: nowIso,
+    };
+  }
+
+  store.serviceRecords.unshift({
+    id: `srv_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    eventType: nextStatus === "Ex-Cadet" ? "EX_CADET" : "STATUS_CHANGE",
+    title: `Cadet Status Updated to ${nextStatus}`,
+    description: reason || `Official Cadet status changed from ${prev.cadetStatus} to ${nextStatus}.`,
+    effectiveDate: endDate || nowIso.slice(0, 10),
+    recordedByUid: actor.uid || actor.id,
+    recordedByName: actor.name || actor.email || "Administrator",
+    createdAt: nowIso,
+  });
+
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "CADET_STATUS_UPDATED",
+      targetUserId: userId,
+      targetCadetNumber: updated.cadetNumber,
+      details: `Updated status from ${prev.cadetStatus} -> ${nextStatus}${reason ? ` (${reason})` : ""}.`,
+      beforeState: { cadetStatus: prev.cadetStatus },
+      afterState: { cadetStatus: nextStatus },
+    })
+  );
+
+  writeCadetSystemStore(store);
+  return res.json({ success: true, cadetProfile: updated });
+});
+
+app.post("/api/cadet-system/admin/cadet/:userId/promote", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const nextRank = safeCleanText(req.body?.rank, 80);
+  const appointmentTitle = safeCleanText(req.body?.appointmentTitle || "", 100);
+  const promotionDate = safeCleanText(req.body?.promotionDate || new Date().toISOString().slice(0, 10), 32);
+  const approvalNotes = safeCleanText(req.body?.approvalNotes || "", 300);
+
+  if (!nextRank) {
+    return res.status(400).json({ error: "New Rank is required" });
+  }
+
+  const store = readCadetSystemStore();
+  const cIdx = store.cadetProfiles.findIndex((c) => c.userId === userId);
+  if (cIdx < 0) {
+    return res.status(404).json({ error: "Cadet profile not found" });
+  }
+
+  const prev = store.cadetProfiles[cIdx];
+  const nowIso = new Date().toISOString();
+
+  // Close previous appointment end date if applicable
+  store.rankHistory = store.rankHistory.map((rh) =>
+    rh.userId === userId && !rh.appointmentEndDate
+      ? { ...rh, appointmentEndDate: promotionDate }
+      : rh
+  );
+
+  const rankEntry = {
+    id: `rnk_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    rank: nextRank,
+    previousRank: prev.currentRank,
+    appointmentTitle: appointmentTitle || prev.currentAppointment || "",
+    promotionDate,
+    appointmentStartDate: promotionDate,
+    approvedByUid: actor.uid || actor.id,
+    approvedByName: actor.name || actor.email || "Administrator",
+    approvalNotes,
+    createdAt: nowIso,
+  };
+  store.rankHistory.unshift(rankEntry);
+
+  const updated = {
+    ...prev,
+    currentRank: nextRank,
+    currentAppointment: appointmentTitle || prev.currentAppointment,
+    updatedAt: nowIso,
+  };
+  store.cadetProfiles[cIdx] = updated;
+
+  store.serviceRecords.unshift({
+    id: `srv_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    eventType: "RANK_CHANGE",
+    title: `Rank & Appointment Updated: ${nextRank}`,
+    description: `${prev.currentRank} -> ${nextRank}${appointmentTitle ? ` · Appointment: ${appointmentTitle}` : ""}`,
+    effectiveDate: promotionDate,
+    recordedByUid: actor.uid || actor.id,
+    recordedByName: actor.name || actor.email || "Administrator",
+    createdAt: nowIso,
+  });
+
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "CADET_PROMOTED",
+      targetUserId: userId,
+      targetCadetNumber: updated.cadetNumber,
+      details: `Updated rank from ${prev.currentRank} to ${nextRank}${appointmentTitle ? ` (${appointmentTitle})` : ""}.`,
+      beforeState: { rank: prev.currentRank, appointment: prev.currentAppointment },
+      afterState: { rank: nextRank, appointment: updated.currentAppointment },
+    })
+  );
+
+  writeCadetSystemStore(store);
+  return res.json({ success: true, cadetProfile: updated, rankRecord: rankEntry });
+});
+
+app.post("/api/cadet-system/admin/cadet/:userId/training", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const store = readCadetSystemStore();
+  const cadet = store.cadetProfiles.find((c) => c.userId === userId);
+  if (!cadet) return res.status(404).json({ error: "Cadet profile not found" });
+
+  const nowIso = new Date().toISOString();
+  const record = {
+    id: `trn_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    category: safeCleanText(req.body?.category || "Parade Training", 100),
+    title: safeCleanText(req.body?.title, 200),
+    location: safeCleanText(req.body?.location || "", 160),
+    startDate: safeCleanText(req.body?.startDate || nowIso.slice(0, 10), 32),
+    endDate: safeCleanText(req.body?.endDate || "", 32),
+    instructor: safeCleanText(req.body?.instructor || "", 120),
+    remarks: safeCleanText(req.body?.remarks || "", 400),
+    verificationStatus: safeCleanText(req.body?.verificationStatus || "Verified", 24),
+    verifiedBy: actor.name || actor.email || "Administrator",
+    recordedByUid: actor.uid || actor.id,
+    createdAt: nowIso,
+  };
+  if (!record.title) return res.status(400).json({ error: "Training title is required" });
+
+  store.trainingRecords.unshift(record);
+  store.serviceRecords.unshift({
+    id: `srv_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    eventType: "TRAINING",
+    title: `${record.category}: ${record.title}`,
+    description: `${record.location ? `Location: ${record.location}. ` : ""}${record.remarks || ""}`.trim() || "Training recorded.",
+    effectiveDate: record.startDate,
+    recordedByUid: actor.uid || actor.id,
+    recordedByName: actor.name || actor.email || "Administrator",
+    createdAt: nowIso,
+  });
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "TRAINING_ADDED",
+      targetUserId: userId,
+      targetCadetNumber: cadet.cadetNumber,
+      details: `Added ${record.category}: ${record.title}`,
+    })
+  );
+  writeCadetSystemStore(store);
+  return res.status(201).json({ success: true, record });
+});
+
+app.post("/api/cadet-system/admin/cadet/:userId/attendance", requireAuth([...FULL_ADMIN_ROLES, ...QR_INSPECTOR_ROLES]), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const store = readCadetSystemStore();
+  const cadet = store.cadetProfiles.find((c) => c.userId === userId);
+  if (!cadet) return res.status(404).json({ error: "Cadet profile not found" });
+
+  const status = safeCleanText(req.body?.status || "Present", 24);
+  if (!["Present", "Absent", "Excused", "Late"].includes(status)) {
+    return res.status(400).json({ error: "Invalid attendance status" });
+  }
+  const nowIso = new Date().toISOString();
+  const record = {
+    id: `att_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    eventType: safeCleanText(req.body?.eventType || "Weekly Parade Attendance", 100),
+    eventTitle: safeCleanText(req.body?.eventTitle, 180),
+    date: safeCleanText(req.body?.date || nowIso.slice(0, 10), 32),
+    status,
+    remarks: safeCleanText(req.body?.remarks || "", 300),
+    recordedByUid: actor.uid || actor.id,
+    recordedByName: actor.name || actor.email || "Administrator",
+    createdAt: nowIso,
+  };
+  if (!record.eventTitle) return res.status(400).json({ error: "Event title is required" });
+
+  store.attendance.unshift(record);
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "ATTENDANCE_RECORDED",
+      targetUserId: userId,
+      targetCadetNumber: cadet.cadetNumber,
+      details: `Marked ${status} for ${record.eventTitle} (${record.date})`,
+    })
+  );
+  writeCadetSystemStore(store);
+  return res.status(201).json({ success: true, record });
+});
+
+app.post("/api/cadet-system/admin/cadet/:userId/certificate", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const store = readCadetSystemStore();
+  const cadet = store.cadetProfiles.find((c) => c.userId === userId);
+  if (!cadet) return res.status(404).json({ error: "Cadet profile not found" });
+
+  const nowIso = new Date().toISOString();
+  const verificationStatus = safeCleanText(req.body?.verificationStatus || "Verified", 24);
+  const record = {
+    id: `crt_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    certificateName: safeCleanText(req.body?.certificateName, 200),
+    certificateNumber: safeCleanText(req.body?.certificateNumber || "", 80),
+    issuingAuthority: safeCleanText(req.body?.issuingAuthority || "BNCC HQ", 160),
+    issueDate: safeCleanText(req.body?.issueDate || nowIso.slice(0, 10), 32),
+    trainingCategory: safeCleanText(req.body?.trainingCategory || "", 100),
+    fileUrl: typeof req.body?.fileUrl === "string" && req.body.fileUrl.length <= 500000 ? req.body.fileUrl : "",
+    fileName: safeCleanText(req.body?.fileName || "", 180),
+    verificationStatus,
+    verifiedBy: verificationStatus === "Verified" ? actor.name || actor.email || "Administrator" : "",
+    verifiedAt: verificationStatus === "Verified" ? nowIso : "",
+    createdAt: nowIso,
+  };
+  if (!record.certificateName) return res.status(400).json({ error: "Certificate name is required" });
+
+  store.certificates.unshift(record);
+  if (verificationStatus === "Verified") {
+    store.serviceRecords.unshift({
+      id: `srv_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+      userId,
+      cadetProfileId: userId,
+      eventType: "CERTIFICATE",
+      title: `Verified Certificate: ${record.certificateName}`,
+      description: `Issued by ${record.issuingAuthority}${record.certificateNumber ? ` (#${record.certificateNumber})` : ""}.`,
+      effectiveDate: record.issueDate,
+      recordedByUid: actor.uid || actor.id,
+      recordedByName: actor.name || actor.email || "Administrator",
+      createdAt: nowIso,
+    });
+  }
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "CERTIFICATE_ADDED",
+      targetUserId: userId,
+      targetCadetNumber: cadet.cadetNumber,
+      details: `Added certificate "${record.certificateName}" (${verificationStatus}).`,
+    })
+  );
+  writeCadetSystemStore(store);
+  return res.status(201).json({ success: true, record });
+});
+
+app.patch("/api/cadet-system/admin/cadet/:userId/certificate/:certId/verify", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const certId = safeCleanText(req.params.certId, 128);
+  const status = safeCleanText(req.body?.verificationStatus || "Verified", 24);
+  if (!["Pending", "Verified", "Rejected"].includes(status)) {
+    return res.status(400).json({ error: "Invalid verification status" });
+  }
+  const store = readCadetSystemStore();
+  const idx = store.certificates.findIndex((c) => c.id === certId && c.userId === userId);
+  if (idx < 0) return res.status(404).json({ error: "Certificate not found" });
+
+  const nowIso = new Date().toISOString();
+  store.certificates[idx] = {
+    ...store.certificates[idx],
+    verificationStatus: status,
+    verifiedBy: actor.name || actor.email || "Administrator",
+    verifiedAt: nowIso,
+  };
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "CERTIFICATE_VERIFIED",
+      targetUserId: userId,
+      details: `Updated certificate "${store.certificates[idx].certificateName}" status to ${status}.`,
+    })
+  );
+  writeCadetSystemStore(store);
+  return res.json({ success: true, record: store.certificates[idx] });
+});
+
+app.post("/api/cadet-system/admin/cadet/:userId/achievement", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const store = readCadetSystemStore();
+  const cadet = store.cadetProfiles.find((c) => c.userId === userId);
+  if (!cadet) return res.status(404).json({ error: "Cadet profile not found" });
+
+  const nowIso = new Date().toISOString();
+  const record = {
+    id: `ach_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    category: safeCleanText(req.body?.category || "Awards", 100),
+    title: safeCleanText(req.body?.title, 200),
+    description: safeCleanText(req.body?.description || "", 500),
+    awardedBy: safeCleanText(req.body?.awardedBy || "CBCC BNCC Platoon", 160),
+    date: safeCleanText(req.body?.date || nowIso.slice(0, 10), 32),
+    verified: Boolean(req.body?.verified ?? true),
+    recordedByUid: actor.uid || actor.id,
+    recordedByName: actor.name || actor.email || "Administrator",
+    createdAt: nowIso,
+  };
+  if (!record.title) return res.status(400).json({ error: "Achievement title is required" });
+
+  store.achievements.unshift(record);
+  store.serviceRecords.unshift({
+    id: `srv_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    eventType: "ACHIEVEMENT",
+    title: `${record.category}: ${record.title}`,
+    description: record.description || `Awarded by ${record.awardedBy}.`,
+    effectiveDate: record.date,
+    recordedByUid: actor.uid || actor.id,
+    recordedByName: actor.name || actor.email || "Administrator",
+    createdAt: nowIso,
+  });
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "ACHIEVEMENT_ADDED",
+      targetUserId: userId,
+      targetCadetNumber: cadet.cadetNumber,
+      details: `Recorded ${record.category}: ${record.title}`,
+    })
+  );
+  writeCadetSystemStore(store);
+  return res.status(201).json({ success: true, record });
+});
+
+app.post("/api/cadet-system/cadet/:userId/documents", requireAuth(), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const session = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const isStaff = FULL_ADMIN_ROLES.includes(session.role);
+  const isSelf = session.uid === userId || session.id === userId;
+  if (!isStaff && !isSelf) {
+    return res.status(403).json({ error: "Unauthorized document upload" });
+  }
+
+  const fileUrl = typeof req.body?.fileUrl === "string" ? req.body.fileUrl : "";
+  const mimeType = safeCleanText(req.body?.mimeType || "application/pdf", 100);
+  const allowedMimes = new Set([
+    "application/pdf",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+  ]);
+  if (!allowedMimes.has(mimeType)) {
+    return res.status(400).json({ error: "Only PDF, JPG, PNG, and WEBP files are permitted." });
+  }
+  if (!fileUrl || fileUrl.length > 500000) {
+    return res.status(400).json({ error: "Document payload missing or exceeds safe size limit." });
+  }
+
+  const store = readCadetSystemStore();
+  const cadet = store.cadetProfiles.find((c) => c.userId === userId);
+  if (!cadet) return res.status(404).json({ error: "Cadet profile not found" });
+
+  const nowIso = new Date().toISOString();
+  const approvalStatus = isStaff && req.body?.approvalStatus === "Approved" ? "Approved" : "Pending";
+  const docRecord = {
+    id: `doc_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    documentType: safeCleanText(req.body?.documentType || "Other Institutional Documents", 100),
+    title: safeCleanText(req.body?.title, 200),
+    fileName: safeCleanText(req.body?.fileName || "document", 180),
+    mimeType,
+    sizeBytes: Number(req.body?.sizeBytes || fileUrl.length),
+    fileUrl,
+    approvalStatus,
+    uploadedByUid: session.uid || session.id,
+    uploadedByName: session.name || session.email || "Member",
+    approvedBy: approvalStatus === "Approved" ? session.name || session.id : "",
+    approvedAt: approvalStatus === "Approved" ? nowIso : "",
+    createdAt: nowIso,
+  };
+  if (!docRecord.title) return res.status(400).json({ error: "Document title is required" });
+
+  store.documents.unshift(docRecord);
+  writeCadetSystemStore(store);
+  return res.status(201).json({ success: true, record: docRecord });
+});
+
+app.patch("/api/cadet-system/admin/cadet/:userId/documents/:docId", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const docId = safeCleanText(req.params.docId, 128);
+  const status = safeCleanText(req.body?.approvalStatus, 24);
+  if (!["Pending", "Approved", "Rejected"].includes(status)) {
+    return res.status(400).json({ error: "Invalid approval status" });
+  }
+  const store = readCadetSystemStore();
+  const idx = store.documents.findIndex((d) => d.id === docId && d.userId === userId);
+  if (idx < 0) return res.status(404).json({ error: "Document not found" });
+
+  const nowIso = new Date().toISOString();
+  store.documents[idx] = {
+    ...store.documents[idx],
+    approvalStatus: status,
+    approvedBy: actor.name || actor.email || "Administrator",
+    approvedAt: nowIso,
+  };
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "DOCUMENT_REVIEWED",
+      targetUserId: userId,
+      details: `Marked document "${store.documents[idx].title}" as ${status}.`,
+    })
+  );
+  writeCadetSystemStore(store);
+  return res.json({ success: true, record: store.documents[idx] });
+});
+
+app.post("/api/cadet-system/cadet/:userId/update-request", requireAuth(), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const session = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const isStaff = FULL_ADMIN_ROLES.includes(session.role);
+  const isSelf = session.uid === userId || session.id === userId;
+  if (!isStaff && !isSelf) {
+    return res.status(403).json({ error: "Unauthorized request" });
+  }
+
+  const store = readCadetSystemStore();
+  const nowIso = new Date().toISOString();
+  const entry = {
+    id: `act_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    activityType: "profile_update_request",
+    title: safeCleanText(req.body?.title || "Official Profile Change Request", 180),
+    details: safeCleanText(req.body?.details || "", 1000),
+    requestedChanges: req.body?.requestedChanges && typeof req.body.requestedChanges === "object" ? req.body.requestedChanges : undefined,
+    status: "pending",
+    createdAt: nowIso,
+  };
+  store.activities.unshift(entry);
+  writeCadetSystemStore(store);
+  return res.status(201).json({ success: true, record: entry });
+});
+
+app.patch("/api/cadet-system/admin/update-request/:requestId", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const requestId = safeCleanText(req.params.requestId, 128);
+  const status = safeCleanText(req.body?.status, 24);
+  const reviewNote = safeCleanText(req.body?.reviewNote || "", 400);
+  if (!["approved", "rejected"].includes(status)) {
+    return res.status(400).json({ error: "Status must be approved or rejected" });
+  }
+  const store = readCadetSystemStore();
+  const idx = store.activities.findIndex((a) => a.id === requestId);
+  if (idx < 0) return res.status(404).json({ error: "Update request not found" });
+
+  const nowIso = new Date().toISOString();
+  store.activities[idx] = {
+    ...store.activities[idx],
+    status,
+    reviewNote,
+    reviewedBy: actor.name || actor.email || "Administrator",
+    reviewedAt: nowIso,
+  };
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "PROFILE_UPDATE_REQUEST_REVIEWED",
+      targetUserId: store.activities[idx].userId,
+      details: `${status.toUpperCase()} profile update request: ${store.activities[idx].title}`,
+    })
+  );
+  writeCadetSystemStore(store);
+  return res.json({ success: true, record: store.activities[idx] });
+});
+
+app.get("/api/cadet-system/admin/cadets", requireAuth(FULL_ADMIN_ROLES), (_req, res) => {
+  const store = readCadetSystemStore();
+  return res.json({
+    cadetProfiles: store.cadetProfiles,
+    pendingUpdateRequests: store.activities.filter(
+      (a) => a.activityType === "profile_update_request" && a.status === "pending"
+    ),
+    pendingDocuments: store.documents.filter((d) => d.approvalStatus === "Pending"),
+  });
+});
+
+app.get("/api/cadet-system/admin/audit-logs", requireAuth(FULL_ADMIN_ROLES), (_req, res) => {
+  const store = readCadetSystemStore();
+  return res.json({ logs: store.auditLogs.slice(0, 300) });
+});
+
+// Public Non-PII Cadet Verification Endpoint (Strictly excludes private PII)
+app.get("/api/public/cadets/verify", rateLimit(5 * 60 * 1000, 90), (req, res) => {
+  const q = safeCleanText(req.query?.q, 128).trim();
+  if (!q) {
+    return res.status(400).json({ error: "Cadet Number or Verification ID is required" });
+  }
+  const normalized = q.toUpperCase();
+  const store = readCadetSystemStore();
+  const match = store.cadetProfiles.find(
+    (c) =>
+      String(c.cadetNumber || "").trim().toUpperCase() === normalized ||
+      String(c.publicVerificationId || "").trim().toUpperCase() === normalized ||
+      String(c.id || "").trim().toUpperCase() === normalized ||
+      String(c.permanentUserId || "").trim().toUpperCase() === normalized
+  );
+  if (!match) {
+    return res.status(404).json({ found: false, error: "No matching official Cadet record found" });
+  }
+  return res.json({
+    found: true,
+    cadet: buildPublicCadetProjection(match),
+  });
+});
+
+registerCentralCadetRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  requireAuth,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  fullAdminRoles: FULL_ADMIN_ROLES,
+  readCadetSystemStore,
+  writeCadetSystemStore,
+  makePermanentUserId,
+  makeCadetSystemAuditEntry,
+  buildPublicCadetProjection,
+});
+
 app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
@@ -4530,6 +5899,31 @@ app.get("/api/health", (_req, res) => {
   });
 });
 
+function ensureCoreDataFiles() {
+  try {
+    fs.mkdirSync(DATA_ROOT_DIR, { recursive: true });
+    const arrayStores = [
+      STAFF_AUTH_FILE,
+      QR_TOKENS_FILE,
+      PASSWORD_RESETS_FILE,
+      SECURITY_AUDIT_FILE,
+      APPLICANTS_DATA_FILE,
+      MESSAGES_DATA_FILE,
+    ];
+    for (const filePath of arrayStores) {
+      if (!fs.existsSync(filePath)) {
+        fs.writeFileSync(filePath, "[]", "utf8");
+      }
+    }
+    if (!fs.existsSync(CADET_SYSTEM_FILE)) {
+      fs.writeFileSync(CADET_SYSTEM_FILE, JSON.stringify(emptyCadetSystemStore(), null, 2), "utf8");
+    }
+    ensureMediaDirs();
+  } catch (err) {
+    console.warn("[STORAGE WARNING] Could not initialize local data directories:", err);
+  }
+}
+
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
@@ -4537,10 +5931,12 @@ async function startServer() {
       appType: "spa",
     });
 
-    // When HMR is disabled in Cloud Run preview, skip Vite's WS client handshake cleanly
-    app.get("/@vite/client", async (_req, res, next) => {
+    // When HMR is disabled in Cloud Run preview, skip Vite's WS client handshake cleanly (supports root and VITE_BASE_PATH subpaths)
+    app.get(/(?:^|\/)@vite\/client$/, async (req, res, next) => {
       try {
-        const result = await vite.transformRequest("/@vite/client");
+        const result =
+          (await vite.transformRequest(req.path).catch(() => null)) ||
+          (await vite.transformRequest("/@vite/client"));
         if (!result?.code) return next();
         const patched = result.code.replace(
           /transport\.connect\(createHMRHandler\(handleMessage\)\);?/g,
@@ -4567,7 +5963,12 @@ async function startServer() {
     }
     const distPath = path.join(process.cwd(), "dist");
     const distIndexPath = path.join(distPath, "index.html");
+    const rawBase = (process.env.VITE_BASE_PATH || "/").trim().replace(/^\/+|\/+$/g, "");
+    const basePrefix = rawBase ? `/${rawBase}` : "";
     if (fs.existsSync(distPath)) {
+      if (basePrefix) {
+        app.use(basePrefix, express.static(distPath));
+      }
       app.use(express.static(distPath));
     }
     app.use("/api", (_req, res) => {
@@ -4588,6 +5989,7 @@ async function startServer() {
     });
   }
 
+  ensureCoreDataFiles();
   writePublicAssetsManifest();
 
   app.listen(PORT, "0.0.0.0", () => {

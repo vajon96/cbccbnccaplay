@@ -1,13 +1,14 @@
-import { useState, useRef, ChangeEvent } from "react";
+import { useState, useRef, useCallback, ChangeEvent } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { useNavigate, Link } from "react-router-dom";
-import { User, GraduationCap, Camera, CheckCircle, ArrowRight, ArrowLeft, Upload, Shield, Sparkles, BrainCircuit, BookOpen, AlertCircle, Lock, FileText, Trash2 } from "lucide-react";
+import { User, GraduationCap, Camera, CheckCircle, ArrowRight, ArrowLeft, Upload, Shield, Sparkles, BrainCircuit, BookOpen, AlertCircle, Lock, FileText, Trash2, Loader2 } from "lucide-react";
 import { auth, db, collection, setDoc, updateDoc, doc, Timestamp, serverTimestamp, reportFirestoreListenerError, OperationType, addDoc, runTransaction } from "../firebase";
 import { analyzeEnrollment, analyzePhoto } from "../services/geminiService";
 import { generatePassword, hashPassword, setSession, syncServerSession, getSession } from "../lib/auth";
 import { isAdminRole } from "../lib/rbac";
 import { useCMS } from "../context/CMSContext";
 import { apiFetch } from "../lib/api";
+import { EnrollmentSuccessAnimation } from "../components/enrollment/EnrollmentSuccessAnimation";
 
 export function EnrollmentForm() {
   const { settings: cmsSettings, loading: cmsLoading } = useCMS();
@@ -17,9 +18,18 @@ export function EnrollmentForm() {
   const [step, setStep] = useState(1);
   const [loading, setLoading] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submissionSuccess, setSubmissionSuccess] = useState<{
+    id: string;
+    applicantName: string;
+    sessionLabel?: string;
+    rawPassword: string;
+    previewApplicant: any;
+  } | null>(null);
   const navigate = useNavigate();
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const formCardRef = useRef<HTMLDivElement>(null);
+  const hasNavigatedRef = useRef(false);
 
   const [formData, setFormData] = useState({
     fullNameBangla: "",
@@ -493,13 +503,15 @@ export function EnrollmentForm() {
         // Ignore storage quota errors if photo is large; router state still carries it
       }
 
-      navigate(`/admit-card/${id}`, {
-        state: {
-          generatedPassword: rawPassword,
-          applicantData: previewApplicant,
-          submittedJustNow: true,
-        },
+      hasNavigatedRef.current = false;
+      setSubmissionSuccess({
+        id,
+        applicantName: formData.fullNameBangla || formData.fullNameEnglish || "",
+        sessionLabel: formData.session || undefined,
+        rawPassword,
+        previewApplicant,
       });
+      formCardRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
     } catch (error: any) {
       console.error("Submission error:", error);
       setSubmitError(`আবেদন জমা দিতে সমস্যা হয়েছে: ${error?.message || "অনুগ্রহ করে পুনরায় চেষ্টা করুন।"}`);
@@ -507,6 +519,18 @@ export function EnrollmentForm() {
       setLoading(false);
     }
   };
+
+  const handleProceedToAdmitCard = useCallback(() => {
+    if (!submissionSuccess || hasNavigatedRef.current) return;
+    hasNavigatedRef.current = true;
+    navigate(`/admit-card/${submissionSuccess.id}`, {
+      state: {
+        generatedPassword: submissionSuccess.rawPassword,
+        applicantData: submissionSuccess.previewApplicant,
+        submittedJustNow: true,
+      },
+    });
+  }, [navigate, submissionSuccess]);
 
   const steps = [
     { id: 1, title: "ব্যক্তিগত তথ্য", icon: User },
@@ -596,17 +620,30 @@ export function EnrollmentForm() {
       </div>
 
       {/* Mobile Step Indicator */}
-      <div className="md:hidden text-center mb-6">
-        <p className="text-xs font-black uppercase text-primary tracking-widest bg-primary/10 py-2.5 px-4 rounded-xl inline-block">
-          ধাপ {step} / ৫: {steps[step - 1].title}
-        </p>
-      </div>
+      {!submissionSuccess && (
+        <div className="md:hidden text-center mb-6">
+          <p className="text-xs font-black uppercase text-primary tracking-widest bg-primary/10 py-2.5 px-4 rounded-xl inline-block">
+            ধাপ {step} / ৫: {steps[step - 1].title}
+          </p>
+        </div>
+      )}
 
-      <div className="bg-white p-8 md:p-12 rounded-[2.5rem] shadow-[0_32px_64px_-16px_rgba(15,23,42,0.1)] border border-slate-100 overflow-hidden relative">
+      <div
+        ref={formCardRef}
+        className="bg-white p-8 md:p-12 rounded-[2.5rem] shadow-[0_32px_64px_-16px_rgba(15,23,42,0.1)] border border-slate-100 overflow-hidden relative"
+      >
         <div className="absolute top-0 left-0 w-full h-1.5 bg-gradient-to-r from-primary via-accent to-primary" />
         
         <AnimatePresence mode="wait">
-          {step === 1 && (
+          {submissionSuccess ? (
+            <EnrollmentSuccessAnimation
+              key="submission-success"
+              applicationId={submissionSuccess.id}
+              applicantName={submissionSuccess.applicantName}
+              sessionLabel={submissionSuccess.sessionLabel}
+              onContinue={handleProceedToAdmitCard}
+            />
+          ) : step === 1 && (
             <motion.div
               key="step1"
               initial={{ opacity: 0, x: 20 }}
@@ -1293,7 +1330,7 @@ export function EnrollmentForm() {
             </motion.div>
           )}
 
-          {step === 5 && (
+          {!submissionSuccess && step === 5 && (
             <motion.div
               key="step5"
               initial={{ opacity: 0, x: 20 }}
@@ -1379,34 +1416,46 @@ export function EnrollmentForm() {
           )}
         </AnimatePresence>
 
-        <div className="mt-16 flex justify-between items-center bg-slate-50 -mx-8 -mb-12 p-8 md:p-12 border-t-2 border-slate-100">
-          {step > 1 && (
-            <button
-              onClick={() => setStep(step - 1)}
-              className="flex items-center gap-2 px-8 py-4 bg-white border-2 border-slate-200 rounded-2xl text-slate-700 font-bold hover:bg-slate-50 hover:border-slate-300 transition-all active:scale-95"
-            >
-              <ArrowLeft className="w-5 h-5" /> পূর্ববর্তী
-            </button>
-          )}
-          <div className="ml-auto">
-            {step < 5 ? (
+        {!submissionSuccess && (
+          <div className="mt-16 flex justify-between items-center bg-slate-50 -mx-8 -mb-12 p-8 md:p-12 border-t-2 border-slate-100">
+            {step > 1 && (
               <button
-                onClick={() => setStep(step + 1)}
-                className="flex items-center gap-3 px-10 py-4 bg-primary text-white rounded-2xl font-bold hover:bg-primary/90 transition-all shadow-xl shadow-primary/20 active:scale-95 group"
+                onClick={() => setStep(step - 1)}
+                className="flex items-center gap-2 px-8 py-4 bg-white border-2 border-slate-200 rounded-2xl text-slate-700 font-bold hover:bg-slate-50 hover:border-slate-300 transition-all active:scale-95"
               >
-                পরবর্তী <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
-              </button>
-            ) : (
-              <button
-                onClick={handleSubmit}
-                disabled={loading}
-                className="flex items-center gap-3 px-12 py-4 bg-accent text-white rounded-2xl font-bold hover:bg-black transition-all disabled:opacity-50 shadow-xl shadow-accent/20 active:scale-95"
-              >
-                {loading ? "প্রসেসিং..." : "আবেদন জমা দিন"} <CheckCircle className="w-6 h-6" />
+                <ArrowLeft className="w-5 h-5" /> পূর্ববর্তী
               </button>
             )}
+            <div className="ml-auto">
+              {step < 5 ? (
+                <button
+                  onClick={() => setStep(step + 1)}
+                  className="flex items-center gap-3 px-10 py-4 bg-primary text-white rounded-2xl font-bold hover:bg-primary/90 transition-all shadow-xl shadow-primary/20 active:scale-95 group"
+                >
+                  পরবর্তী <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
+                </button>
+              ) : (
+                <button
+                  onClick={handleSubmit}
+                  disabled={loading}
+                  className="flex items-center gap-3 px-12 py-4 bg-accent text-white rounded-2xl font-bold hover:bg-black transition-all disabled:opacity-50 shadow-xl shadow-accent/20 active:scale-95 cursor-pointer"
+                >
+                  {loading ? (
+                    <>
+                      <Loader2 className="w-5 h-5 animate-spin" />
+                      <span>প্রসেসিং...</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>আবেদন জমা দিন</span>
+                      <CheckCircle className="w-6 h-6" />
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

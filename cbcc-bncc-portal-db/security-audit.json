@@ -1,0 +1,16 @@
+[
+  {
+    "id": "sec_1795881138539_80f132",
+    "event": "CREDENTIAL_LOGIN_FAILED",
+    "actorId": "admin",
+    "details": "Invalid super admin password attempt.",
+    "timestamp": "2026-11-28T15:52:18.539Z"
+  },
+  {
+    "id": "sec_1795881103067_63a187",
+    "event": "CREDENTIAL_LOGIN_FAILED",
+    "actorId": "admin",
+    "details": "Invalid super admin password attempt.",
+    "timestamp": "2026-11-28T15:51:43.067Z"
+  }
+]

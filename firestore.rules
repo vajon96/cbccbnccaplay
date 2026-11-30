@@ -141,6 +141,87 @@ service cloud.firestore {
         && data.examId is string && data.examId.size() > 0 && data.examId.size() <= 128;
     }
 
+    function isValidUserPersonalProfile(data) {
+      return data.keys().hasAll(['uid', 'permanentUserId', 'fullNameEnglish'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.permanentUserId is string && data.permanentUserId.size() > 0 && data.permanentUserId.size() <= 64
+        && data.fullNameEnglish is string && data.fullNameEnglish.size() > 0 && data.fullNameEnglish.size() <= 160
+        && (!('fullNameBangla' in data) || (data.fullNameBangla is string && data.fullNameBangla.size() <= 160))
+        && (!('bio' in data) || (data.bio is string && data.bio.size() <= 1000))
+        && (!('presentAddress' in data) || (data.presentAddress is string && data.presentAddress.size() <= 500))
+        && (!('permanentAddress' in data) || (data.permanentAddress is string && data.permanentAddress.size() <= 500))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500000));
+    }
+
+    function isValidCadetProfile(data) {
+      return data.keys().hasAll(['userId', 'permanentUserId', 'cadetNumber', 'wing', 'regiment', 'battalion', 'institution', 'currentRank', 'cadetStatus'])
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.permanentUserId is string && data.permanentUserId.size() > 0 && data.permanentUserId.size() <= 64
+        && data.cadetNumber is string && data.cadetNumber.size() > 0 && data.cadetNumber.size() <= 64
+        && data.wing is string && data.wing.size() > 0 && data.wing.size() <= 40
+        && data.regiment is string && data.regiment.size() > 0 && data.regiment.size() <= 120
+        && data.battalion is string && data.battalion.size() > 0 && data.battalion.size() <= 120
+        && data.institution is string && data.institution.size() > 0 && data.institution.size() <= 180
+        && data.currentRank is string && data.currentRank.size() > 0 && data.currentRank.size() <= 80
+        && data.cadetStatus in ['Standard User', 'Applicant', 'Pending Cadet Verification', 'Active Cadet', 'Ex-Cadet', 'Suspended', 'Inactive']
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500000));
+    }
+
+    function isValidPublicCadetVerification(data) {
+      return data.keys().hasAll(['cadetProfileId', 'cadetNumber', 'fullNameEnglish', 'cadetStatus', 'verificationStatus'])
+        && data.cadetProfileId is string && data.cadetProfileId.size() > 0 && data.cadetProfileId.size() <= 128
+        && data.cadetNumber is string && data.cadetNumber.size() > 0 && data.cadetNumber.size() <= 64
+        && data.fullNameEnglish is string && data.fullNameEnglish.size() > 0 && data.fullNameEnglish.size() <= 160
+        && data.cadetStatus in ['Standard User', 'Applicant', 'Pending Cadet Verification', 'Active Cadet', 'Ex-Cadet', 'Suspended', 'Inactive']
+        && data.verificationStatus in ['Verified', 'Pending', 'Revoked']
+        && !('password' in data)
+        && !('passwordHash' in data)
+        && !('phone' in data)
+        && !('email' in data)
+        && !('studentPhone' in data)
+        && !('studentEmail' in data)
+        && !('presentAddress' in data)
+        && !('permanentAddress' in data)
+        && !('nidBirthReg' in data)
+        && !('emergencyContactPhone' in data)
+        && !('emergencyContactName' in data)
+        && !('adminNotes' in data);
+    }
+
+    function isValidCadetLinkedEntry(data) {
+      return data.keys().hasAll(['userId', 'cadetProfileId'])
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.cadetProfileId is string && data.cadetProfileId.size() > 0 && data.cadetProfileId.size() <= 128
+        && data.size() <= 40;
+    }
+
+    function isCadetRecordOwner(data) {
+      return isAuthenticatedUser() && ('userId' in data) && data.userId == request.auth.uid;
+    }
+
+    function isValidCentralCadetRecord(data) {
+      return data.keys().hasAll(['internalRecordId', 'cadetNumber', 'fullName', 'claimStatus'])
+        && data.internalRecordId is string && data.internalRecordId.size() > 0 && data.internalRecordId.size() <= 128
+        && data.cadetNumber is string && data.cadetNumber.size() > 0 && data.cadetNumber.size() <= 64
+        && data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 200
+        && data.claimStatus in ['UNCLAIMED', 'PENDING_CLAIM', 'CLAIMED']
+        && (!('exCadetNumber' in data) || (data.exCadetNumber is string && data.exCadetNumber.size() <= 64))
+        && (!('profilePhotoUrl' in data) || (data.profilePhotoUrl is string && data.profilePhotoUrl.size() <= 500000))
+        && data.size() <= 60;
+    }
+
+    function isValidCadetClaimRequest(data) {
+      return data.keys().hasAll(['cadetRecordId', 'cadetNumber', 'submittedUserId', 'submittedFullName', 'status'])
+        && data.cadetRecordId is string && data.cadetRecordId.size() > 0 && data.cadetRecordId.size() <= 128
+        && data.cadetNumber is string && data.cadetNumber.size() > 0 && data.cadetNumber.size() <= 64
+        && data.submittedUserId is string && data.submittedUserId.size() > 0 && data.submittedUserId.size() <= 128
+        && data.submittedFullName is string && data.submittedFullName.size() > 0 && data.submittedFullName.size() <= 160
+        && data.status in ['PENDING_VERIFICATION', 'ADDITIONAL_INFO_REQUESTED', 'MANUAL_VERIFICATION', 'APPROVED', 'REJECTED']
+        && (!('registeredEmail' in data) || (data.registeredEmail is string && data.registeredEmail.size() <= 160))
+        && (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 1000))
+        && data.size() <= 35;
+    }
+
     // 0. Firebase Auth UID-Linked User Profiles & RBAC Directory
     match /users/{uid} {
       allow get: if isValidId(uid) && (isModerator() || (isAuthenticatedUser() && uid == request.auth.uid));
@@ -151,7 +232,10 @@ service cloud.firestore {
           && uid == request.auth.uid
           && incoming().uid == request.auth.uid
           && incoming().role == 'user'
-          && incoming().accountStatus == 'Active')
+          && incoming().accountStatus == 'Active'
+          && (!('cadetStatus' in incoming()) || incoming().cadetStatus == 'Standard User')
+          && !('cadetNumber' in incoming())
+          && !('cadetProfileId' in incoming()))
       );
       allow update: if isValidId(uid) && (
         isSuperAdmin() ||
@@ -164,9 +248,12 @@ service cloud.firestore {
           && incoming().role == existing().role
           && incoming().accountStatus == existing().accountStatus
           && (!('isActive' in existing()) || incoming().isActive == existing().isActive)
+          && (!('cadetStatus' in existing()) || incoming().cadetStatus == existing().cadetStatus)
+          && (!('cadetNumber' in existing()) || incoming().cadetNumber == existing().cadetNumber)
+          && (!('cadetProfileId' in existing()) || incoming().cadetProfileId == existing().cadetProfileId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'photoURL', 'phone', 'email', 'emailVerified', 'provider',
-            'applicantId', 'registrationNumber', 'lastLoginAt', 'updatedAt'
+            'applicantId', 'registrationNumber', 'permanentUserId', 'profileUrl', 'lastLoginAt', 'updatedAt'
           ]))
       );
       allow delete: if isValidId(uid) && isSuperAdmin();
@@ -660,6 +747,175 @@ service cloud.firestore {
       allow get: if isValidId(id);
       allow list: if false;
       allow write: if false;
+    }
+
+    // 13. Dynamic User Personal Profiles & Official BNCC Cadet Profile System
+    match /user_profiles/{uid} {
+      allow get: if isValidId(uid) && (isModerator() || (isAuthenticatedUser() && uid == request.auth.uid));
+      allow list: if isModerator();
+      allow create: if isValidId(uid) && isValidUserPersonalProfile(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser() && uid == request.auth.uid && incoming().uid == request.auth.uid)
+      );
+      allow update: if isValidId(uid) && isValidUserPersonalProfile(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && uid == request.auth.uid
+          && incoming().uid == existing().uid
+          && incoming().permanentUserId == existing().permanentUserId)
+      );
+      allow delete: if isValidId(uid) && isSuperAdmin();
+    }
+
+    match /cadet_profiles/{userId} {
+      allow get: if isValidId(userId) && (isModerator() || (isAuthenticatedUser() && userId == request.auth.uid));
+      allow list: if isModerator() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create, update: if isValidId(userId) && isAdmin() && isValidCadetProfile(incoming());
+      allow delete: if isValidId(userId) && isSuperAdmin();
+    }
+
+    match /cadet_service_records/{id} {
+      allow get: if isValidId(id) && (isModerator() || isCadetRecordOwner(existing()));
+      allow list: if isModerator() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create, update: if isValidId(id) && isAdmin() && isValidCadetLinkedEntry(incoming());
+      allow delete: if isValidId(id) && isSuperAdmin();
+    }
+
+    match /cadet_rank_history/{id} {
+      allow get: if isValidId(id) && (isModerator() || isCadetRecordOwner(existing()));
+      allow list: if isModerator() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(id) && isAdmin() && isValidCadetLinkedEntry(incoming());
+      allow update, delete: if isValidId(id) && isSuperAdmin();
+    }
+
+    match /cadet_training_records/{id} {
+      allow get: if isValidId(id) && (isModerator() || isCadetRecordOwner(existing()));
+      allow list: if isModerator() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create, update: if isValidId(id) && isAdmin() && isValidCadetLinkedEntry(incoming());
+      allow delete: if isValidId(id) && isAdmin();
+    }
+
+    match /cadet_attendance/{id} {
+      allow get: if isValidId(id) && (isModerator() || isCadetRecordOwner(existing()));
+      allow list: if isModerator() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create, update: if isValidId(id) && isAdmin() && isValidCadetLinkedEntry(incoming());
+      allow delete: if isValidId(id) && isAdmin();
+    }
+
+    match /cadet_certificates/{id} {
+      allow get: if isValidId(id) && (isModerator() || isCadetRecordOwner(existing()));
+      allow list: if isModerator() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create, update: if isValidId(id) && isAdmin() && isValidCadetLinkedEntry(incoming());
+      allow delete: if isValidId(id) && isAdmin();
+    }
+
+    match /cadet_achievements/{id} {
+      allow get: if isValidId(id) && (isModerator() || isCadetRecordOwner(existing()));
+      allow list: if isModerator() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create, update: if isValidId(id) && isAdmin() && isValidCadetLinkedEntry(incoming());
+      allow delete: if isValidId(id) && isAdmin();
+    }
+
+    match /cadet_documents/{id} {
+      allow get: if isValidId(id) && (isModerator() || isCadetRecordOwner(existing()));
+      allow list: if isModerator() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(id) && isValidCadetLinkedEntry(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && incoming().userId == request.auth.uid
+          && incoming().uploadedByUid == request.auth.uid
+          && incoming().approvalStatus == 'Pending'
+          && (!('fileUrl' in incoming()) || (incoming().fileUrl is string && incoming().fileUrl.size() <= 500000)))
+      );
+      allow update: if isValidId(id) && isAdmin() && isValidCadetLinkedEntry(incoming());
+      allow delete: if isValidId(id) && isAdmin();
+    }
+
+    match /cadet_activities/{id} {
+      allow get: if isValidId(id) && (isModerator() || isCadetRecordOwner(existing()));
+      allow list: if isModerator() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(id) && isValidCadetLinkedEntry(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && incoming().userId == request.auth.uid
+          && incoming().activityType == 'profile_update_request'
+          && incoming().status == 'pending')
+      );
+      allow update: if isValidId(id) && isAdmin() && isValidCadetLinkedEntry(incoming());
+      allow delete: if isValidId(id) && isAdmin();
+    }
+
+    match /cadet_org_config/{id} {
+      allow get: if isValidId(id);
+      allow list: if true;
+      allow create, update: if isValidId(id) && isAdmin() && incoming().size() <= 30;
+      allow delete: if isValidId(id) && isSuperAdmin();
+    }
+
+    match /public_cadet_verifications/{id} {
+      allow get: if isValidId(id);
+      allow list: if isAdmin();
+      allow create, update: if isValidId(id) && isAdmin() && isValidPublicCadetVerification(incoming());
+      allow delete: if isValidId(id) && isAdmin();
+    }
+
+    match /admin_audit_logs/{id} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(id) && isAdmin() && incoming().size() <= 25;
+      allow update, delete: if isValidId(id) && isSuperAdmin();
+    }
+
+    // 14. Central Cadet Database, Claim Requests & Import Provenance
+    match /central_cadet_records/{recordId} {
+      allow get: if isValidId(recordId) && (
+        isAdmin() ||
+        (isAuthenticatedUser() && existing().claimStatus == 'CLAIMED' && existing().claimedByUserId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (
+        isAuthenticatedUser() && resource.data.claimStatus == 'CLAIMED' && resource.data.claimedByUserId == request.auth.uid
+      );
+      allow create, update: if isValidId(recordId) && isAdmin() && isValidCentralCadetRecord(incoming());
+      allow delete: if isValidId(recordId) && isSuperAdmin();
+    }
+
+    match /cadet_claim_requests/{claimId} {
+      allow get: if isValidId(claimId) && (
+        isAdmin() ||
+        (isAuthenticatedUser() && existing().submittedUserId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isAuthenticatedUser() && resource.data.submittedUserId == request.auth.uid);
+      allow create: if isValidId(claimId) && isValidCadetClaimRequest(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && incoming().submittedUserId == request.auth.uid
+          && incoming().status == 'PENDING_VERIFICATION')
+      );
+      allow update: if isValidId(claimId) && isValidCadetClaimRequest(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && existing().submittedUserId == request.auth.uid
+          && existing().status == 'ADDITIONAL_INFO_REQUESTED'
+          && incoming().submittedUserId == existing().submittedUserId
+          && incoming().cadetRecordId == existing().cadetRecordId
+          && incoming().cadetNumber == existing().cadetNumber
+          && incoming().status == 'PENDING_VERIFICATION'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'verificationDetails', 'status', 'updatedAt', 'history'
+          ]))
+      );
+      allow delete: if isValidId(claimId) && isSuperAdmin();
+    }
+
+    match /cadet_import_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && incoming().size() <= 35;
+      allow update, delete: if isValidId(logId) && isSuperAdmin();
+    }
+
+    match /cadet_record_history/{historyId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(historyId) && isAdmin() && incoming().size() <= 35;
+      allow update, delete: if isValidId(historyId) && isSuperAdmin();
     }
   }
 }

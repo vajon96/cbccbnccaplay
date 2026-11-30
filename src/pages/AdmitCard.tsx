@@ -211,17 +211,31 @@ export function AdmitCard() {
       </div>
 
       {submittedJustNow && (
-        <div className="max-w-7xl mx-auto px-4 mb-6 print:hidden">
+        <motion.div
+          initial={{ opacity: 0, y: -12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}
+          className="max-w-7xl mx-auto px-4 mb-6 print:hidden"
+        >
           <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex items-center gap-3 text-emerald-900 shadow-sm">
-            <CheckCircle className="w-6 h-6 text-emerald-600 shrink-0" />
+            <motion.div
+              initial={{ scale: 0.6, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              transition={{ type: "spring", stiffness: 320, damping: 20, delay: 0.1 }}
+              className="w-9 h-9 rounded-full bg-emerald-600 text-white flex items-center justify-center shrink-0"
+            >
+              <CheckCircle className="w-5 h-5" />
+            </motion.div>
             <div>
-              <p className="font-black text-sm">আপনার ক্যাডেট ভর্তি আবেদন সফলভাবে জমা হয়েছে! (Application ID: {applicant.id})</p>
+              <p className="font-black text-sm">
+                আপনার ক্যাডেট ভর্তি আবেদন সফলভাবে জমা হয়েছে! (<span className="font-mono tabular-nums">Application ID: {applicant.id}</span>)
+              </p>
               <p className="text-xs text-emerald-700 mt-0.5">
                 আপনার আবেদনটি অ্যাডমিন প্যানেলে সংরক্ষিত হয়েছে। নিচে থেকে প্রবেশপত্র প্রিন্ট বা PDF ডাউনলোড করুন।
               </p>
             </div>
           </div>
-        </div>
+        </motion.div>
       )}
 
       <div className="max-w-7xl mx-auto px-4 grid grid-cols-1 lg:grid-cols-12 gap-10">

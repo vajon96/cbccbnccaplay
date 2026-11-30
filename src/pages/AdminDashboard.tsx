@@ -98,6 +98,9 @@ import { MediaManager } from "../components/admin/MediaManager";
 import { ExamPortalWorkspace } from "../components/admin/ExamPortalWorkspace";
 import { AdmissionPortalWorkspace } from "../components/admin/AdmissionPortalWorkspace";
 import { AdmissionQrWorkspace } from "../components/admin/AdmissionQrWorkspace";
+import { CadetManagementWorkspace } from "../components/admin/CadetManagementWorkspace";
+import { CentralCadetDatabaseWorkspace } from "../components/admin/CentralCadetDatabaseWorkspace";
+import { adminFetchCentralOverview } from "../services/centralCadetService";
 import {
   syncAllPortalDataToDatabase,
   getDatabaseCollectionCounts,
@@ -112,6 +115,8 @@ const VALID_MODULES = new Set<AdminModuleId>([
   "website",
   "content",
   "users",
+  "cadets",
+  "central-cadets",
   "media",
   "suite-exam",
   "suite-admission",
@@ -312,6 +317,7 @@ export function AdminDashboard() {
   const [serverPasswordResets, setServerPasswordResets] = useState<any[]>([]);
   const [adminSession, setAdminSession] = useState<any>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [pendingCentralClaimsCount, setPendingCentralClaimsCount] = useState<number>(0);
   const [serverAdminPwInput, setServerAdminPwInput] = useState("");
   const [savingServerAdminPw, setSavingServerAdminPw] = useState(false);
 
@@ -502,6 +508,19 @@ export function AdminDashboard() {
       }
     } catch {
       // Non-blocking fallback
+    }
+  };
+
+  const loadPendingCentralClaimsBadge = async () => {
+    try {
+      const overview = await adminFetchCentralOverview();
+      const count =
+        (overview.stats.pendingVerificationClaims || 0) +
+        (overview.stats.manualVerificationClaims || 0) +
+        (overview.stats.infoRequestedClaims || 0);
+      setPendingCentralClaimsCount(count);
+    } catch {
+      // Non-blocking
     }
   };
 
@@ -729,6 +748,7 @@ export function AdminDashboard() {
     void loadContactInquiries();
     void loadServerPasswordResets();
     void fetchServerApplicants(false);
+    void loadPendingCentralClaimsBadge();
 
     // Poll server registry every 6 seconds so credential-only admins also get real-time updates
     const pollInterval = window.setInterval(() => {
@@ -1766,6 +1786,7 @@ export function AdminDashboard() {
         adminName={adminSession?.name || "Main Admin"}
         adminRole={adminSession?.role || "super_admin"}
         pendingApplicantsCount={stats.pending}
+        pendingCentralClaimsCount={pendingCentralClaimsCount}
         pendingResetsCount={pendingResetsCount}
         unreadInquiriesCount={unreadInquiriesCount}
         canViewLogs={Boolean(adminSession?.permissions?.canViewLogs || adminSession?.role === "super_admin")}
@@ -2470,6 +2491,19 @@ export function AdminDashboard() {
                 <PendingProfileApprovals adminSession={adminSession} />
               </div>
             </div>
+          )}
+
+          {/* MODULE 4B: CADET MANAGEMENT & DESIGNATION */}
+          {activeModule === "cadets" && (
+            <CadetManagementWorkspace onNotify={showToast} />
+          )}
+
+          {/* MODULE 4C: CENTRAL CADET DATABASE & CLAIM VERIFICATION */}
+          {activeModule === "central-cadets" && (
+            <CentralCadetDatabaseWorkspace
+              onNotify={(type, text) => showToast(text, type)}
+              onPendingClaimsCountChange={setPendingCentralClaimsCount}
+            />
           )}
 
           {/* MODULE 5: MEDIA MANAGEMENT */}

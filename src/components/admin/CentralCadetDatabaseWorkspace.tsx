@@ -1,0 +1,1881 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import * as XLSX from "xlsx";
+import {
+  Database,
+  Search,
+  RefreshCw,
+  Download,
+  FileSpreadsheet,
+  Plus,
+  Eye,
+  Edit3,
+  CheckCircle2,
+  XCircle,
+  AlertTriangle,
+  Clock,
+  Upload,
+  ShieldCheck,
+  History,
+  X,
+  Loader2,
+  UserCheck,
+  MessageSquarePlus,
+  Filter,
+  Archive,
+  FileText,
+} from "lucide-react";
+import {
+  CadetClaimRequest,
+  CadetImportConflict,
+  CadetImportLog,
+  CadetRecordHistoryEntry,
+  CentralCadetOverviewStats,
+  CentralCadetRecord,
+  CentralDataSource,
+} from "../../types/centralCadet";
+import {
+  STANDARD_CENTRAL_IMPORT_FIELDS,
+  autoGuessColumnMapping,
+  buildRecordFromMappedRow,
+} from "../../lib/centralCadetImport";
+import {
+  adminCommitCentralImport,
+  adminCreateCentralCadet,
+  adminFetchCentralCadetDetail,
+  adminFetchCentralCadets,
+  adminFetchCentralClaims,
+  adminFetchCentralOverview,
+  adminPreviewCentralImport,
+  adminReviewClaimRequest,
+  adminReviewUserProfileCompletion,
+  adminUpdateCentralCadet,
+} from "../../services/centralCadetService";
+import { resolveMediaUrl } from "../../lib/api";
+
+function CadetThumb({
+  photoUrl,
+  name,
+  sizeClass = "w-10 h-10 rounded-xl",
+}: {
+  photoUrl?: string;
+  name: string;
+  sizeClass?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [photoUrl]);
+  const resolved = photoUrl ? resolveMediaUrl(photoUrl) : "";
+  const safeSrc = resolved && /^https?:\/\//i.test(resolved) ? encodeURI(resolved) : resolved;
+  const initial = (name || "C").trim().charAt(0).toUpperCase();
+
+  if (!safeSrc || failed) {
+    return (
+      <div
+        className={`${sizeClass} bg-[#020B18] border border-white/15 text-[#C5A059] font-extrabold text-xs flex items-center justify-center shrink-0`}
+      >
+        {initial}
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={safeSrc}
+      alt={name}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className={`${sizeClass} object-cover border border-[#C5A059]/35 bg-[#020B18] shrink-0`}
+    />
+  );
+}
+
+interface CentralCadetDatabaseWorkspaceProps {
+  onNotify?: (type: "success" | "error", text: string) => void;
+  onPendingClaimsCountChange?: (count: number) => void;
+}
+
+type WorkspaceTab = "directory" | "claims" | "import" | "audit";
+type ClaimFilter =
+  | "ALL"
+  | "PENDING_VERIFICATION"
+  | "MANUAL_VERIFICATION"
+  | "ADDITIONAL_INFO_REQUESTED"
+  | "APPROVED"
+  | "REJECTED"
+  | "DUPLICATE_ALERTS";
+
+const NOT_PROVIDED_BADGE = (
+  <span className="inline-block px-2 py-0.5 rounded bg-white/5 border border-white/10 text-slate-400 font-mono text-[10px]">
+    Not Provided
+  </span>
+);
+
+function claimBadgeClass(status: string) {
+  switch (status) {
+    case "APPROVED":
+    case "CLAIMED":
+      return "bg-emerald-500/15 text-emerald-300 border-emerald-500/35";
+    case "REJECTED":
+      return "bg-rose-500/15 text-rose-300 border-rose-500/35";
+    case "ADDITIONAL_INFO_REQUESTED":
+      return "bg-sky-500/15 text-sky-300 border-sky-500/35";
+    case "MANUAL_VERIFICATION":
+      return "bg-purple-500/15 text-purple-300 border-purple-500/35";
+    case "PENDING_VERIFICATION":
+    case "PENDING_CLAIM":
+      return "bg-amber-500/15 text-amber-300 border-amber-500/35";
+    default:
+      return "bg-slate-500/15 text-slate-300 border-slate-500/30";
+  }
+}
+
+export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspaceProps> = ({
+  onNotify,
+  onPendingClaimsCountChange,
+}) => {
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("directory");
+  const [loading, setLoading] = useState(true);
+
+  const [stats, setStats] = useState<CentralCadetOverviewStats | null>(null);
+  const [records, setRecords] = useState<CentralCadetRecord[]>([]);
+  const [claims, setClaims] = useState<
+    Array<CadetClaimRequest & { historicalRecord: CentralCadetRecord | null }>
+  >([]);
+  const [importLogs, setImportLogs] = useState<CadetImportLog[]>([]);
+  const [backups, setBackups] = useState<
+    Array<{ id: string; createdAt: string; createdBy: string; reason: string; recordCount: number }>
+  >([]);
+
+  // Directory filters
+  const [searchQuery, setSearchQuery] = useState("");
+  const [filterBatch, setFilterBatch] = useState("");
+  const [filterWing, setFilterWing] = useState("");
+  const [filterRank, setFilterRank] = useState("");
+  const [filterStatus, setFilterStatus] = useState("");
+  const [filterClaimStatus, setFilterClaimStatus] = useState("");
+  const [missingOnly, setMissingOnly] = useState(false);
+  const [duplicatesOnly, setDuplicatesOnly] = useState(false);
+
+  // Claim Console filters & review notes
+  const [claimFilter, setClaimFilter] = useState<ClaimFilter>("ALL");
+  const [claimNoteDrafts, setClaimNoteDrafts] = useState<Record<string, string>>({});
+  const [infoPromptDrafts, setInfoPromptDrafts] = useState<Record<string, string>>({});
+  const [processingClaimId, setProcessingClaimId] = useState<string | null>(null);
+
+  // Dossier Inspect Modal
+  const [inspectingId, setInspectingId] = useState<string | null>(null);
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectDetail, setInspectDetail] = useState<{
+    record: CentralCadetRecord;
+    claims: CadetClaimRequest[];
+    history: CadetRecordHistoryEntry[];
+  } | null>(null);
+  const [reviewingUserUpdate, setReviewingUserUpdate] = useState(false);
+
+  // Add / Edit Modal
+  const [showRecordModal, setShowRecordModal] = useState(false);
+  const [editingRecord, setEditingRecord] = useState<CentralCadetRecord | null>(null);
+  const [savingRecord, setSavingRecord] = useState(false);
+  const [recordForm, setRecordForm] = useState<Record<string, string>>({});
+
+  // Import Wizard State
+  const [importFileName, setImportFileName] = useState("");
+  const [importSourceType, setImportSourceType] = useState<CentralDataSource>("excel_import");
+  const [importHeaders, setImportHeaders] = useState<string[]>([]);
+  const [importRawRows, setImportRawRows] = useState<Array<Record<string, unknown>>>([]);
+  const [columnMapping, setColumnMapping] = useState<Record<string, string>>({});
+  const [previewResult, setPreviewResult] = useState<{
+    totalRows: number;
+    insertableCount: number;
+    conflictCount: number;
+    newRecordsPreview: CentralCadetRecord[];
+    conflicts: CadetImportConflict[];
+  } | null>(null);
+  const [builtImportRecords, setBuiltImportRecords] = useState<CentralCadetRecord[]>([]);
+  const [importingBusy, setImportingBusy] = useState(false);
+
+  const loadAllData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [overviewRes, recordsRes, claimsRes] = await Promise.all([
+        adminFetchCentralOverview(),
+        adminFetchCentralCadets({
+          q: searchQuery || undefined,
+          batch: filterBatch || undefined,
+          wing: filterWing || undefined,
+          rank: filterRank || undefined,
+          status: filterStatus || undefined,
+          claimStatus: filterClaimStatus || undefined,
+          missingOnly,
+          duplicatesOnly,
+        }),
+        adminFetchCentralClaims(),
+      ]);
+      setStats(overviewRes.stats);
+      setImportLogs(overviewRes.importLogs || []);
+      setBackups(overviewRes.backups || []);
+      setRecords(recordsRes.records || []);
+      setClaims(claimsRes.claims || []);
+      const pendingTotal =
+        (overviewRes.stats.pendingVerificationClaims || 0) +
+        (overviewRes.stats.manualVerificationClaims || 0) +
+        (overviewRes.stats.infoRequestedClaims || 0);
+      onPendingClaimsCountChange?.(pendingTotal);
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Failed to load Central Cadet Database.");
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    searchQuery,
+    filterBatch,
+    filterWing,
+    filterRank,
+    filterStatus,
+    filterClaimStatus,
+    missingOnly,
+    duplicatesOnly,
+    onNotify,
+    onPendingClaimsCountChange,
+  ]);
+
+  useEffect(() => {
+    void loadAllData();
+  }, [loadAllData]);
+
+  const openInspectModal = async (recordId: string) => {
+    setInspectingId(recordId);
+    setInspectLoading(true);
+    setInspectDetail(null);
+    try {
+      const detail = await adminFetchCentralCadetDetail(recordId);
+      setInspectDetail(detail);
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Failed to load cadet record dossier.");
+      setInspectingId(null);
+    } finally {
+      setInspectLoading(false);
+    }
+  };
+
+  const openCreateModal = () => {
+    setEditingRecord(null);
+    setRecordForm({
+      cadetNumber: "",
+      exCadetNumber: "",
+      fullName: "",
+      alternativeName: "",
+      banglaName: "",
+      fatherName: "",
+      motherName: "",
+      gender: "",
+      dateOfBirth: "",
+      bloodGroup: "",
+      mobileNumber: "",
+      guardianContact: "",
+      nidOrBirthCert: "",
+      emailAddress: "",
+      batch: "",
+      wing: "",
+      rank: "",
+      currentOrFormerStatus: "",
+      platoonResponsibility: "",
+      servicePeriod: "",
+      previousDesignation: "",
+      certificateInfo: "",
+      institution: "Cox's Bazar City College",
+      division: "",
+      district: "",
+      upazila: "",
+      fullAddress: "",
+      departmentOrGroup: "",
+      profilePhotoUrl: "",
+      additionalNotes: "",
+      editReason: "",
+    });
+    setShowRecordModal(true);
+  };
+
+  const openEditModal = (rec: CentralCadetRecord) => {
+    setEditingRecord(rec);
+    setRecordForm({
+      cadetNumber: rec.cadetNumber || "",
+      exCadetNumber: rec.exCadetNumber || "",
+      fullName: rec.fullName || "",
+      alternativeName: rec.alternativeName || "",
+      banglaName: rec.banglaName || "",
+      fatherName: rec.fatherName || "",
+      motherName: rec.motherName || "",
+      gender: rec.gender || "",
+      dateOfBirth: rec.dateOfBirth || "",
+      bloodGroup: rec.bloodGroup || "",
+      mobileNumber: rec.mobileNumber || "",
+      guardianContact: rec.guardianContact || "",
+      nidOrBirthCert: rec.nidOrBirthCert || "",
+      emailAddress: rec.emailAddress || "",
+      batch: rec.batch || "",
+      wing: rec.wing || "",
+      rank: rec.rank || "",
+      currentOrFormerStatus: rec.currentOrFormerStatus || "",
+      platoonResponsibility: rec.platoonResponsibility || "",
+      servicePeriod: rec.servicePeriod || "",
+      previousDesignation: rec.previousDesignation || "",
+      certificateInfo: rec.certificateInfo || "",
+      institution: rec.institution || "",
+      division: rec.division || "",
+      district: rec.district || "",
+      upazila: rec.upazila || "",
+      fullAddress: rec.fullAddress || "",
+      departmentOrGroup: rec.departmentOrGroup || "",
+      profilePhotoUrl: rec.profilePhotoUrl || "",
+      additionalNotes: rec.additionalNotes || "",
+      editReason: "",
+    });
+    setShowRecordModal(true);
+  };
+
+  const handleSaveRecord = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingRecord(true);
+    try {
+      const payload = { ...recordForm };
+      if (editingRecord) {
+        await adminUpdateCentralCadet(editingRecord.internalRecordId, payload);
+        onNotify?.("success", `Updated Central Record ${editingRecord.cadetNumber}`);
+      } else {
+        await adminCreateCentralCadet(payload);
+        onNotify?.("success", `Added Central Record ${payload.cadetNumber}`);
+      }
+      setShowRecordModal(false);
+      await loadAllData();
+      if (inspectingId && editingRecord?.internalRecordId === inspectingId) {
+        void openInspectModal(inspectingId);
+      }
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Failed to save record.");
+    } finally {
+      setSavingRecord(false);
+    }
+  };
+
+  const handleExportExcel = () => {
+    const rows = records.map((r) => ({
+      InternalRecordID: r.internalRecordId,
+      CadetNumber: r.cadetNumber,
+      ExCadetNumber: r.exCadetNumber || "",
+      FullName: r.fullName,
+      AlternativeName: r.alternativeName || "",
+      BanglaName: r.banglaName || "",
+      Batch: r.batch || "",
+      Wing: r.wing || "",
+      Rank: r.rank || "",
+      Status: r.currentOrFormerStatus || "",
+      IsFormerCadet: r.isFormerCadet ? "Former" : "Current",
+      ClaimStatus: r.claimStatus,
+      ClaimedByUserID: r.claimedByPermanentUserId || r.claimedByUserId || "",
+      FatherName: r.fatherName || "",
+      MotherName: r.motherName || "",
+      Gender: r.gender || "",
+      DateOfBirth: r.dateOfBirth || "",
+      BloodGroup: r.bloodGroup || "",
+      MobileNumber: r.mobileNumber || "",
+      GuardianContact: r.guardianContact || "",
+      EmailAddress: r.emailAddress || "",
+      Institution: r.institution || "",
+      District: r.district || "",
+      FullAddress: r.fullAddress || "",
+      CertificateInfo: r.certificateInfo || "",
+      AdditionalNotes: r.additionalNotes || "",
+      DataSource: r.dataSource,
+      DuplicateFlags: (r.duplicateFlags || []).join("; "),
+    }));
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "CentralCadets");
+    XLSX.writeFile(wb, `cbcc-central-cadets-${new Date().toISOString().slice(0, 10)}.xlsx`);
+    onNotify?.("success", `Exported ${rows.length} cadet records to Excel.`);
+  };
+
+  const handleExportJson = () => {
+    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), records }, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `cbcc-central-cadets-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onNotify?.("success", `Exported ${records.length} cadet records to JSON.`);
+  };
+
+  const handleReviewClaim = async (
+    claim: CadetClaimRequest,
+    action: "approve" | "reject" | "request_info" | "manual_verification"
+  ) => {
+    const infoMsg = (infoPromptDrafts[claim.id] || "").trim();
+    if (action === "request_info" && !infoMsg) {
+      onNotify?.("error", "Please type the additional verification question/message before requesting info.");
+      return;
+    }
+    setProcessingClaimId(claim.id);
+    try {
+      await adminReviewClaimRequest(claim.id, {
+        action,
+        adminNotes: (claimNoteDrafts[claim.id] || "").trim() || undefined,
+        infoRequestMessage: action === "request_info" ? infoMsg : undefined,
+      });
+      onNotify?.(
+        "success",
+        action === "approve"
+          ? `Approved claim & linked Cadet ${claim.cadetNumber} to ${claim.submittedFullName}.`
+          : `Updated claim ${claim.id} (${action}).`
+      );
+      await loadAllData();
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Failed to process claim action.");
+    } finally {
+      setProcessingClaimId(null);
+    }
+  };
+
+  const handleReviewPendingUserUpdates = async (
+    recordId: string,
+    decision: "approve" | "reject"
+  ) => {
+    setReviewingUserUpdate(true);
+    try {
+      await adminReviewUserProfileCompletion(recordId, decision);
+      onNotify?.(
+        "success",
+        decision === "approve"
+          ? "Approved user-submitted profile completion updates (historical archive preserved)."
+          : "Rejected pending user profile completion updates."
+      );
+      await openInspectModal(recordId);
+      await loadAllData();
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Failed to review user updates.");
+    } finally {
+      setReviewingUserUpdate(false);
+    }
+  };
+
+  const handleImportFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setPreviewResult(null);
+    setBuiltImportRecords([]);
+    setImportFileName(file.name);
+
+    try {
+      const lower = file.name.toLowerCase();
+      if (lower.endsWith(".json")) {
+        setImportSourceType("json_import");
+        const text = await file.text();
+        const parsed = JSON.parse(text);
+        const rows: Array<Record<string, unknown>> = Array.isArray(parsed)
+          ? parsed
+          : Array.isArray(parsed?.records)
+          ? parsed.records
+          : [];
+        if (rows.length === 0) {
+          onNotify?.("error", "JSON file contains no array rows.");
+          return;
+        }
+        const headers = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
+        setImportHeaders(headers);
+        setImportRawRows(rows);
+        setColumnMapping(autoGuessColumnMapping(headers));
+      } else {
+        setImportSourceType(lower.endsWith(".csv") || lower.endsWith(".tsv") ? "csv_import" : "excel_import");
+        const buf = await file.arrayBuffer();
+        const wb = XLSX.read(buf, { type: "array" });
+        const firstSheet = wb.SheetNames[0];
+        if (!firstSheet) {
+          onNotify?.("error", "Uploaded spreadsheet contains no sheets.");
+          return;
+        }
+        const rows = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets[firstSheet], {
+          defval: "",
+        });
+        if (rows.length === 0) {
+          onNotify?.("error", "Uploaded sheet has 0 data rows.");
+          return;
+        }
+        const headers = Object.keys(rows[0] || {});
+        setImportHeaders(headers);
+        setImportRawRows(rows);
+        setColumnMapping(autoGuessColumnMapping(headers));
+      }
+      onNotify?.("success", `Loaded ${file.name}. Review column mapping and click Preview Import.`);
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Could not parse uploaded file.");
+    }
+  };
+
+  const handlePreviewImport = async () => {
+    if (importRawRows.length === 0) return;
+    setImportingBusy(true);
+    try {
+      const batchId = `IMP-${Date.now().toString(36).toUpperCase()}`;
+      const built: CentralCadetRecord[] = [];
+      const rowErrors: string[] = [];
+      importRawRows.forEach((rawRow, idx) => {
+        const res = buildRecordFromMappedRow({
+          rawRow,
+          columnMapping,
+          dataSource: importSourceType,
+          importBatchId: batchId,
+          importedBy: "admin",
+          rowIndex: idx,
+        });
+        if (res.record) built.push(res.record);
+        else if (res.error) rowErrors.push(res.error);
+      });
+
+      if (built.length === 0) {
+        onNotify?.("error", rowErrors[0] || "No valid cadet rows produced. Check column mapping.");
+        return;
+      }
+
+      const preview = await adminPreviewCentralImport(built);
+      setBuiltImportRecords(built);
+      setPreviewResult(preview);
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Import preview failed.");
+    } finally {
+      setImportingBusy(false);
+    }
+  };
+
+  const handleCommitImport = async () => {
+    if (!previewResult || builtImportRecords.length === 0) return;
+    setImportingBusy(true);
+    try {
+      const res = await adminCommitCentralImport({
+        records: builtImportRecords,
+        sourceType: importSourceType,
+        fileName: importFileName || "upload",
+      });
+      onNotify?.(
+        "success",
+        `Imported ${res.importLog.insertedCount} new records (${res.importLog.conflictCount} conflicts skipped without overwriting).`
+      );
+      setPreviewResult(null);
+      setBuiltImportRecords([]);
+      setImportRawRows([]);
+      setImportHeaders([]);
+      setImportFileName("");
+      await loadAllData();
+      setActiveTab("directory");
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Import commit failed.");
+    } finally {
+      setImportingBusy(false);
+    }
+  };
+
+  const distinctWings = useMemo(
+    () => Array.from(new Set(records.map((r) => r.wing).filter(Boolean))).sort(),
+    [records]
+  );
+  const distinctRanks = useMemo(
+    () => Array.from(new Set(records.map((r) => r.rank).filter(Boolean))).sort(),
+    [records]
+  );
+
+  const filteredClaims = useMemo(() => {
+    return claims.filter((c) => {
+      if (claimFilter === "ALL") return true;
+      if (claimFilter === "DUPLICATE_ALERTS") {
+        return (
+          c.flags?.includes("DUPLICATE_CLAIM") ||
+          c.flags?.includes("ALREADY_CLAIMED") ||
+          c.flags?.includes("SOURCE_DUPLICATE_FLAG")
+        );
+      }
+      return c.status === claimFilter;
+    });
+  }, [claims, claimFilter]);
+
+  const duplicateAuditRecords = useMemo(
+    () => records.filter((r) => (r.duplicateFlags || []).length > 0),
+    [records]
+  );
+
+  const pendingClaimsTotal =
+    (stats?.pendingVerificationClaims || 0) +
+    (stats?.manualVerificationClaims || 0) +
+    (stats?.infoRequestedClaims || 0);
+
+  return (
+    <div className="space-y-6 text-slate-100">
+      {/* KPI Overview Strip */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-3">
+        <div className="bg-[#061830] border border-white/10 rounded-2xl p-4">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Total Cadets
+          </p>
+          <p className="text-2xl font-black text-white mt-1 tabular-nums">
+            {stats?.totalImportedRecords ?? 0}
+          </p>
+        </div>
+        <div className="bg-[#061830] border border-white/10 rounded-2xl p-4">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+            Current Cadets
+          </p>
+          <p className="text-2xl font-black text-emerald-400 mt-1 tabular-nums">
+            {stats?.currentCadets ?? 0}
+          </p>
+        </div>
+        <div className="bg-[#061830] border border-white/10 rounded-2xl p-4">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">
+            Former / Ex-Cadets
+          </p>
+          <p className="text-2xl font-black text-indigo-300 mt-1 tabular-nums">
+            {stats?.formerCadets ?? 0}
+          </p>
+        </div>
+        <div className="bg-[#061830] border border-white/10 rounded-2xl p-4">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Unclaimed
+          </p>
+          <p className="text-2xl font-black text-slate-200 mt-1 tabular-nums">
+            {stats?.unclaimedRecords ?? 0}
+          </p>
+        </div>
+        <div className="bg-[#061830] border border-white/10 rounded-2xl p-4">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-[#C5A059]">
+            Claimed / Linked
+          </p>
+          <p className="text-2xl font-black text-[#C5A059] mt-1 tabular-nums">
+            {stats?.claimedRecords ?? 0}
+          </p>
+        </div>
+        <div className="bg-[#061830] border border-amber-500/25 rounded-2xl p-4">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
+            Pending Claims
+          </p>
+          <p className="text-2xl font-black text-amber-400 mt-1 tabular-nums">
+            {pendingClaimsTotal}
+          </p>
+        </div>
+        <div className="bg-[#061830] border border-rose-500/25 rounded-2xl p-4">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-rose-300">
+            Duplicate Alerts
+          </p>
+          <p className="text-2xl font-black text-rose-400 mt-1 tabular-nums">
+            {stats?.duplicateAlertCount ?? 0}
+          </p>
+        </div>
+        <div className="bg-[#061830] border border-white/10 rounded-2xl p-4">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-sky-300">
+            Incomplete Fields
+          </p>
+          <p className="text-2xl font-black text-sky-300 mt-1 tabular-nums">
+            {stats?.recordsWithMissingFields ?? 0}
+          </p>
+        </div>
+      </div>
+
+      {/* Sub-navigation Tabs & Quick Actions */}
+      <div className="bg-[#061830] border border-white/10 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveTab("directory")}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              activeTab === "directory"
+                ? "bg-[#C5A059] text-[#002147]"
+                : "bg-[#020B18] text-slate-300 hover:text-white border border-white/10"
+            }`}
+          >
+            <Database size={14} />
+            <span>Database Directory ({records.length})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("claims")}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              activeTab === "claims"
+                ? "bg-[#C5A059] text-[#002147]"
+                : "bg-[#020B18] text-slate-300 hover:text-white border border-white/10"
+            }`}
+          >
+            <ShieldCheck size={14} />
+            <span>Claim Verification Console</span>
+            {pendingClaimsTotal > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 font-mono text-[10px]">
+                {pendingClaimsTotal}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("import")}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              activeTab === "import"
+                ? "bg-[#C5A059] text-[#002147]"
+                : "bg-[#020B18] text-slate-300 hover:text-white border border-white/10"
+            }`}
+          >
+            <Upload size={14} />
+            <span>Import &amp; Backups</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("audit")}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              activeTab === "audit"
+                ? "bg-[#C5A059] text-[#002147]"
+                : "bg-[#020B18] text-slate-300 hover:text-white border border-white/10"
+            }`}
+          >
+            <AlertTriangle size={14} />
+            <span>Duplicate &amp; Integrity Audit</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openCreateModal}
+            className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus size={14} /> Add Record
+          </button>
+          <button
+            type="button"
+            onClick={handleExportExcel}
+            className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileSpreadsheet size={14} className="text-[#C5A059]" /> Excel
+          </button>
+          <button
+            type="button"
+            onClick={handleExportJson}
+            className="px-3.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+          >
+            <Download size={14} className="text-[#C5A059]" /> JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadAllData()}
+            disabled={loading}
+            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw size={14} className={loading ? "animate-spin" : ""} />
+          </button>
+        </div>
+      </div>
+
+      {/* TAB 1: DATABASE DIRECTORY */}
+      {activeTab === "directory" && (
+        <div className="space-y-4">
+          {/* Search & Multi-Facet Filter Bar */}
+          <div className="bg-[#061830] border border-white/10 rounded-2xl p-4 space-y-3">
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
+              <div className="md:col-span-4 relative">
+                <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search Cadet No, Ex-Cadet No, Name, Father, Mobile, Email..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-white placeholder-slate-500 outline-none focus:border-[#C5A059]"
+                />
+              </div>
+              <select
+                value={filterBatch}
+                onChange={(e) => setFilterBatch(e.target.value)}
+                className="md:col-span-2 px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-slate-200 outline-none focus:border-[#C5A059]"
+              >
+                <option value="">All Batches</option>
+                {(stats?.batches || []).map((b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={filterStatus}
+                onChange={(e) => setFilterStatus(e.target.value)}
+                className="md:col-span-2 px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-slate-200 outline-none focus:border-[#C5A059]"
+              >
+                <option value="">Current &amp; Former</option>
+                <option value="current">Current Cadets</option>
+                <option value="former">Former / Ex-Cadets</option>
+              </select>
+              <select
+                value={filterClaimStatus}
+                onChange={(e) => setFilterClaimStatus(e.target.value)}
+                className="md:col-span-2 px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-slate-200 outline-none focus:border-[#C5A059]"
+              >
+                <option value="">All Claim Statuses</option>
+                <option value="UNCLAIMED">Unclaimed</option>
+                <option value="PENDING_CLAIM">Pending Claim</option>
+                <option value="CLAIMED">Claimed / Linked</option>
+              </select>
+              <select
+                value={filterWing}
+                onChange={(e) => setFilterWing(e.target.value)}
+                className="md:col-span-2 px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-slate-200 outline-none focus:border-[#C5A059]"
+              >
+                <option value="">All Wings</option>
+                {distinctWings.map((w) => (
+                  <option key={w} value={w}>
+                    {w}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-1">
+              <div className="flex flex-wrap items-center gap-4">
+                <select
+                  value={filterRank}
+                  onChange={(e) => setFilterRank(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg bg-[#020B18] border border-white/15 text-slate-200 outline-none focus:border-[#C5A059]"
+                >
+                  <option value="">All Ranks</option>
+                  {distinctRanks.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
+                <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={missingOnly}
+                    onChange={(e) => setMissingOnly(e.target.checked)}
+                    className="rounded border-white/20"
+                  />
+                  <span>Missing Fields Only</span>
+                </label>
+                <label className="inline-flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={duplicatesOnly}
+                    onChange={(e) => setDuplicatesOnly(e.target.checked)}
+                    className="rounded border-white/20"
+                  />
+                  <span>Duplicate Alerts Only</span>
+                </label>
+              </div>
+
+              {(searchQuery ||
+                filterBatch ||
+                filterWing ||
+                filterRank ||
+                filterStatus ||
+                filterClaimStatus ||
+                missingOnly ||
+                duplicatesOnly) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery("");
+                    setFilterBatch("");
+                    setFilterWing("");
+                    setFilterRank("");
+                    setFilterStatus("");
+                    setFilterClaimStatus("");
+                    setMissingOnly(false);
+                    setDuplicatesOnly(false);
+                  }}
+                  className="px-3 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-[#C5A059] font-semibold flex items-center gap-1 cursor-pointer"
+                >
+                  <Filter size={12} /> Clear Filters
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Records Table */}
+          <div className="bg-[#061830] border border-white/10 rounded-2xl overflow-hidden">
+            {loading ? (
+              <div className="py-14 flex flex-col items-center justify-center gap-3">
+                <Loader2 size={28} className="animate-spin text-[#C5A059]" />
+                <p className="text-xs text-slate-400">Loading Central Cadet Database...</p>
+              </div>
+            ) : records.length === 0 ? (
+              <div className="py-12 text-center text-xs text-slate-400">
+                No central cadet records match the active filters.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#020B18] border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400">
+                      <th className="py-3 px-4">Cadet No. &amp; ID</th>
+                      <th className="py-3 px-4">Cadet Name</th>
+                      <th className="py-3 px-4">Batch / Rank / Status</th>
+                      <th className="py-3 px-4">Available Contact</th>
+                      <th className="py-3 px-4">Integrity</th>
+                      <th className="py-3 px-4">Claim Status</th>
+                      <th className="py-3 px-4 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/5">
+                    {records.map((rec) => (
+                      <tr key={rec.internalRecordId} className="hover:bg-white/[0.03]">
+                        <td className="py-3 px-4 align-top">
+                          <p className="font-mono font-bold text-[#C5A059]">{rec.cadetNumber}</p>
+                          {rec.exCadetNumber && (
+                            <p className="font-mono text-[10px] text-indigo-300">
+                              Ex: {rec.exCadetNumber}
+                            </p>
+                          )}
+                          <p className="font-mono text-[10px] text-slate-500">
+                            {rec.internalRecordId}
+                          </p>
+                        </td>
+                        <td className="py-3 px-4 align-top">
+                          <div className="flex items-start gap-3">
+                            <CadetThumb photoUrl={rec.profilePhotoUrl} name={rec.fullName} />
+                            <div className="min-w-0">
+                              <p className="font-bold text-white">{rec.fullName}</p>
+                              {rec.alternativeName && (
+                                <p className="text-[11px] text-sky-300">AKA: {rec.alternativeName}</p>
+                              )}
+                              {rec.banglaName && (
+                                <p className="text-[11px] text-slate-400">{rec.banglaName}</p>
+                              )}
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top space-y-1">
+                          <p className="text-slate-200 font-semibold">{rec.batch || "—"}</p>
+                          <p className="text-[11px] text-slate-400">
+                            {rec.rank || "Not Provided"} · {rec.wing || "No Wing"}
+                          </p>
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border ${
+                              rec.isFormerCadet
+                                ? "bg-indigo-500/15 text-indigo-300 border-indigo-500/30"
+                                : "bg-emerald-500/15 text-emerald-300 border-emerald-500/30"
+                            }`}
+                          >
+                            {rec.currentOrFormerStatus || (rec.isFormerCadet ? "Former" : "Current")}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 align-top space-y-1">
+                          <div>
+                            <span className="text-[10px] text-slate-500 mr-1">Tel:</span>
+                            {rec.mobileNumber ? (
+                              <span className="font-mono text-slate-200">{rec.mobileNumber}</span>
+                            ) : (
+                              NOT_PROVIDED_BADGE
+                            )}
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-500 mr-1">Mail:</span>
+                            {rec.emailAddress ? (
+                              <span className="font-mono text-slate-300 break-all">
+                                {rec.emailAddress}
+                              </span>
+                            ) : (
+                              NOT_PROVIDED_BADGE
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top space-y-1">
+                          {rec.duplicateFlags?.length > 0 && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 text-[10px] font-bold">
+                              <AlertTriangle size={10} /> {rec.duplicateFlags.length} Alert
+                            </span>
+                          )}
+                          {rec.missingFields?.length > 0 && (
+                            <p className="text-[10px] text-slate-400 font-mono">
+                              {rec.missingFields.length} missing fields
+                            </p>
+                          )}
+                          {rec.userSubmittedUpdates?.status === "PENDING" && (
+                            <span className="inline-block px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-bold">
+                              User Update Pending
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top space-y-1">
+                          <span
+                            className={`inline-block px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${claimBadgeClass(
+                              rec.claimStatus
+                            )}`}
+                          >
+                            {rec.claimStatus}
+                          </span>
+                          {rec.claimedByPermanentUserId && (
+                            <p className="font-mono text-[10px] text-slate-400">
+                              {rec.claimedByPermanentUserId}
+                            </p>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top text-right whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void openInspectModal(rec.internalRecordId)}
+                            className="px-2.5 py-1.5 rounded-lg bg-[#C5A059]/15 hover:bg-[#C5A059] text-[#C5A059] hover:text-[#002147] border border-[#C5A059]/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye size={12} /> Inspect
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(rec)}
+                            className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-200 border border-white/10 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit3 size={12} /> Edit
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: CLAIM VERIFICATION CONSOLE */}
+      {activeTab === "claims" && (
+        <div className="space-y-4">
+          <div className="bg-[#061830] border border-white/10 rounded-2xl p-3 flex flex-wrap gap-2">
+            {(
+              [
+                { id: "ALL", label: `All Claims (${claims.length})` },
+                { id: "PENDING_VERIFICATION", label: "Pending Verification" },
+                { id: "MANUAL_VERIFICATION", label: "Manual Verification" },
+                { id: "ADDITIONAL_INFO_REQUESTED", label: "Info Requested" },
+                { id: "APPROVED", label: "Approved" },
+                { id: "REJECTED", label: "Rejected" },
+                { id: "DUPLICATE_ALERTS", label: "Duplicate / Conflict Alerts" },
+              ] as Array<{ id: ClaimFilter; label: string }>
+            ).map((f) => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => setClaimFilter(f.id)}
+                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
+                  claimFilter === f.id
+                    ? "bg-[#C5A059] text-[#002147]"
+                    : "bg-[#020B18] text-slate-300 hover:text-white border border-white/10"
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+
+          {filteredClaims.length === 0 ? (
+            <div className="bg-[#061830] border border-white/10 rounded-2xl p-12 text-center text-xs text-slate-400">
+              No claim requests in this queue.
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {filteredClaims.map((claim) => {
+                const hist = claim.historicalRecord;
+                const isFinalApproved = claim.status === "APPROVED";
+                const isBusy = processingClaimId === claim.id;
+
+                return (
+                  <div
+                    key={claim.id}
+                    className="bg-[#061830] border border-white/10 rounded-2xl p-5 space-y-4 text-xs"
+                  >
+                    {/* Header */}
+                    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 pb-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-[#C5A059]">
+                            {claim.id}
+                          </span>
+                          <span
+                            className={`px-2.5 py-0.5 rounded border text-[10px] font-bold uppercase ${claimBadgeClass(
+                              claim.status
+                            )}`}
+                          >
+                            {claim.status}
+                          </span>
+                          {claim.serverMatchSummary?.scoreLabel && (
+                            <span className="px-2.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[10px] font-bold">
+                              Match: {claim.serverMatchSummary.scoreLabel}
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-sm font-extrabold text-white mt-1">
+                          Claimant: {claim.submittedFullName} &rarr; Target Cadet No. {claim.cadetNumber} ({claim.targetFullName})
+                        </p>
+                        <p className="text-[11px] text-slate-400 font-mono">
+                          Login Gmail: {claim.registeredEmail} · User ID:{" "}
+                          {claim.submittedPermanentUserId || claim.submittedUserId} · Submitted:{" "}
+                          {new Date(claim.submittedAt).toLocaleString()}
+                        </p>
+                      </div>
+                      {hist && (
+                        <button
+                          type="button"
+                          onClick={() => void openInspectModal(hist.internalRecordId)}
+                          className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Eye size={13} className="text-[#C5A059]" /> View Historical Record
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Risk / Conflict Flags */}
+                    {claim.flags && claim.flags.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {claim.flags.map((flag) => (
+                          <span
+                            key={flag}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/15 text-amber-200 border border-amber-500/30 font-mono text-[10px] font-bold"
+                          >
+                            <AlertTriangle size={11} /> {flag}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {/* Side-by-Side Comparison */}
+                    <div className="grid md:grid-cols-2 gap-4">
+                      <div className="bg-[#020B18] border border-white/10 rounded-xl p-4 space-y-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#C5A059]">
+                          Submitted Claimant Verification Evidence
+                        </p>
+                        <div className="grid grid-cols-2 gap-2 text-[11px]">
+                          <div>
+                            <span className="text-slate-500">Claim Type:</span>{" "}
+                            <span className="text-slate-200 font-semibold">{claim.claimType}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Search Method:</span>{" "}
+                            <span className="text-slate-200 font-semibold">{claim.searchMethod}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Father&apos;s Name:</span>{" "}
+                            <span className="text-white font-semibold">
+                              {claim.verificationDetails.fatherName || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Mother&apos;s Name:</span>{" "}
+                            <span className="text-white font-semibold">
+                              {claim.verificationDetails.motherName || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">DOB:</span>{" "}
+                            <span className="text-white font-semibold">
+                              {claim.verificationDetails.dateOfBirth || "—"}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Batch / Ex No.:</span>{" "}
+                            <span className="text-white font-semibold">
+                              {claim.verificationDetails.batch || "—"}{" "}
+                              {claim.verificationDetails.exCadetNumber
+                                ? `(${claim.verificationDetails.exCadetNumber})`
+                                : ""}
+                            </span>
+                          </div>
+                          <div className="col-span-2">
+                            <span className="text-slate-500">Phone Hint / Note:</span>{" "}
+                            <span className="text-slate-200">
+                              {[claim.verificationDetails.mobileHint, claim.verificationDetails.verificationNote]
+                                .filter(Boolean)
+                                .join(" — ") || "—"}
+                            </span>
+                          </div>
+                          {claim.verificationDetails.additionalInfoResponse && (
+                            <div className="col-span-2 p-2.5 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-200">
+                              <strong>Follow-up Response:</strong>{" "}
+                              {claim.verificationDetails.additionalInfoResponse}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="bg-[#020B18] border border-white/10 rounded-xl p-4 space-y-2">
+                        <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                          Central Database Historical Record
+                        </p>
+                        {hist ? (
+                          <div className="grid grid-cols-2 gap-2 text-[11px]">
+                            <div>
+                              <span className="text-slate-500">Full Name:</span>{" "}
+                              <span className="text-white font-semibold">{hist.fullName}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Record Claim State:</span>{" "}
+                              <span className="text-[#C5A059] font-bold">{hist.claimStatus}</span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Father&apos;s Name:</span>{" "}
+                              <span className="text-white font-semibold">
+                                {hist.fatherName || NOT_PROVIDED_BADGE}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Mother&apos;s Name:</span>{" "}
+                              <span className="text-white font-semibold">
+                                {hist.motherName || NOT_PROVIDED_BADGE}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">DOB:</span>{" "}
+                              <span className="text-white font-semibold">
+                                {hist.dateOfBirth || NOT_PROVIDED_BADGE}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Batch / Ex No.:</span>{" "}
+                              <span className="text-white font-semibold">
+                                {hist.batch || "—"} {hist.exCadetNumber ? `(${hist.exCadetNumber})` : ""}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Historical Email:</span>{" "}
+                              <span className="text-slate-200 font-mono">
+                                {hist.emailAddress || NOT_PROVIDED_BADGE}
+                              </span>
+                            </div>
+                            <div>
+                              <span className="text-slate-500">Historical Mobile:</span>{" "}
+                              <span className="text-slate-200 font-mono">
+                                {hist.mobileNumber || NOT_PROVIDED_BADGE}
+                              </span>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-rose-300">Historical record not found.</p>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Admin Controls */}
+                    {!isFinalApproved ? (
+                      <div className="bg-[#020B18] border border-white/10 rounded-xl p-4 space-y-3">
+                        <div className="grid md:grid-cols-2 gap-3">
+                          <input
+                            type="text"
+                            value={claimNoteDrafts[claim.id] || ""}
+                            onChange={(e) =>
+                              setClaimNoteDrafts((p) => ({ ...p, [claim.id]: e.target.value }))
+                            }
+                            placeholder="Optional Admin verification note / rejection reason..."
+                            className="px-3 py-2 rounded-xl bg-[#061830] border border-white/15 text-white placeholder-slate-500 outline-none focus:border-[#C5A059]"
+                          />
+                          <input
+                            type="text"
+                            value={infoPromptDrafts[claim.id] || ""}
+                            onChange={(e) =>
+                              setInfoPromptDrafts((p) => ({ ...p, [claim.id]: e.target.value }))
+                            }
+                            placeholder="Message for 'Request Additional Info' (e.g. Confirm Father's name or Camp year)..."
+                            className="px-3 py-2 rounded-xl bg-[#061830] border border-white/15 text-white placeholder-slate-500 outline-none focus:border-sky-400"
+                          />
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleReviewClaim(claim, "approve")}
+                            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            {isBusy ? <Loader2 size={14} className="animate-spin" /> : <UserCheck size={14} />}
+                            Approve &amp; Link 1-to-1
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleReviewClaim(claim, "request_info")}
+                            className="px-4 py-2 rounded-xl bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-500/35 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <MessageSquarePlus size={14} /> Request Additional Info
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleReviewClaim(claim, "manual_verification")}
+                            className="px-4 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/35 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <Clock size={14} /> Mark Manual Verification
+                          </button>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleReviewClaim(claim, "reject")}
+                            className="px-4 py-2 rounded-xl bg-rose-600/25 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/35 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            <XCircle size={14} /> Reject Claim
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-200 flex flex-wrap items-center justify-between gap-2">
+                        <span className="flex items-center gap-1.5 font-bold">
+                          <CheckCircle2 size={15} /> Approved by {claim.reviewedByName || "Admin"} on{" "}
+                          {claim.reviewedAt ? new Date(claim.reviewedAt).toLocaleString() : "—"}
+                        </span>
+                        {claim.adminNotes && <span>Note: {claim.adminNotes}</span>}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: DATA IMPORT & BACKUPS */}
+      {activeTab === "import" && (
+        <div className="space-y-6">
+          <div className="bg-[#061830] border border-white/10 rounded-2xl p-6 space-y-5">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div>
+                <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                  <Upload size={18} className="text-[#C5A059]" />
+                  Safe Incremental Import (CSV / TSV / Excel / JSON)
+                </h3>
+                <p className="text-xs text-slate-400 mt-1">
+                  Existing records are never silently overwritten. Every import runs conflict detection first and saves an automatic pre-import backup snapshot.
+                </p>
+              </div>
+              <label className="px-4 py-2.5 rounded-xl bg-[#C5A059] hover:bg-[#d5b16a] text-[#002147] text-xs font-extrabold cursor-pointer inline-flex items-center gap-2">
+                <Upload size={14} />
+                <span>{importFileName ? `Selected: ${importFileName}` : "Choose CSV / XLSX / JSON File"}</span>
+                <input
+                  type="file"
+                  accept=".csv,.tsv,.xlsx,.xls,.json"
+                  onChange={handleImportFileSelected}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            {importHeaders.length > 0 && (
+              <div className="space-y-4 bg-[#020B18] border border-white/10 rounded-xl p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#C5A059]">
+                    Column Mapping ({importRawRows.length} rows detected)
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handlePreviewImport()}
+                    disabled={importingBusy}
+                    className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {importingBusy ? <Loader2 size={14} className="animate-spin" /> : <Eye size={14} />}
+                    Preview Import &amp; Check Conflicts
+                  </button>
+                </div>
+
+                <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  {importHeaders.map((col) => (
+                    <div key={col} className="flex flex-col gap-1 bg-[#061830] p-2.5 rounded-lg border border-white/10">
+                      <span className="font-mono text-[11px] text-slate-300 truncate" title={col}>
+                        Source: {col}
+                      </span>
+                      <select
+                        value={columnMapping[col] || ""}
+                        onChange={(e) =>
+                          setColumnMapping((prev) => ({ ...prev, [col]: e.target.value }))
+                        }
+                        className="px-2.5 py-1.5 rounded bg-[#020B18] border border-white/15 text-white outline-none focus:border-[#C5A059]"
+                      >
+                        <option value="">-- Ignore (Keep in rawImportedFields) --</option>
+                        {STANDARD_CENTRAL_IMPORT_FIELDS.map((f) => (
+                          <option key={f.key} value={f.key}>
+                            {f.label} {f.required ? "*" : ""}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {previewResult && (
+              <div className="bg-[#020B18] border border-amber-500/30 rounded-xl p-4 space-y-4 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1">
+                    <p className="font-extrabold text-white">
+                      Import Preview Ready: {previewResult.totalRows} Total Rows
+                    </p>
+                    <p className="text-slate-300">
+                      <span className="text-emerald-300 font-bold">
+                        {previewResult.insertableCount} Safe New Records
+                      </span>{" "}
+                      ·{" "}
+                      <span className="text-amber-300 font-bold">
+                        {previewResult.conflictCount} Conflicts Flagged (Will NOT Overwrite)
+                      </span>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={importingBusy || previewResult.insertableCount === 0}
+                    onClick={() => void handleCommitImport()}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                  >
+                    {importingBusy ? <Loader2 size={14} className="animate-spin" /> : <CheckCircle2 size={14} />}
+                    Confirm &amp; Commit ({previewResult.insertableCount} New)
+                  </button>
+                </div>
+
+                {previewResult.conflicts.length > 0 && (
+                  <div className="max-h-52 overflow-y-auto space-y-1.5 border-t border-white/10 pt-3">
+                    <p className="font-bold text-amber-300">Flagged Conflicts:</p>
+                    {previewResult.conflicts.map((c, idx) => (
+                      <div
+                        key={idx}
+                        className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-100"
+                      >
+                        Row #{c.rowIndex} ({c.cadetNumber} · {c.fullName}): {c.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Import History & Automatic Backups */}
+          <div className="grid lg:grid-cols-2 gap-6">
+            <div className="bg-[#061830] border border-white/10 rounded-2xl p-5 space-y-3">
+              <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                <History size={16} className="text-[#C5A059]" /> Import Batch History
+              </h3>
+              <div className="space-y-2 max-h-80 overflow-y-auto text-xs">
+                {importLogs.map((log) => (
+                  <div key={log.id} className="p-3 rounded-xl bg-[#020B18] border border-white/10 space-y-1">
+                    <div className="flex justify-between items-center">
+                      <span className="font-mono font-bold text-[#C5A059]">{log.batchId}</span>
+                      <span className="text-[10px] text-slate-400">
+                        {new Date(log.importedAt).toLocaleString()}
+                      </span>
+                    </div>
+                    <p className="text-slate-200 font-semibold">
+                      {log.fileName || log.sourceType} · By {log.importedBy}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Inserted: {log.insertedCount} / {log.totalRows} · Conflicts: {log.conflictCount}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="bg-[#061830] border border-white/10 rounded-2xl p-5 space-y-3">
+              <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+                <Archive size={16} className="text-[#C5A059]" /> Pre-Import Backup Snapshots
+              </h3>
+              {backups.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  Automatic snapshots are created immediately before every new import commit.
+                </p>
+              ) : (
+                <div className="space-y-2 max-h-80 overflow-y-auto text-xs">
+                  {backups.map((b) => (
+                    <div key={b.id} className="p-3 rounded-xl bg-[#020B18] border border-white/10">
+                      <div className="flex justify-between">
+                        <span className="font-mono font-bold text-emerald-300">{b.id}</span>
+                        <span className="font-mono text-slate-400">{b.recordCount} records</span>
+                      </div>
+                      <p className="text-slate-300 mt-0.5">{b.reason}</p>
+                      <p className="text-[10px] text-slate-500 mt-0.5">
+                        {new Date(b.createdAt).toLocaleString()} · {b.createdBy}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: DUPLICATE & DATA INTEGRITY AUDIT */}
+      {activeTab === "audit" && (
+        <div className="space-y-4">
+          <div className="bg-[#061830] border border-white/10 rounded-2xl p-5 space-y-3">
+            <h3 className="text-sm font-extrabold text-white flex items-center gap-2">
+              <AlertTriangle size={16} className="text-rose-400" />
+              Source Duplicate &amp; Conflict Alerts ({duplicateAuditRecords.length})
+            </h3>
+            <p className="text-xs text-slate-400">
+              Historical anomalies (such as shared Ex-Cadet numbers or duplicate identifiers in original records) are preserved verbatim and flagged here for manual admin verification.
+            </p>
+            <div className="space-y-2 text-xs">
+              {duplicateAuditRecords.map((rec) => (
+                <div
+                  key={rec.internalRecordId}
+                  className="p-3.5 rounded-xl bg-[#020B18] border border-rose-500/25 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div>
+                    <p className="font-bold text-white">
+                      {rec.cadetNumber} — {rec.fullName}{" "}
+                      <span className="text-slate-400 font-normal">({rec.batch})</span>
+                    </p>
+                    <div className="flex flex-wrap gap-1.5 mt-1">
+                      {rec.duplicateFlags.map((f) => (
+                        <span
+                          key={f}
+                          className="px-2 py-0.5 rounded bg-rose-500/15 text-rose-300 border border-rose-500/30 font-mono text-[10px]"
+                        >
+                          {f}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void openInspectModal(rec.internalRecordId)}
+                    className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-[#C5A059] border border-white/10 font-bold cursor-pointer"
+                  >
+                    Inspect Record
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FULL DOSSIER INSPECTION MODAL */}
+      {inspectingId && (
+        <div className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#061830] border border-white/15 rounded-2xl max-w-4xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 bg-[#020B18] border-b border-white/10 flex items-center justify-between">
+              <div>
+                <h3 className="text-sm font-extrabold text-white">
+                  Central Cadet Dossier &amp; Provenance
+                </h3>
+                <p className="text-[11px] font-mono text-[#C5A059]">{inspectingId}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectingId(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white hover:bg-white/10 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="p-6 overflow-y-auto space-y-5 text-xs">
+              {inspectLoading || !inspectDetail ? (
+                <div className="py-12 flex items-center justify-center">
+                  <Loader2 size={28} className="animate-spin text-[#C5A059]" />
+                </div>
+              ) : (
+                <>
+                  {/* Pending User Completion Updates Review */}
+                  {inspectDetail.record.userSubmittedUpdates?.status === "PENDING" && (
+                    <div className="p-4 rounded-xl bg-amber-500/15 border border-amber-500/35 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-extrabold text-amber-200">
+                          User-Submitted Profile Completion Updates (Pending Admin Review)
+                        </p>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            disabled={reviewingUserUpdate}
+                            onClick={() =>
+                              void handleReviewPendingUserUpdates(
+                                inspectDetail.record.internalRecordId,
+                                "approve"
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Approve Updates
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewingUserUpdate}
+                            onClick={() =>
+                              void handleReviewPendingUserUpdates(
+                                inspectDetail.record.internalRecordId,
+                                "reject"
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-lg bg-rose-600/40 text-rose-200 font-bold cursor-pointer disabled:opacity-50"
+                          >
+                            Reject
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-2">
+                        {Object.entries(inspectDetail.record.userSubmittedUpdates.pending || {}).map(
+                          ([k, v]) => (
+                            <div key={k} className="bg-[#020B18] p-2 rounded border border-white/10">
+                              <span className="text-slate-400 font-mono">{k}:</span>{" "}
+                              <span className="text-white font-bold">{v}</span>
+                            </div>
+                          )
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Main Details */}
+                  <div className="grid sm:grid-cols-3 gap-3 bg-[#020B18] p-4 rounded-xl border border-white/10">
+                    <div className="sm:col-span-3 flex flex-wrap items-center gap-4 pb-3 border-b border-white/10">
+                      <CadetThumb
+                        photoUrl={inspectDetail.record.profilePhotoUrl}
+                        name={inspectDetail.record.fullName}
+                        sizeClass="w-20 h-20 rounded-xl"
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <p className="text-base font-extrabold text-white truncate">
+                          {inspectDetail.record.fullName}
+                        </p>
+                        {(inspectDetail.record.alternativeName || inspectDetail.record.banglaName) && (
+                          <p className="text-xs text-sky-300 truncate">
+                            {[inspectDetail.record.alternativeName, inspectDetail.record.banglaName]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
+                        )}
+                        <p className="text-[11px] font-mono text-[#C5A059]">
+                          {inspectDetail.record.batch || "No Batch"} ·{" "}
+                          {inspectDetail.record.rank || "Rank Not Provided"} ·{" "}
+                          {inspectDetail.record.currentOrFormerStatus || "Status Not Provided"}
+                        </p>
+                      </div>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase">Full Name</p>
+                      <p className="font-bold text-white">{inspectDetail.record.fullName}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase">Cadet / Ex-Cadet No.</p>
+                      <p className="font-mono text-[#C5A059] font-bold">
+                        {inspectDetail.record.cadetNumber}{" "}
+                        {inspectDetail.record.exCadetNumber
+                          ? `(Ex: ${inspectDetail.record.exCadetNumber})`
+                          : ""}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase">Claim Status &amp; User</p>
+                      <p className="font-bold text-white">
+                        {inspectDetail.record.claimStatus}{" "}
+                        {inspectDetail.record.claimedByPermanentUserId
+                          ? `(${inspectDetail.record.claimedByPermanentUserId})`
+                          : ""}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase">Father&apos;s Name</p>
+                      <p>{inspectDetail.record.fatherName || NOT_PROVIDED_BADGE}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase">Mother&apos;s Name</p>
+                      <p>{inspectDetail.record.motherName || NOT_PROVIDED_BADGE}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase">DOB / Gender / Blood</p>
+                      <p>
+                        {[
+                          inspectDetail.record.dateOfBirth || "No DOB",
+                          inspectDetail.record.gender || "No Gender",
+                          inspectDetail.record.bloodGroup || "No Blood",
+                        ].join(" · ")}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase">Mobile &amp; Guardian</p>
+                      <p className="font-mono">
+                        {inspectDetail.record.mobileNumber || "Not Provided"} /{" "}
+                        {inspectDetail.record.guardianContact || "Not Provided"}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase">Historical Email</p>
+                      <p className="font-mono">
+                        {inspectDetail.record.emailAddress || NOT_PROVIDED_BADGE}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase">Institution &amp; Dept</p>
+                      <p>
+                        {inspectDetail.record.institution || "Not Provided"}{" "}
+                        {inspectDetail.record.departmentOrGroup
+                          ? `(${inspectDetail.record.departmentOrGroup})`
+                          : ""}
+                      </p>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <p className="text-[10px] text-slate-500 uppercase">Full Address</p>
+                      <p>{inspectDetail.record.fullAddress || NOT_PROVIDED_BADGE}</p>
+                    </div>
+                    <div className="sm:col-span-3">
+                      <p className="text-[10px] text-slate-500 uppercase">
+                        Certificates / Notes / Service Records
+                      </p>
+                      <p className="text-slate-200">
+                        {[
+                          inspectDetail.record.certificateInfo,
+                          inspectDetail.record.servicePeriod,
+                          inspectDetail.record.additionalNotes,
+                        ]
+                          .filter(Boolean)
+                          .join(" | ") || NOT_PROVIDED_BADGE}
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Original Raw Provenance Fields */}
+                  <div className="bg-[#020B18] p-4 rounded-xl border border-white/10 space-y-2">
+                    <p className="font-bold text-[#C5A059] flex items-center gap-1.5">
+                      <FileText size={14} /> Original Imported Provenance (
+                      {inspectDetail.record.dataSource} · {inspectDetail.record.importBatchId})
+                    </p>
+                    <div className="grid sm:grid-cols-2 gap-2 text-[11px]">
+                      {Object.entries(inspectDetail.record.rawImportedFields || {}).map(([k, v]) => (
+                        <div key={k} className="bg-[#061830] p-2 rounded border border-white/5">
+                          <span className="text-slate-400 font-mono">{k}:</span>{" "}
+                          <span className="text-slate-200 break-all">{v}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Audit Trail */}
+                  <div className="bg-[#020B18] p-4 rounded-xl border border-white/10 space-y-2">
+                    <p className="font-bold text-white flex items-center gap-1.5">
+                      <History size={14} className="text-[#C5A059]" /> Record Provenance History
+                    </p>
+                    <div className="space-y-1.5 max-h-48 overflow-y-auto">
+                      {inspectDetail.history.map((h) => (
+                        <div
+                          key={h.id}
+                          className="p-2 rounded bg-[#061830] border border-white/5 flex flex-wrap justify-between gap-2 text-[11px]"
+                        >
+                          <span>
+                            <strong className="text-[#C5A059]">{h.action}</strong> — {h.details} (by{" "}
+                            {h.actorName})
+                          </span>
+                          <span className="text-slate-500 font-mono">
+                            {new Date(h.timestamp).toLocaleString()}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ADD / EDIT CENTRAL CADET RECORD MODAL */}
+      {showRecordModal && (
+        <div className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveRecord}
+            className="bg-[#061830] border border-white/15 rounded-2xl max-w-3xl w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl"
+          >
+            <div className="px-6 py-4 bg-[#020B18] border-b border-white/10 flex items-center justify-between">
+              <h3 className="text-sm font-extrabold text-white">
+                {editingRecord
+                  ? `Edit Central Record — ${editingRecord.cadetNumber}`
+                  : "Add Central Cadet Record"}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowRecordModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="p-6 overflow-y-auto grid sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+              {[
+                { key: "cadetNumber", label: "Cadet Number *", required: true },
+                { key: "exCadetNumber", label: "Ex-Cadet Number" },
+                { key: "fullName", label: "Full Name *", required: true },
+                { key: "alternativeName", label: "Alternative Name" },
+                { key: "banglaName", label: "Bangla Name" },
+                { key: "batch", label: "Batch" },
+                { key: "wing", label: "BNCC Wing" },
+                { key: "rank", label: "Rank" },
+                { key: "currentOrFormerStatus", label: "Current / Former Status" },
+                { key: "fatherName", label: "Father's Name" },
+                { key: "motherName", label: "Mother's Name" },
+                { key: "gender", label: "Gender" },
+                { key: "dateOfBirth", label: "Date of Birth" },
+                { key: "bloodGroup", label: "Blood Group" },
+                { key: "mobileNumber", label: "Mobile Number" },
+                { key: "guardianContact", label: "Guardian Contact" },
+                { key: "emailAddress", label: "Email Address" },
+                { key: "institution", label: "Institution" },
+                { key: "departmentOrGroup", label: "Department / Group" },
+                { key: "district", label: "District" },
+                { key: "fullAddress", label: "Full Address" },
+                { key: "certificateInfo", label: "Certificate Info" },
+                { key: "profilePhotoUrl", label: "Profile Photo URL" },
+                { key: "additionalNotes", label: "Additional Notes" },
+              ].map((field) => (
+                <div key={field.key}>
+                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                    {field.label}
+                  </label>
+                  <input
+                    type="text"
+                    required={field.required}
+                    value={recordForm[field.key] || ""}
+                    onChange={(e) =>
+                      setRecordForm((prev) => ({ ...prev, [field.key]: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-white outline-none focus:border-[#C5A059]"
+                  />
+                </div>
+              ))}
+              {editingRecord && (
+                <div className="sm:col-span-2 lg:col-span-3">
+                  <label className="block text-[11px] font-bold text-[#C5A059] mb-1">
+                    Edit Reason (Logged in Audit History)
+                  </label>
+                  <input
+                    type="text"
+                    value={recordForm.editReason || ""}
+                    onChange={(e) =>
+                      setRecordForm((prev) => ({ ...prev, editReason: e.target.value }))
+                    }
+                    placeholder="Reason for admin correction..."
+                    className="w-full px-3 py-2 rounded-xl bg-[#020B18] border border-[#C5A059]/30 text-white outline-none focus:border-[#C5A059]"
+                  />
+                </div>
+              )}
+            </div>
+            <div className="px-6 py-4 bg-[#020B18] border-t border-white/10 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowRecordModal(false)}
+                className="px-4 py-2 rounded-xl bg-white/5 text-slate-300 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingRecord}
+                className="px-5 py-2 rounded-xl bg-[#C5A059] text-[#002147] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {savingRecord && <Loader2 size={14} className="animate-spin" />}
+                <span>{editingRecord ? "Save Changes" : "Add Cadet Record"}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -39,31 +39,35 @@ import {
 import { getStorage, ref as storageRef, uploadBytesResumable, getDownloadURL, deleteObject } from "firebase/storage";
 import bundledFirebaseConfig from "../firebase-applet-config.json";
 
-const resolvedProjectId = (
-  import.meta.env.VITE_FIREBASE_PROJECT_ID || bundledFirebaseConfig.projectId
-).trim();
+const envStr = (v?: string) => (typeof v === "string" ? v.trim() : "");
+
+const resolvedProjectId =
+  envStr(import.meta.env.VITE_FIREBASE_PROJECT_ID) || bundledFirebaseConfig.projectId;
 const isSameBundledProject = resolvedProjectId === bundledFirebaseConfig.projectId;
 
 const resolvedFirebaseConfig = {
-  apiKey: import.meta.env.VITE_FIREBASE_API_KEY || bundledFirebaseConfig.apiKey,
+  apiKey: envStr(import.meta.env.VITE_FIREBASE_API_KEY) || bundledFirebaseConfig.apiKey,
   authDomain:
-    import.meta.env.VITE_FIREBASE_AUTH_DOMAIN ||
+    envStr(import.meta.env.VITE_FIREBASE_AUTH_DOMAIN) ||
     (isSameBundledProject
       ? bundledFirebaseConfig.authDomain
       : `${resolvedProjectId}.firebaseapp.com`),
   projectId: resolvedProjectId,
   storageBucket:
-    import.meta.env.VITE_FIREBASE_STORAGE_BUCKET ||
+    envStr(import.meta.env.VITE_FIREBASE_STORAGE_BUCKET) ||
     (isSameBundledProject
       ? bundledFirebaseConfig.storageBucket
       : `${resolvedProjectId}.firebasestorage.app`),
   messagingSenderId:
-    import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID || bundledFirebaseConfig.messagingSenderId,
-  appId: import.meta.env.VITE_FIREBASE_APP_ID || bundledFirebaseConfig.appId,
+    envStr(import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID) ||
+    bundledFirebaseConfig.messagingSenderId,
+  appId: envStr(import.meta.env.VITE_FIREBASE_APP_ID) || bundledFirebaseConfig.appId,
   measurementId:
-    import.meta.env.VITE_FIREBASE_MEASUREMENT_ID || bundledFirebaseConfig.measurementId,
+    envStr(import.meta.env.VITE_FIREBASE_MEASUREMENT_ID) ||
+    bundledFirebaseConfig.measurementId,
   firestoreDatabaseId:
-    import.meta.env.VITE_FIREBASE_DATABASE_ID || bundledFirebaseConfig.firestoreDatabaseId,
+    envStr(import.meta.env.VITE_FIREBASE_DATABASE_ID) ||
+    bundledFirebaseConfig.firestoreDatabaseId,
 };
 
 const app = initializeApp(resolvedFirebaseConfig);
@@ -74,7 +78,7 @@ function initFirestoreDb(): Firestore {
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        experimentalAutoDetectLongPolling: true,
         localCache: memoryLocalCache(),
         ignoreUndefinedProperties: true,
       },
@@ -97,7 +101,7 @@ export {
   updateProfile,
   EmailAuthProvider,
   reauthenticateWithCredential,
-  signOut, 
+  signOut,
   onAuthStateChanged, 
   collection, 
   doc, 
@@ -196,11 +200,23 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 
 // Test connection
 async function testConnection() {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return;
+  }
+  const ref = doc(db, 'test', 'connection');
   try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
+    await getDocFromServer(ref);
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error("Please check your Firebase configuration.");
+      // Retry once after cold-boot module loading settles before flagging config failure
+      await new Promise((resolve) => setTimeout(resolve, 2500));
+      try {
+        await getDocFromServer(ref);
+      } catch (retryError) {
+        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
+          console.error("Please check your Firebase configuration.");
+        }
+      }
     }
   }
 }

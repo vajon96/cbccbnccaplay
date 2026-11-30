@@ -13,11 +13,13 @@ import {
   History,
   Settings,
   Shield,
+  ShieldCheck,
   ChevronDown,
   ChevronRight,
   X,
   LogOut,
   ExternalLink,
+  Database,
 } from "lucide-react";
 
 export type AdminModuleId =
@@ -25,6 +27,8 @@ export type AdminModuleId =
   | "website"
   | "content"
   | "users"
+  | "cadets"
+  | "central-cadets"
   | "media"
   | "suite-exam"
   | "suite-admission"
@@ -52,7 +56,17 @@ export const ADMIN_MODULE_LABELS: Record<AdminModuleId, { title: string; subtitl
   },
   users: {
     title: "User Management",
-    subtitle: "Cadet accounts, admin roles, permissions, and profile approvals",
+    subtitle: "User accounts, admin roles, permissions, and profile approvals",
+    group: "MAIN ADMIN",
+  },
+  cadets: {
+    title: "Cadet Management",
+    subtitle: "Manage Cadet Designation, ranks, training, attendance, documents & org lists",
+    group: "MAIN ADMIN",
+  },
+  "central-cadets": {
+    title: "Central Cadet Database",
+    subtitle: "Historical cadet archive (2023–2025+), claim verification, imports & audit",
     group: "MAIN ADMIN",
   },
   media: {
@@ -105,6 +119,7 @@ interface AdminSidebarProps {
   adminName?: string;
   adminRole?: string;
   pendingApplicantsCount?: number;
+  pendingCentralClaimsCount?: number;
   pendingResetsCount?: number;
   unreadInquiriesCount?: number;
   canViewLogs?: boolean;
@@ -122,6 +137,7 @@ export function AdminSidebar({
   adminName = "Main Admin",
   adminRole = "super_admin",
   pendingApplicantsCount = 0,
+  pendingCentralClaimsCount = 0,
   pendingResetsCount = 0,
   unreadInquiriesCount = 0,
   canViewLogs = true,
@@ -157,6 +173,13 @@ export function AdminSidebar({
     { id: "website", label: "Website Management", icon: Globe },
     { id: "content", label: "Content Management", icon: FileEdit },
     { id: "users", label: "User Management", icon: Users },
+    { id: "cadets", label: "Cadet Management", icon: ShieldCheck },
+    {
+      id: "central-cadets",
+      label: "Central Cadet Database",
+      icon: Database,
+      badge: pendingCentralClaimsCount > 0 ? pendingCentralClaimsCount : undefined,
+    },
     { id: "media", label: "Media Management", icon: ImageIcon },
   ];
 
@@ -239,6 +262,15 @@ export function AdminSidebar({
                   <Icon size={16} className={active ? "text-[#002147] shrink-0" : "text-[#C5A059] shrink-0"} />
                   <span className="truncate">{item.label}</span>
                 </span>
+                {item.badge !== undefined && (
+                  <span
+                    className={`text-[10px] font-mono tabular-nums font-bold px-1.5 py-0.5 rounded ${
+                      active ? "bg-[#002147] text-[#C5A059]" : "bg-amber-500/20 text-amber-300"
+                    }`}
+                  >
+                    {item.badge}
+                  </span>
+                )}
               </button>
             );
           })}

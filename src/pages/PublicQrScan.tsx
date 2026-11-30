@@ -616,9 +616,17 @@ export function PublicQrScan() {
 
                   {/* Manual Input Fallback Verification Search */}
                   <div className="bg-slate-900 border border-white/5 p-5 rounded-3xl space-y-3">
-                    <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider font-bengali block">
-                      অথবা ক্যাডেট আইডি দিয়ে ম্যানুয়ালি ভেরিফাই করুন (Manual Fallback)
-                    </span>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-black uppercase text-slate-400 tracking-wider font-bengali block">
+                        অথবা ক্যাডেট আইডি দিয়ে ম্যানুয়ালি ভেরিফাই করুন (Admin Fallback)
+                      </span>
+                      <Link
+                        to="/verify-cadet"
+                        className="text-[11px] font-bold text-emerald-400 hover:underline shrink-0"
+                      >
+                        Cadet Number Verify →
+                      </Link>
+                    </div>
                     <form onSubmit={async (e) => {
                       e.preventDefault();
                       const targetField = e.currentTarget.elements.namedItem("manualCadetId") as HTMLInputElement;

@@ -356,3 +356,5 @@ export interface ExamActivityLog {
   meta?: any;
 }
 
+export * from "./types/cadetProfile";
+export * from "./types/centralCadet";

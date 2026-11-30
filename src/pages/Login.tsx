@@ -10,11 +10,18 @@ import {
   Mail,
   UserPlus,
   BadgeCheck,
+  Search,
+  Award,
 } from "lucide-react";
 import {
   linkEmailSessionToApplicant,
   setSession,
 } from "../lib/auth";
+import { submitCadetRecordClaim } from "../services/centralCadetService";
+import {
+  ClaimVerificationDetails,
+  MaskedCadetSearchResult,
+} from "../types/centralCadet";
 import { getDefaultLandingRoute } from "../lib/rbac";
 import { useAuth } from "../context/AuthContext";
 import { useLanguage } from "../context/LanguageContext";
@@ -33,9 +40,11 @@ import {
   LoginMethodSelector,
   SessionResumeCard,
   ForgotPasswordModal,
+  CadetClaimWorkflow,
 } from "../components/auth";
 
 type LoginMethodTab = "portal_email" | "cadet_id" | "officer_admin";
+type RegistrationType = "new_applicant" | "existing_cadet" | "ex_cadet";
 
 export function Login() {
   const { lang } = useLanguage();
@@ -46,6 +55,14 @@ export function Login() {
   });
 
   const [mode, setMode] = useState<"signin" | "register">("signin");
+  const [registrationType, setRegistrationType] = useState<RegistrationType>("new_applicant");
+  const [showFindCadetInRegister, setShowFindCadetInRegister] = useState(false);
+  const [linkPanelTab, setLinkPanelTab] = useState<"claim_central" | "link_applicant">("claim_central");
+  const [pendingClaimDraft, setPendingClaimDraft] = useState<{
+    record: MaskedCadetSearchResult;
+    verification: ClaimVerificationDetails;
+    claimType: "existing_cadet" | "ex_cadet";
+  } | null>(null);
   const [loginMethod, setLoginMethod] = useState<LoginMethodTab>("portal_email");
   const [identifier, setIdentifier] = useState("");
   const [fullName, setFullName] = useState("");
@@ -139,6 +156,22 @@ export function Login() {
           return;
         }
         setSession(regRes.user);
+        if (pendingClaimDraft) {
+          try {
+            await submitCadetRecordClaim({
+              cadetRecordId: pendingClaimDraft.record.internalRecordId,
+              claimType: pendingClaimDraft.claimType,
+              searchMethod: "cadet_number",
+              submittedFullName: fullName.trim() || regRes.user.name || pendingClaimDraft.record.fullName,
+              verificationDetails: pendingClaimDraft.verification,
+            });
+            setPendingClaimDraft(null);
+            navigate("/dashboard");
+            return;
+          } catch (claimErr: any) {
+            setError(claimErr?.message || "Account created, but claim submission failed.");
+          }
+        }
         const verifyNote = regRes.verificationEmailSent
           ? lang === "bn"
             ? " আপনার ইমেইলে একটি ভেরিফিকেশন লিংক পাঠানো হয়েছে।"
@@ -146,11 +179,12 @@ export function Login() {
           : "";
         setInfoMsg(
           (lang === "bn"
-            ? "পোর্টাল অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে! পূর্বের ক্যাডেট/আবেদন আইডি লিংক করুন অথবা ড্যাশবোর্ড থেকে ভর্তি ফরম পূরণ করুন।"
-            : "Portal account created! Link an existing Cadet/Applicant ID below or continue to your dashboard.") +
+            ? "পোর্টাল অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে! এখন আপনার পূর্বের ক্যাডেট রেকর্ড খুঁজে ক্লেইম করুন অথবা ড্যাশবোর্ডে যান।"
+            : "Portal account created! Search & claim your existing Cadet record below or continue to your dashboard.") +
             verifyNote
         );
         setNeedsCadetLink(true);
+        setLinkPanelTab(registrationType === "new_applicant" ? "link_applicant" : "claim_central");
         setLinkEmail(regRes.user.email || email);
         setPassword("");
         return;
@@ -286,34 +320,186 @@ export function Login() {
         )}
 
         {needsCadetLink && (
-          <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-3 text-xs text-amber-950">
-            <p className="font-bold flex items-center gap-1.5 text-[#002147]">
-              <Link2 size={15} className="text-[#C5A059]" />
-              <span>Portal Account Active ({linkEmail || activeSession?.email})</span>
-            </p>
-            <p className="leading-relaxed">
-              আপনার পূর্বের ক্যাডেট বা আবেদন আইডি (যেমন: 1111) এবং সেই আবেদনের পাসওয়ার্ড দিয়ে লিংক করুন, অথবা নতুন আবেদন করতে Enroll পেজে যান।
-            </p>
-            <div className="flex flex-wrap gap-2">
-              <Link
-                to="/enroll"
-                className="min-h-[36px] px-3 py-1.5 bg-[#002147] text-white font-bold rounded-lg inline-flex items-center"
-              >
-                নতুন ভর্তি আবেদন করুন →
-              </Link>
+          <div className="space-y-4">
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 space-y-3 text-xs text-amber-950">
+              <p className="font-bold flex items-center gap-1.5 text-[#002147]">
+                <Link2 size={15} className="text-[#C5A059]" />
+                <span>Portal Account Active ({linkEmail || activeSession?.email})</span>
+              </p>
+              <p className="leading-relaxed">
+                {lang === "bn"
+                  ? "আপনি যদি পূর্বের বা বর্তমান বিএনসিসি ক্যাডেট হন, তবে কেন্দ্রীয় ডেটাবেজে আপনার রেকর্ড খুঁজে ক্লেইম করুন। নতুন আবেদনকারী হলে সরাসরি ড্যাশবোর্ড বা ভর্তি ফরমে যেতে পারেন।"
+                  : "If you are a current or former CBCC BNCC cadet, search the Central Cadet Database below to claim your historical record."}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  to="/enroll"
+                  className="min-h-[36px] px-3 py-1.5 bg-[#002147] text-white font-bold rounded-lg inline-flex items-center"
+                >
+                  নতুন ভর্তি আবেদন করুন →
+                </Link>
+                <button
+                  type="button"
+                  onClick={() => navigate("/dashboard")}
+                  className="min-h-[36px] px-3 py-1.5 bg-white border border-slate-300 text-[#002147] font-bold rounded-lg cursor-pointer"
+                >
+                  পোর্টাল ড্যাশবোর্ড
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200">
               <button
                 type="button"
-                onClick={() => navigate("/dashboard")}
-                className="min-h-[36px] px-3 py-1.5 bg-white border border-slate-300 text-[#002147] font-bold rounded-lg cursor-pointer"
+                onClick={() => setLinkPanelTab("claim_central")}
+                className={`py-2 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                  linkPanelTab === "claim_central"
+                    ? "bg-[#002147] text-white shadow-xs"
+                    : "text-slate-600 hover:bg-white"
+                }`}
               >
-                পোর্টাল ড্যাশবোর্ড
+                Find Historical Cadet Record
+              </button>
+              <button
+                type="button"
+                onClick={() => setLinkPanelTab("link_applicant")}
+                className={`py-2 px-2 rounded-lg text-[11px] font-bold cursor-pointer transition-colors ${
+                  linkPanelTab === "link_applicant"
+                    ? "bg-[#002147] text-white shadow-xs"
+                    : "text-slate-600 hover:bg-white"
+                }`}
+              >
+                Link Applicant ID + Password
               </button>
             </div>
+
+            {linkPanelTab === "claim_central" && (
+              <CadetClaimWorkflow
+                claimType={registrationType === "ex_cadet" ? "ex_cadet" : "existing_cadet"}
+                isAuthenticated={true}
+                userDisplayName={activeSession?.name || fullName}
+                userEmail={linkEmail || activeSession?.email}
+                lang={lang}
+                onClaimSubmitted={() => {
+                  setInfoMsg(
+                    lang === "bn"
+                      ? "আপনার ক্যাডেট ক্লেইম সফলভাবে জমা হয়েছে! ড্যাশবোর্ড থেকে স্ট্যাটাস দেখতে পারবেন।"
+                      : "Claim submitted for Admin verification!"
+                  );
+                }}
+              />
+            )}
           </div>
         )}
 
         <AuthErrorMessage message={error} />
         <AuthSuccessMessage message={infoMsg} />
+
+        {mode === "register" && !needsCadetLink && (
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748B]">
+                {lang === "bn" ? "অ্যাকাউন্টের ধরন নির্বাচন করুন" : "Select Account Registration Type"}
+              </p>
+              <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl border border-slate-200">
+                {[
+                  {
+                    id: "existing_cadet",
+                    label: lang === "bn" ? "বর্তমান ক্যাডেট" : "Existing Cadet",
+                    icon: <BadgeCheck size={13} />,
+                  },
+                  {
+                    id: "ex_cadet",
+                    label: lang === "bn" ? "প্রাক্তন ক্যাডেট" : "Former / Ex-Cadet",
+                    icon: <Award size={13} />,
+                  },
+                  {
+                    id: "new_applicant",
+                    label: lang === "bn" ? "নতুন আবেদনকারী" : "New Applicant",
+                    icon: <UserPlus size={13} />,
+                  },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      const nextType = opt.id as RegistrationType;
+                      setRegistrationType(nextType);
+                      setShowFindCadetInRegister(nextType !== "new_applicant");
+                    }}
+                    className={`py-2 px-1.5 rounded-lg text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-all ${
+                      registrationType === opt.id
+                        ? "bg-[#002147] text-white shadow-xs"
+                        : "text-slate-600 hover:bg-white"
+                    }`}
+                  >
+                    {opt.icon}
+                    <span className="truncate">{opt.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {registrationType !== "new_applicant" && (
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowFindCadetInRegister((v) => !v)}
+                  className="w-full py-2 px-3.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[#002147] text-xs font-extrabold flex items-center justify-between cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Search size={14} className="text-[#C5A059]" />
+                    {lang === "bn"
+                      ? "পূর্বের ক্যাডেট রেকর্ড খুঁজুন (Find My Existing Cadet Record)"
+                      : "Find My Existing Cadet Record"}
+                  </span>
+                  <span className="text-[11px] font-mono">
+                    {showFindCadetInRegister ? "Hide ▲" : "Search ▼"}
+                  </span>
+                </button>
+
+                {showFindCadetInRegister && (
+                  <CadetClaimWorkflow
+                    claimType={registrationType === "ex_cadet" ? "ex_cadet" : "existing_cadet"}
+                    isAuthenticated={false}
+                    userDisplayName={fullName}
+                    userEmail={email}
+                    lang={lang}
+                    onRequireAuthFirst={(record, verification) => {
+                      setPendingClaimDraft({
+                        record,
+                        verification,
+                        claimType: registrationType === "ex_cadet" ? "ex_cadet" : "existing_cadet",
+                      });
+                      setShowFindCadetInRegister(false);
+                      if (!fullName.trim()) setFullName(record.fullName);
+                      setInfoMsg(
+                        lang === "bn"
+                          ? `ক্যাডেট ${record.cadetNumber} (${record.fullName}) নির্বাচিত হয়েছে! এখন নিচে আপনার ইমেইল ও পাসওয়ার্ড দিয়ে অ্যাকাউন্ট তৈরি করুন, অ্যাকাউন্ট তৈরির সাথে সাথেই ক্লেইমটি জমা হবে।`
+                          : `Selected Cadet ${record.cadetNumber} (${record.fullName}). Complete account creation below to automatically submit your claim!`
+                      );
+                    }}
+                  />
+                )}
+
+                {pendingClaimDraft && (
+                  <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-950 flex items-center justify-between gap-2">
+                    <span>
+                      Ready to claim: <strong>{pendingClaimDraft.record.cadetNumber}</strong> ({pendingClaimDraft.record.fullName})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPendingClaimDraft(null)}
+                      className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
 
         {mode === "signin" && !needsCadetLink && (
           <div className="space-y-2">
@@ -333,6 +519,7 @@ export function Login() {
           </div>
         )}
 
+        {(!needsCadetLink || linkPanelTab === "link_applicant") && (
         <form onSubmit={handleSubmit} className="space-y-4">
           {mode === "register" && !needsCadetLink ? (
             <>
@@ -463,10 +650,11 @@ export function Login() {
               : "Sign In"}
           </AuthLoadingButton>
         </form>
+        )}
 
         {mode === "signin" && !needsCadetLink && (
           <SecurityNotice>
-            পূর্বে Google দিয়ে সাইন-ইন করে থাকলে <strong>&ldquo;পাসওয়ার্ড ভুলে গেছেন?&rdquo;</strong> থেকে আপনার ইমেইলে রিসেট লিংক নিয়ে নতুন পাসওয়ার্ড সেট করুন। আপনার পূর্বের সকল তথ্য সুরক্ষিত থাকবে।
+            Email &amp; Password অথবা Cadet ID দিয়ে সাইন-ইন করে আপনার পূর্বের সকল আবেদন ও ক্যাডেট তথ্য ব্যবহার করতে পারবেন।
           </SecurityNotice>
         )}
 

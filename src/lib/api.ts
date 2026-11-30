@@ -28,7 +28,15 @@ export const APP_BASE_URL: string = normalizeAppBase(import.meta.env.BASE_URL);
 
 export function getRouterBasename(): string | undefined {
   if (APP_BASE_URL === "/") return undefined;
-  return APP_BASE_URL.replace(/\/+$/, "");
+  const candidate = APP_BASE_URL.replace(/\/+$/, "");
+  if (typeof window !== "undefined") {
+    const pathname = window.location.pathname || "/";
+    if (pathname === candidate || pathname.startsWith(`${candidate}/`)) {
+      return candidate;
+    }
+    return undefined;
+  }
+  return candidate;
 }
 
 export function apiUrl(path: string): string {
@@ -85,10 +93,8 @@ export function resolveMediaUrl(url?: string | null): string {
 export function appRouteUrl(routePath: string): string {
   const origin = typeof window !== "undefined" ? window.location.origin : "";
   const cleanRoute = routePath.startsWith("/") ? routePath : `/${routePath}`;
-  const fullPath =
-    APP_BASE_URL === "/"
-      ? cleanRoute
-      : `${APP_BASE_URL.replace(/\/+$/, "")}${cleanRoute}`;
+  const basename = getRouterBasename();
+  const fullPath = basename ? `${basename}${cleanRoute}` : cleanRoute;
   return `${origin}${fullPath}`;
 }
 

@@ -29,6 +29,7 @@ import { apiFetch } from "./api";
 export interface AuthUser {
   id: string;
   uid?: string;
+  permanentUserId?: string;
   applicantId?: string;
   email?: string | null;
   emailVerified?: boolean;
@@ -272,9 +273,11 @@ function mapFirebaseAuthError(err: any): string {
     case "auth/too-many-requests":
       return "অতিরিক্ত চেষ্টার কারণে সাময়িকভাবে ব্লক করা হয়েছে। কিছুক্ষণ পর চেষ্টা করুন।";
     case "auth/operation-not-allowed":
-      return "Firebase Console-এ Email/Password Sign-In চালু করুন অথবা আপনার Cadet ID / Officer Username দিয়ে লগইন করুন।";
+      return "Firebase Console-এ এই সাইন-ইন মেথডটি চালু করা নেই।";
     case "auth/unauthorized-domain":
       return "এই ডোমেইনটি Firebase Authentication Authorized Domains-এ যুক্ত করা নেই।";
+    case "auth/account-exists-with-different-credential":
+      return "এই ইমেইল দিয়ে ইতিমধ্যেই অন্য সাইন-ইন মাধ্যমে অ্যাকাউন্ট নিবন্ধিত রয়েছে।";
     default:
       return err?.message || "লগইন বা নিবন্ধন সম্পন্ন করা যায়নি।";
   }
@@ -293,6 +296,39 @@ function resolveApplicantAccountRole(data: Record<string, any> | undefined): Use
  * Ensures every Firebase authenticated user is linked to their Firestore /users/{uid} document.
  * Preserves server/admin-assigned roles and avoids touching protected fields for regular users.
  */
+export function derivePermanentUserId(uid: string): string {
+  const clean = String(uid || "")
+    .replace(/[^a-zA-Z0-9]/g, "")
+    .toUpperCase();
+  return clean ? `USR-${clean.slice(0, 8)}` : "USR-BNCC";
+}
+
+async function ensureUserPersonalProfileDoc(
+  uid: string,
+  emailLower: string,
+  displayName: string,
+  photoURL?: string | null
+) {
+  try {
+    const profileRef = doc(db, "user_profiles", uid);
+    const snap = await getDoc(profileRef);
+    if (!snap.exists()) {
+      await setDoc(profileRef, {
+        uid,
+        permanentUserId: derivePermanentUserId(uid),
+        fullNameEnglish: displayName || "BNCC Member",
+        email: emailLower || "",
+        photoURL: photoURL || "",
+        institution: "Cox's Bazar City College",
+        skills: { leadership: "", communication: "", computer: "", firstAid: "", other: [] },
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
+    }
+  } catch {
+    // Non-blocking personal profile initialization
+  }
+}
+
 async function syncFirebaseUserProfileDoc(
   fbUser: NonNullable<typeof auth.currentUser>,
   options: {
@@ -306,6 +342,10 @@ async function syncFirebaseUserProfileDoc(
 ): Promise<{ role: UserRole; isSuspended: boolean; data?: Record<string, any> }> {
   const userDocRef = doc(db, "users", fbUser.uid);
   const nowIso = new Date().toISOString();
+  const permanentUserId = derivePermanentUserId(fbUser.uid);
+  const profileUrl = `/profile/${fbUser.uid}`;
+
+  const activeProvider = fbUser.providerData?.[0]?.providerId || "password";
 
   try {
     const existingSnap = await getDoc(userDocRef);
@@ -319,10 +359,13 @@ async function syncFirebaseUserProfileDoc(
         displayName: options.displayName || existingData.displayName || "",
         email: options.emailLower || existingData.email || "",
         emailVerified: Boolean(fbUser.emailVerified),
-        provider: "password",
+        provider: activeProvider,
+        permanentUserId: existingData.permanentUserId || permanentUserId,
+        profileUrl: existingData.profileUrl || profileUrl,
         lastLoginAt: nowIso,
         updatedAt: Timestamp.now(),
       };
+      if (fbUser.photoURL) updateFields.photoURL = fbUser.photoURL;
       if (options.applicantId) updateFields.applicantId = options.applicantId;
       if (options.registrationNumber) updateFields.registrationNumber = options.registrationNumber;
       if (options.isSuperBootstrap) {
@@ -332,6 +375,12 @@ async function syncFirebaseUserProfileDoc(
       }
 
       await updateDoc(userDocRef, updateFields).catch(() => {});
+      void ensureUserPersonalProfileDoc(
+        fbUser.uid,
+        options.emailLower || existingData.email || "",
+        options.displayName || existingData.displayName || "",
+        fbUser.photoURL || existingData.photoURL
+      );
       return {
         role: options.isSuperBootstrap ? "super_admin" : normalizeRole(existingData.role || options.initialRole),
         isSuspended: false,
@@ -342,13 +391,17 @@ async function syncFirebaseUserProfileDoc(
     const createRole: UserRole = options.isSuperBootstrap ? "super_admin" : "user";
     await setDoc(userDocRef, {
       uid: fbUser.uid,
+      permanentUserId,
+      profileUrl,
+      cadetStatus: "Standard User",
       email: options.emailLower,
       emailVerified: Boolean(fbUser.emailVerified),
       displayName: options.displayName,
+      ...(fbUser.photoURL ? { photoURL: fbUser.photoURL } : {}),
       role: createRole,
       ...(options.applicantId ? { applicantId: options.applicantId } : {}),
       ...(options.registrationNumber ? { registrationNumber: options.registrationNumber } : {}),
-      provider: "password",
+      provider: activeProvider,
       accountStatus: "Active",
       isActive: true,
       createdAt: Timestamp.now(),
@@ -356,6 +409,7 @@ async function syncFirebaseUserProfileDoc(
       lastLoginAt: nowIso,
     }).catch(() => {});
 
+    void ensureUserPersonalProfileDoc(fbUser.uid, options.emailLower, options.displayName, fbUser.photoURL);
     return { role: options.isSuperBootstrap ? "super_admin" : options.initialRole, isSuspended: false };
   } catch {
     return { role: options.initialRole, isSuspended: false };
@@ -543,6 +597,47 @@ async function resolveFirebaseSessionUser(
     return { user: nonAdminUser, needsCadetLink: false };
   }
 
+  // 2c. Check linked /cadet_profiles/{uid} for database-driven Active Cadet designation
+  try {
+    const cadetSnap = await getDoc(doc(db, "cadet_profiles", fbUser.uid));
+    if (cadetSnap.exists()) {
+      const cData = cadetSnap.data();
+      const cStatus = String(cData.cadetStatus || "");
+      if (cStatus === "Suspended") {
+        await logoutEverywhere();
+        throw new Error("আপনার ক্যাডেট অ্যাকাউন্টটি সাময়িকভাবে স্থগিত করা হয়েছে।");
+      }
+      const derivedRole: UserRole = cStatus === "Active Cadet" ? "cadet" : normalizeRole(userProfileSync.role);
+      const designatedUser: AuthUser = {
+        id: fbUser.uid,
+        uid: fbUser.uid,
+        applicantId: cData.applicantId || userProfileSync.data?.applicantId,
+        email: emailLower,
+        emailVerified: Boolean(fbUser.emailVerified),
+        name: cData.fullNameEnglish || cData.fullNameBangla || displayName,
+        role: derivedRole,
+        registrationNumber: cData.cadetNumber || userProfileSync.data?.registrationNumber,
+        authSource: "firebase",
+      };
+      await syncServerSession(designatedUser, idToken);
+      void apiFetch("/api/cadet-system/users/sync", {
+        method: "POST",
+        headers: await getServerAuthHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({
+          email: emailLower,
+          displayName: designatedUser.name,
+          photoURL: fbUser.photoURL || cData.photoUrl || "",
+          emailVerified: fbUser.emailVerified,
+          provider: fbUser.providerData?.[0]?.providerId || "password",
+        }),
+      }).catch(() => {});
+      return { user: designatedUser, needsCadetLink: false };
+    }
+  } catch (err: any) {
+    if (err?.message?.includes("স্থগিত")) throw err;
+  }
+
   // 3. Check linked /applicants where ownerUid == fbUser.uid
   try {
     const appQ = query(
@@ -578,6 +673,22 @@ async function resolveFirebaseSessionUser(
         authSource: "firebase",
       };
       await syncServerSession(cadetOrApplicant, idToken);
+      void apiFetch("/api/cadet-system/users/sync", {
+        method: "POST",
+        headers: await getServerAuthHeaders({ "Content-Type": "application/json" }),
+        credentials: "include",
+        body: JSON.stringify({
+          email: emailLower,
+          displayName: cadetOrApplicant.name,
+          fullNameBangla: data.fullNameBangla || "",
+          phone: data.studentPhone || "",
+          photoURL: data.photo || fbUser.photoURL || "",
+          applicantId: docSnap.id,
+          registrationNumber: regNum,
+          emailVerified: fbUser.emailVerified,
+          provider: fbUser.providerData?.[0]?.providerId || "password",
+        }),
+      }).catch(() => {});
       return { user: cadetOrApplicant, needsCadetLink: false };
     }
   } catch (err: any) {
@@ -594,6 +705,18 @@ async function resolveFirebaseSessionUser(
     authSource: "firebase",
   };
   await syncServerSession(visitorUser, idToken);
+  void apiFetch("/api/cadet-system/users/sync", {
+    method: "POST",
+    headers: await getServerAuthHeaders({ "Content-Type": "application/json" }),
+    credentials: "include",
+    body: JSON.stringify({
+      email: emailLower,
+      displayName,
+      photoURL: fbUser.photoURL || "",
+      emailVerified: fbUser.emailVerified,
+      provider: fbUser.providerData?.[0]?.providerId || "password",
+    }),
+  }).catch(() => {});
   return { user: visitorUser, needsCadetLink: true };
 }
 
@@ -929,8 +1052,12 @@ export async function centralAuthenticate(
   }
 
   // 1. Server-side credential verification endpoint (never exposes secrets in client bundle)
+  let serverStatus: number | null = null;
+  let serverErrorMsg = "";
   try {
-    const fbToken = auth.currentUser ? await auth.currentUser.getIdToken() : undefined;
+    const fbToken = auth.currentUser
+      ? await auth.currentUser.getIdToken().catch(() => undefined)
+      : undefined;
     const serverRes = await apiFetch("/api/auth/credential-login", {
       method: "POST",
       headers: {
@@ -940,6 +1067,7 @@ export async function centralAuthenticate(
       credentials: "include",
       body: JSON.stringify({ username: cleanId, password: cleanPassword }),
     });
+    serverStatus = serverRes.status;
     if (serverRes.ok) {
       const data = await serverRes.json();
       if (data?.token) {
@@ -955,25 +1083,63 @@ export async function centralAuthenticate(
         resetLoginAttempts();
         return { success: true, user: data.user };
       }
-    } else if (serverRes.status === 401 || serverRes.status === 403) {
+    } else if (serverRes.status === 429) {
       const errBody = await serverRes.json().catch(() => ({}));
-      recordFailedLoginAttempt();
       return {
         success: false,
         error:
           errBody?.error ||
-          "ভুল ইউজারনেম বা পাসওয়ার্ড! সঠিক তথ্য দিয়ে আবার চেষ্টা করুন।",
+          "অনুরোধের সীমা অতিক্রম করেছে। কিছুক্ষণ পর আবার চেষ্টা করুন।",
       };
+    } else if (serverRes.status === 401 || serverRes.status === 403) {
+      const errBody = await serverRes.json().catch(() => ({}));
+      serverErrorMsg = String(errBody?.error || "");
+      if (cleanId.toLowerCase() !== "admin") {
+        recordFailedLoginAttempt();
+        return {
+          success: false,
+          error:
+            serverErrorMsg ||
+            "ভুল ইউজারনেম বা পাসওয়ার্ড! সঠিক তথ্য দিয়ে আবার চেষ্টা করুন।",
+        };
+      }
     }
   } catch {
-    // Fall back to Firestore check when authenticated via Firebase session
+    // Fall back to Firebase / Firestore verification when backend is unreachable
   }
 
   if (cleanId.toLowerCase() === "admin") {
+    // Seamless fallback: verify "admin" via Firebase Super Admin email/password
+    // (supports static-only hosting and Super Admin Firebase credentials directly)
+    const fbFallback = await authenticateWithEmailPassword(
+      SUPER_ADMIN_EMAIL,
+      cleanPassword,
+      { ...options, requireAdmin: true }
+    );
+    if (fbFallback.success && fbFallback.user) {
+      return fbFallback;
+    }
+
+    const fbErr = fbFallback.error || "";
+    if (
+      fbErr.includes("ভেরিফাই") ||
+      fbErr.includes("স্থগিত") ||
+      fbErr.includes("অপেক্ষা") ||
+      fbErr.includes("নেটওয়ার্ক")
+    ) {
+      return { success: false, error: fbErr };
+    }
+
+    if (serverStatus === 401 && serverErrorMsg === "Invalid admin password.") {
+      return {
+        success: false,
+        error: `ভুল অ্যাডমিন পাসওয়ার্ড! সঠিক সার্ভার পাসওয়ার্ড অথবা সুপার অ্যাডমিন ইমেইল (${SUPER_ADMIN_EMAIL}) ও পাসওয়ার্ড ব্যবহার করুন।`,
+      };
+    }
+
     return {
       success: false,
-      error:
-        "অ্যাডমিন সার্ভার যাচাই করা যায়নি। অনুগ্রহ করে সুপার অ্যাডমিন ইমেইল ও পাসওয়ার্ড ব্যবহার করুন।",
+      error: `অ্যাডমিন সার্ভার যাচাই করা যায়নি অথবা পাসওয়ার্ড মেলেনি। অনুগ্রহ করে সুপার অ্যাডমিন ইমেইল (${SUPER_ADMIN_EMAIL}) ও পাসওয়ার্ড ব্যবহার করুন।`,
     };
   }
 
