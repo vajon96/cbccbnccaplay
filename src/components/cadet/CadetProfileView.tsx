@@ -459,7 +459,7 @@ export const CadetProfileView: React.FC<CadetProfileViewProps> = ({
             <div className="lg:col-span-4 flex flex-col items-center text-center space-y-4">
               <div className="relative group w-36 h-40 rounded-3xl border-4 border-amber-500/30 overflow-hidden bg-slate-950 shadow-2xl">
                 {photoPreview ? (
-                  <img src={resolveMediaUrl(photoPreview)} alt="Cadet Photo" className="w-full h-full object-cover" />
+                  <img src={resolveMediaUrl(photoPreview)} alt="Cadet Photo" referrerPolicy="no-referrer" className="w-full h-full object-cover" />
                 ) : (
                   <div className="w-full h-full flex flex-col items-center justify-center text-slate-500 p-2">
                     <User size={48} />

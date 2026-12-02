@@ -43,6 +43,35 @@ export function ExamPortal() {
           </div>
         </div>
 
+        {/* Special Public Model Test Category Card: Ansar & VDP */}
+        <section aria-label="Ansar & VDP Model Test Category" className="max-w-4xl mx-auto">
+          <div className="bg-[#061830] border border-[#C5A059]/40 rounded-2xl p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6 shadow-2xl">
+            <div className="space-y-2.5 max-w-2xl">
+              <div className="inline-flex items-center gap-2 text-[#C5A059] text-xs font-extrabold uppercase tracking-[0.18em]">
+                <ShieldCheck size={15} />
+                <span>Preliminary Model Test</span>
+              </div>
+              <h2 className="text-xl sm:text-2xl font-extrabold text-white font-display">
+                আনসার ও ভিডিপি প্রশিক্ষক প্রস্তুতি
+              </h2>
+              <p className="text-sm text-slate-300 leading-relaxed font-medium">
+                অনলাইনে অনুশীলনমূলক MCQ পরীক্ষায় অংশগ্রহণ করুন।
+              </p>
+            </div>
+
+            <div className="shrink-0">
+              <Link
+                to="/exam/ansar-vdp"
+                className="w-full md:w-auto px-6 py-3.5 bg-[#C5A059] hover:bg-[#b59048] text-[#00152e] font-black text-sm rounded-xl transition-all shadow-xl inline-flex items-center justify-center gap-2 group whitespace-nowrap"
+              >
+                <BookOpen size={17} />
+                <span>মডেল টেস্ট শুরু করুন</span>
+                <ArrowRight size={17} className="group-hover:translate-x-1 transition-transform" />
+              </Link>
+            </div>
+          </div>
+        </section>
+
         {/* Feature Highlights Grid */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-6">
           <div className="bg-[#061830] border border-white/10 p-6 rounded-2xl space-y-3">

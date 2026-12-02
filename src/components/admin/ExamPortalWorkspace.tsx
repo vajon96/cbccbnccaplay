@@ -23,6 +23,7 @@ import { RankingTable } from "../exam/RankingTable";
 import { ExamSettingsComponent } from "../exam/ExamSettingsComponent";
 import { AnswerScriptsList } from "../exam/AnswerScriptsList";
 import { AnswerScriptViewer } from "../exam/AnswerScriptViewer";
+import { AnsarVdpAdminWorkspace } from "../exam/ansarVdp/AnsarVdpAdminWorkspace";
 
 interface ExamPortalWorkspaceProps {
   actorId: string;
@@ -41,7 +42,7 @@ export function ExamPortalWorkspace({
   const [updatingVisibility, setUpdatingVisibility] = useState(false);
 
   const [activeTab, setActiveTab] = useState<
-    "overview" | "question_bank" | "exams" | "answer_scripts" | "results" | "ranking" | "settings"
+    "overview" | "question_bank" | "exams" | "ansar_vdp" | "answer_scripts" | "results" | "ranking" | "settings"
   >("overview");
   const [selectedExamForResults, setSelectedExamForResults] = useState<string>("ALL");
   const [selectedAttemptId, setSelectedAttemptId] = useState<string | null>(null);
@@ -85,6 +86,7 @@ export function ExamPortalWorkspace({
     { id: "overview", label: "Overview", icon: BarChart3 },
     { id: "question_bank", label: "Question Bank", icon: FileQuestion },
     { id: "exams", label: "Exams Lifecycle", icon: Award },
+    { id: "ansar_vdp", label: "Ansar & VDP Tests", icon: ShieldCheck },
     { id: "answer_scripts", label: "Answer Scripts", icon: FileText },
     { id: "results", label: "Results Sheet", icon: CheckCircle2 },
     { id: "ranking", label: "Leaderboard", icon: Trophy },
@@ -187,6 +189,7 @@ export function ExamPortalWorkspace({
             }}
           />
         )}
+        {activeTab === "ansar_vdp" && <AnsarVdpAdminWorkspace onNotify={onNotify} />}
         {activeTab === "answer_scripts" &&
           (selectedAttemptId ? (
             <AnswerScriptViewer

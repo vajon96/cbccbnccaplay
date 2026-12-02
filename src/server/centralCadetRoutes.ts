@@ -14,12 +14,32 @@ import {
 import {
   CadetClaimRequest,
   CadetImportLog,
+  CadetPhotoHistoryEntry,
+  CadetProfileLink,
   CadetRecordHistoryEntry,
   CentralCadetBackup,
   CentralCadetOverviewStats,
   CentralCadetRecord,
   MaskedCadetSearchResult,
+  PhotoApprovalStatus,
+  PhotoHistoryType,
 } from "../types/centralCadet";
+
+export interface SavedCadetPhotoResult {
+  ok: true;
+  photoUrl: string;
+  storageReference: string;
+  fileName: string;
+  sizeBytes: number;
+  mimeType: string;
+}
+
+export type SaveCadetPhotoFn = (params: {
+  userId: string;
+  fileName: string;
+  mimeType: string;
+  dataBase64: string;
+}) => SavedCadetPhotoResult | { ok: false; error: string };
 
 export interface CentralCadetStore {
   records: CentralCadetRecord[];
@@ -27,6 +47,8 @@ export interface CentralCadetStore {
   importLogs: CadetImportLog[];
   history: CadetRecordHistoryEntry[];
   backups: CentralCadetBackup[];
+  profileLinks: CadetProfileLink[];
+  photoHistory: CadetPhotoHistoryEntry[];
 }
 
 export interface RegisterCentralCadetRoutesParams {
@@ -42,6 +64,7 @@ export interface RegisterCentralCadetRoutesParams {
   makePermanentUserId: (uid: string) => string;
   makeCadetSystemAuditEntry: (params: any) => any;
   buildPublicCadetProjection: (cadet: any) => any;
+  saveCadetPhoto?: SaveCadetPhotoFn;
 }
 
 function emptyCentralStore(): CentralCadetStore {
@@ -51,6 +74,8 @@ function emptyCentralStore(): CentralCadetStore {
     importLogs: [],
     history: [],
     backups: [],
+    profileLinks: [],
+    photoHistory: [],
   };
 }
 
@@ -89,10 +114,11 @@ function evaluateVerificationDetails(
 
   let dobMatched: boolean | null = null;
   const subDob = cleanRawCell(verification?.dateOfBirth);
-  if (subDob && (record.allDatesOfBirth.length > 0 || record.dateOfBirth)) {
+  const existingDobs = Array.isArray(record.allDatesOfBirth) ? record.allDatesOfBirth : [];
+  if (subDob && (existingDobs.length > 0 || record.dateOfBirth)) {
     const subNorm = normalizeDobComparable(subDob);
     const allNorms = [
-      ...(record.allDatesOfBirth || []),
+      ...existingDobs,
       ...(record.dateOfBirth ? [record.dateOfBirth] : []),
     ].map(normalizeDobComparable);
     dobMatched = allNorms.includes(subNorm);
@@ -218,9 +244,103 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     makePermanentUserId,
     makeCadetSystemAuditEntry,
     buildPublicCadetProjection,
+    saveCadetPhoto,
   } = params;
 
   const CENTRAL_CADETS_FILE = path.join(dataRootDir, "central-cadets.json");
+
+  function getOriginalPhotoUrl(rec?: Partial<CentralCadetRecord> | null): string {
+    if (!rec) return "";
+    return String(
+      rec.originalPhotoUrl || rec.profilePhotoUrl || rec.rawImportedFields?.["Photo File"] || ""
+    ).trim();
+  }
+
+  function ensureOriginalPhotoHistoryEntry(
+    store: CentralCadetStore,
+    record: CentralCadetRecord,
+    userIdForEntry: string
+  ): boolean {
+    const origUrl = getOriginalPhotoUrl(record);
+    if (!origUrl) return false;
+    const hasOriginal = store.photoHistory.some(
+      (p) => p.cadetRecordId === record.internalRecordId && p.photoType === "ORIGINAL"
+    );
+    if (hasOriginal) return false;
+
+    store.photoHistory.push({
+      id: `pht_orig_${record.internalRecordId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40)}`,
+      cadetRecordId: record.internalRecordId,
+      cadetNumber: record.cadetNumber,
+      userId: userIdForEntry || record.claimedByUserId || "",
+      previousPhotoUrl: "",
+      previousPhotoRef: "",
+      photoUrl: origUrl,
+      storageReference: record.originalPhotoRef || "historical_import_url",
+      photoType: "ORIGINAL",
+      uploadedAt: record.importedAt || record.createdAt || new Date().toISOString(),
+      uploadedBy: record.importedBy || "Historical Import",
+      uploadedByName: record.importedBy || "Historical Import",
+      fileName: origUrl.split("/").pop()?.split("?")[0] || "historical-photo.jpg",
+      fileSize: 0,
+      imageType: "image/jpeg",
+      approvalStatus: "APPROVED",
+      versionNumber: 1,
+      reviewNote: `Original historical photograph (${record.dataSource || "central_import"})`,
+      reviewedBy: "system",
+      reviewedByName: "Central Database Import",
+      reviewedAt: record.importedAt || record.createdAt || new Date().toISOString(),
+    });
+    return true;
+  }
+
+  function migrateStoreConsistency(store: CentralCadetStore): boolean {
+    let dirty = false;
+    for (let i = 0; i < store.records.length; i++) {
+      const r = store.records[i];
+      const orig = getOriginalPhotoUrl(r);
+      const curr = String(r.currentPhotoUrl || orig || "").trim();
+      if ((orig && !r.originalPhotoUrl) || (curr && !r.currentPhotoUrl)) {
+        store.records[i] = {
+          ...r,
+          originalPhotoUrl: orig || undefined,
+          originalPhotoRef: r.originalPhotoRef || (orig ? "historical_import_url" : undefined),
+          currentPhotoUrl: curr || undefined,
+          currentPhotoRef: r.currentPhotoRef || (curr === orig && orig ? "historical_import_url" : undefined),
+          photoVersion: r.photoVersion || (orig ? 1 : 0),
+          photoApprovalStatus: r.photoApprovalStatus || (orig ? "APPROVED" : undefined),
+        };
+        dirty = true;
+      }
+
+      if (r.claimStatus === "CLAIMED" && r.claimedByUserId) {
+        const hasLink = store.profileLinks.some(
+          (l) =>
+            l.status === "ACTIVE" &&
+            (l.cadetRecordId === r.internalRecordId || l.userId === r.claimedByUserId)
+        );
+        if (!hasLink) {
+          store.profileLinks.push({
+            id: `lnk_${r.claimedByUserId}_${r.cadetNumber}`,
+            userId: r.claimedByUserId,
+            permanentUserId: r.claimedByPermanentUserId || makePermanentUserId(r.claimedByUserId),
+            cadetRecordId: r.internalRecordId,
+            cadetProfileId: r.linkedCadetProfileId || r.claimedByUserId,
+            cadetNumber: r.cadetNumber,
+            linkedAt: r.claimedAt || r.updatedAt || new Date().toISOString(),
+            linkedBy: r.claimApprovedBy || "system",
+            linkedByName: r.claimApprovedByName || "Administrator",
+            status: "ACTIVE",
+          });
+          dirty = true;
+        }
+        if (ensureOriginalPhotoHistoryEntry(store, store.records[i], r.claimedByUserId)) {
+          dirty = true;
+        }
+      }
+    }
+    return dirty;
+  }
 
   function readCentralStore(): CentralCadetStore {
     const fallback = emptyCentralStore();
@@ -237,13 +357,19 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       if (records.length === 0) {
         return seedInitialCentralStore();
       }
-      return {
+      const loaded: CentralCadetStore = {
         records,
         claims: Array.isArray(parsed.claims) ? parsed.claims : [],
         importLogs: Array.isArray(parsed.importLogs) ? parsed.importLogs : [],
         history: Array.isArray(parsed.history) ? parsed.history : [],
         backups: Array.isArray(parsed.backups) ? parsed.backups : [],
+        profileLinks: Array.isArray(parsed.profileLinks) ? parsed.profileLinks : [],
+        photoHistory: Array.isArray(parsed.photoHistory) ? parsed.photoHistory : [],
       };
+      if (migrateStoreConsistency(loaded)) {
+        writeCentralStore(loaded);
+      }
+      return loaded;
     } catch {
       return fallback;
     }
@@ -255,7 +381,15 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
   }
 
   function seedInitialCentralStore(): CentralCadetStore {
-    const seededRecords = buildHistoricalCentralCadetsSeed();
+    const seededRecords = buildHistoricalCentralCadetsSeed().map((r) => ({
+      ...r,
+      originalPhotoUrl: r.profilePhotoUrl || "",
+      originalPhotoRef: r.profilePhotoUrl ? "historical_import_url" : "",
+      currentPhotoUrl: r.profilePhotoUrl || "",
+      currentPhotoRef: r.profilePhotoUrl ? "historical_import_url" : "",
+      photoVersion: r.profilePhotoUrl ? 1 : 0,
+      photoApprovalStatus: r.profilePhotoUrl ? ("APPROVED" as PhotoApprovalStatus) : undefined,
+    }));
     const nowIso = new Date().toISOString();
     const initialLog: CadetImportLog = {
       id: "implog_legacy_2026",
@@ -287,6 +421,8 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         timestamp: nowIso,
       })),
       backups: [],
+      profileLinks: [],
+      photoHistory: [],
     };
     writeCentralStore(store);
     return store;
@@ -404,6 +540,43 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
   // 2. AUTHENTICATED USER CLAIM SUBMISSION & STATUS TRACKER
   // =========================================================================
   app.post(
+    "/api/central-cadets/claims/upload-photo",
+    requireAuth(),
+    rateLimit(15 * 60 * 1000, 20),
+    (req, res) => {
+      if (!verifySameOriginMutation(req)) {
+        return res.status(403).json({ error: "Cross-origin request rejected" });
+      }
+      if (!saveCadetPhoto) {
+        return res.status(503).json({ error: "Photo upload storage handler is not configured." });
+      }
+      const session = (req as any).serverUser;
+      const uid = safeCleanText(session.uid || session.id, 128);
+      if (!uid) {
+        return res.status(401).json({ error: "Authentication required" });
+      }
+      const saved = saveCadetPhoto({
+        userId: uid,
+        fileName: safeCleanText(req.body?.fileName || "claim-photo.jpg", 120),
+        mimeType: safeCleanText(req.body?.mimeType || "image/jpeg", 40),
+        dataBase64: typeof req.body?.dataBase64 === "string" ? req.body.dataBase64 : "",
+      });
+      if (!saved.ok) {
+        const errMsg = "error" in saved ? saved.error : "Failed to upload verification photo.";
+        return res.status(400).json({ error: errMsg });
+      }
+      return res.json({
+        success: true,
+        photoUrl: saved.photoUrl,
+        storageReference: saved.storageReference,
+        fileName: saved.fileName,
+        sizeBytes: saved.sizeBytes,
+        mimeType: saved.mimeType,
+      });
+    }
+  );
+
+  app.post(
     "/api/central-cadets/claims",
     requireAuth(),
     rateLimit(15 * 60 * 1000, 15),
@@ -433,6 +606,13 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       const vRaw = body.verificationDetails && typeof body.verificationDetails === "object"
         ? body.verificationDetails
         : {};
+      const submittedPhotoUrlRaw =
+        typeof vRaw.submittedPhotoUrl === "string" &&
+        vRaw.submittedPhotoUrl.length <= 1024 &&
+        (vRaw.submittedPhotoUrl.startsWith("/api/media/file/") ||
+          vRaw.submittedPhotoUrl.startsWith("https://"))
+          ? vRaw.submittedPhotoUrl
+          : "";
       const verificationDetails = {
         fatherName: safeCleanText(vRaw.fatherName || "", 160),
         motherName: safeCleanText(vRaw.motherName || "", 160),
@@ -441,6 +621,9 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         exCadetNumber: safeCleanText(vRaw.exCadetNumber || "", 64),
         mobileHint: safeCleanText(vRaw.mobileHint || "", 32),
         verificationNote: safeCleanText(vRaw.verificationNote || "", 600),
+        submittedPhotoUrl: submittedPhotoUrlRaw,
+        submittedPhotoRef: safeCleanText(vRaw.submittedPhotoRef || "", 180),
+        submittedPhotoFileName: safeCleanText(vRaw.submittedPhotoFileName || "", 120),
       };
 
       if (!cadetRecordId) {
@@ -500,6 +683,7 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         initialStatus = "MANUAL_VERIFICATION";
         // Flag existing competing pending claims as well so admin sees duplicate alert
         for (const other of otherActiveClaims) {
+          other.flags = Array.isArray(other.flags) ? other.flags : [];
           if (!other.flags.includes("DUPLICATE_CLAIM")) {
             other.flags.push("DUPLICATE_CLAIM");
           }
@@ -890,14 +1074,27 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
 
   app.get("/api/admin/central-cadets/claims", requireAuth(fullAdminRoles), (req, res) => {
     const store = readCentralStore();
+    const sysStore = readCadetSystemStore();
     const statusFilter = safeCleanText(req.query?.status || "", 40).toUpperCase();
     const enriched = store.claims
       .filter((c) => (!statusFilter ? true : c.status === statusFilter))
       .map((c) => {
         const rec = store.records.find((r) => r.internalRecordId === c.cadetRecordId) || null;
+        const acct = sysStore.users.find((u: any) => u.uid === c.submittedUserId) || null;
+        const prof = sysStore.userProfiles.find((p: any) => p.uid === c.submittedUserId) || null;
         return {
           ...c,
           historicalRecord: rec,
+          accountSnapshot: {
+            permanentUserId:
+              acct?.permanentUserId || c.submittedPermanentUserId || makePermanentUserId(c.submittedUserId),
+            email: acct?.email || c.registeredEmail || prof?.email || "",
+            displayName: acct?.displayName || c.submittedFullName || "",
+            createdAt: acct?.createdAt || c.submittedAt,
+            lastLoginAt: acct?.lastLoginAt || "",
+            provider: acct?.provider || "password",
+            currentPhotoUrl: prof?.photoURL || acct?.photoURL || c.verificationDetails?.submittedPhotoUrl || "",
+          },
         };
       });
     return res.json({
@@ -906,6 +1103,319 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     });
   });
 
+  app.get("/api/admin/central-cadets/photo-history", requireAuth(fullAdminRoles), (req, res) => {
+    const store = readCentralStore();
+    const sysStore = readCadetSystemStore();
+    const q = safeCleanText(req.query?.q || "", 120).trim().toLowerCase();
+    const statusFilter = safeCleanText(req.query?.status || "", 32).toUpperCase();
+    const typeFilter = safeCleanText(req.query?.photoType || "", 32).toUpperCase();
+
+    const entries = [...store.photoHistory]
+      .sort((a, b) => {
+        const tDiff = new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime();
+        if (tDiff !== 0) return tDiff;
+        return (b.versionNumber || 0) - (a.versionNumber || 0);
+      })
+      .map((entry) => {
+        const record =
+          store.records.find((r) => r.internalRecordId === entry.cadetRecordId) || null;
+        const userRec = sysStore.users.find((u: any) => u.uid === entry.userId) || null;
+        const cadetProf = sysStore.cadetProfiles.find((cp: any) => cp.userId === entry.userId) || null;
+        return {
+          ...entry,
+          cadetName: record?.fullName || cadetProf?.fullNameEnglish || userRec?.displayName || "Registered User",
+          batch: record?.batch || "",
+          permanentUserId: userRec?.permanentUserId || record?.claimedByPermanentUserId || "",
+          originalPhotoUrl: record ? getOriginalPhotoUrl(record) : cadetProf?.originalPhotoUrl || "",
+          currentActivePhotoUrl:
+            cadetProf?.currentPhotoUrl ||
+            cadetProf?.photoUrl ||
+            record?.currentPhotoUrl ||
+            userRec?.photoURL ||
+            "",
+        };
+      })
+      .filter((item) => {
+        if (statusFilter && statusFilter !== "ALL" && item.approvalStatus !== statusFilter) return false;
+        if (typeFilter && typeFilter !== "ALL" && item.photoType !== typeFilter) return false;
+        if (q) {
+          const hay = [
+            item.cadetName,
+            item.cadetNumber,
+            item.userId,
+            item.permanentUserId,
+            item.fileName,
+            item.uploadedByName,
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+    return res.json({
+      entries,
+      summary: {
+        total: store.photoHistory.length,
+        originalCount: store.photoHistory.filter((p) => p.photoType === "ORIGINAL").length,
+        userUploadedCount: store.photoHistory.filter((p) => p.photoType === "USER_UPLOADED").length,
+        pendingCount: store.photoHistory.filter((p) => p.approvalStatus === "PENDING").length,
+        restoredCount: store.photoHistory.filter((p) => p.approvalStatus === "RESTORED").length,
+      },
+    });
+  });
+
+  app.patch(
+    "/api/admin/central-cadets/photo-history/:photoId/review",
+    requireAuth(fullAdminRoles),
+    (req, res) => {
+      if (!verifySameOriginMutation(req)) {
+        return res.status(403).json({ error: "Cross-origin request rejected" });
+      }
+      const actor = (req as any).serverUser;
+      const photoId = safeCleanText(req.params.photoId, 128);
+      const action = safeCleanText(req.body?.action || "", 32).toLowerCase();
+      const reviewNote = safeCleanText(req.body?.reviewNote || "", 400);
+
+      if (!["approve", "reject", "restore"].includes(action)) {
+        return res.status(400).json({ error: "Invalid photo review action. Use approve, reject, or restore." });
+      }
+
+      const store = readCentralStore();
+      const idx = store.photoHistory.findIndex((p) => p.id === photoId);
+      if (idx < 0) {
+        return res.status(404).json({ error: "Photo history entry not found." });
+      }
+
+      const targetEntry = store.photoHistory[idx];
+      const nowIso = new Date().toISOString();
+      const actorUid = actor.uid || actor.id;
+      const actorName = actor.name || actor.email || "Administrator";
+      const sysStore = readCadetSystemStore();
+
+      const recIdx = store.records.findIndex(
+        (r) =>
+          r.internalRecordId === targetEntry.cadetRecordId ||
+          (targetEntry.userId && r.claimedByUserId === targetEntry.userId)
+      );
+      const record = recIdx >= 0 ? store.records[recIdx] : null;
+      const resolvedUid = targetEntry.userId || record?.claimedByUserId || "";
+
+      const syncActivePhotoAcrossStores = (
+        nextUrl: string,
+        nextRef: string,
+        nextStatus: PhotoApprovalStatus,
+        nextVersion: number
+      ) => {
+        if (recIdx >= 0 && record) {
+          store.records[recIdx] = {
+            ...record,
+            // Original photo remains untouched! Only current active pointers update.
+            originalPhotoUrl: getOriginalPhotoUrl(record) || undefined,
+            currentPhotoUrl: nextUrl,
+            currentPhotoRef: nextRef,
+            photoVersion: nextVersion,
+            photoUpdatedAt: nowIso,
+            photoApprovalStatus: nextStatus,
+            updatedAt: nowIso,
+          };
+        }
+        if (resolvedUid) {
+          const cpIdx = sysStore.cadetProfiles.findIndex((cp: any) => cp.userId === resolvedUid);
+          if (cpIdx >= 0) {
+            sysStore.cadetProfiles[cpIdx] = {
+              ...sysStore.cadetProfiles[cpIdx],
+              photoUrl: nextUrl,
+              currentPhotoUrl: nextUrl,
+              currentPhotoRef: nextRef,
+              photoVersion: nextVersion,
+              photoUploadedAt: nowIso,
+              photoApprovalStatus: nextStatus,
+              updatedAt: nowIso,
+            };
+          }
+          const uIdx = sysStore.users.findIndex((u: any) => u.uid === resolvedUid);
+          if (uIdx >= 0) {
+            sysStore.users[uIdx] = {
+              ...sysStore.users[uIdx],
+              photoURL: nextUrl,
+              updatedAt: nowIso,
+            };
+          }
+          const pIdx = sysStore.userProfiles.findIndex((p: any) => p.uid === resolvedUid);
+          if (pIdx >= 0) {
+            sysStore.userProfiles[pIdx] = {
+              ...sysStore.userProfiles[pIdx],
+              photoURL: nextUrl,
+              updatedAt: nowIso,
+            };
+          }
+        }
+      };
+
+      if (action === "approve") {
+        store.photoHistory[idx] = {
+          ...targetEntry,
+          approvalStatus: "APPROVED",
+          reviewedBy: actorUid,
+          reviewedByName: actorName,
+          reviewedAt: nowIso,
+          reviewNote: reviewNote || targetEntry.reviewNote || "Approved by administrator.",
+        };
+        const latestSameSubject = store.photoHistory
+          .filter(
+            (p) =>
+              p.cadetRecordId === targetEntry.cadetRecordId &&
+              (resolvedUid ? p.userId === resolvedUid || p.photoType === "ORIGINAL" : true)
+          )
+          .sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0))[0];
+        if (!latestSameSubject || latestSameSubject.id === targetEntry.id) {
+          syncActivePhotoAcrossStores(
+            targetEntry.photoUrl,
+            targetEntry.storageReference,
+            "APPROVED",
+            targetEntry.versionNumber || 1
+          );
+        }
+        if (record) {
+          store.history.unshift({
+            id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+            cadetRecordId: record.internalRecordId,
+            cadetNumber: record.cadetNumber,
+            action: "PHOTO_REVIEWED",
+            actorUid,
+            actorName,
+            source: "admin_photo_review",
+            details: `Approved profile photo v${targetEntry.versionNumber} (${targetEntry.fileName}).`,
+            timestamp: nowIso,
+          });
+        }
+      } else if (action === "reject") {
+        if (targetEntry.photoType === "ORIGINAL") {
+          return res.status(400).json({
+            error: "Original historical photograph cannot be rejected or removed.",
+          });
+        }
+        store.photoHistory[idx] = {
+          ...targetEntry,
+          approvalStatus: "REJECTED",
+          reviewedBy: actorUid,
+          reviewedByName: actorName,
+          reviewedAt: nowIso,
+          reviewNote: reviewNote || "Rejected by administrator.",
+        };
+        const fallbackApproved = store.photoHistory
+          .filter(
+            (p) =>
+              p.id !== targetEntry.id &&
+              p.cadetRecordId === targetEntry.cadetRecordId &&
+              ["APPROVED", "RESTORED"].includes(p.approvalStatus)
+          )
+          .sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0))[0];
+        const revertUrl = fallbackApproved?.photoUrl || (record ? getOriginalPhotoUrl(record) : "");
+        const revertRef =
+          fallbackApproved?.storageReference ||
+          record?.originalPhotoRef ||
+          (revertUrl ? "historical_import_url" : "");
+        const revertVersion = fallbackApproved?.versionNumber || 1;
+        syncActivePhotoAcrossStores(revertUrl, revertRef, "APPROVED", revertVersion);
+
+        if (record) {
+          store.history.unshift({
+            id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+            cadetRecordId: record.internalRecordId,
+            cadetNumber: record.cadetNumber,
+            action: "PHOTO_REVIEWED",
+            actorUid,
+            actorName,
+            source: "admin_photo_review",
+            details: `Rejected uploaded photo v${targetEntry.versionNumber}; reverted active photo cleanly without altering historical original.`,
+            timestamp: nowIso,
+          });
+        }
+      } else {
+        // restore: create a clean RESTORED version pointing back to targetEntry.photoUrl
+        const subjectEntries = store.photoHistory.filter(
+          (p) => p.cadetRecordId === targetEntry.cadetRecordId || (resolvedUid && p.userId === resolvedUid)
+        );
+        const maxVersion = subjectEntries.reduce((m, e) => Math.max(m, e.versionNumber || 0), 0);
+        const currentActiveUrl =
+          (resolvedUid && sysStore.cadetProfiles.find((cp: any) => cp.userId === resolvedUid)?.photoUrl) ||
+          record?.currentPhotoUrl ||
+          getOriginalPhotoUrl(record);
+        const currentActiveRef =
+          (resolvedUid &&
+            sysStore.cadetProfiles.find((cp: any) => cp.userId === resolvedUid)?.currentPhotoRef) ||
+          record?.currentPhotoRef ||
+          "";
+
+        const restoredEntry: CadetPhotoHistoryEntry = {
+          id: `pht_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          cadetRecordId: targetEntry.cadetRecordId,
+          cadetNumber: targetEntry.cadetNumber,
+          userId: resolvedUid,
+          previousPhotoUrl: currentActiveUrl || "",
+          previousPhotoRef: currentActiveRef || "",
+          photoUrl: targetEntry.photoUrl,
+          storageReference: targetEntry.storageReference,
+          photoType: targetEntry.photoType,
+          uploadedAt: nowIso,
+          uploadedBy: actorUid,
+          uploadedByName: actorName,
+          fileName: targetEntry.fileName,
+          fileSize: targetEntry.fileSize,
+          imageType: targetEntry.imageType,
+          approvalStatus: "RESTORED",
+          versionNumber: maxVersion + 1,
+          reviewNote:
+            reviewNote || `Restored from v${targetEntry.versionNumber} (${targetEntry.photoType})`,
+          reviewedBy: actorUid,
+          reviewedByName: actorName,
+          reviewedAt: nowIso,
+        };
+        store.photoHistory.unshift(restoredEntry);
+        syncActivePhotoAcrossStores(
+          restoredEntry.photoUrl,
+          restoredEntry.storageReference,
+          "RESTORED",
+          restoredEntry.versionNumber
+        );
+        if (record) {
+          store.history.unshift({
+            id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+            cadetRecordId: record.internalRecordId,
+            cadetNumber: record.cadetNumber,
+            action: "PHOTO_RESTORED",
+            actorUid,
+            actorName,
+            source: "admin_photo_restore",
+            details: `Restored v${targetEntry.versionNumber} (${targetEntry.fileName}) as active photo v${restoredEntry.versionNumber}.`,
+            timestamp: nowIso,
+          });
+        }
+      }
+
+      sysStore.auditLogs.unshift(
+        makeCadetSystemAuditEntry({
+          actor,
+          action: `CADET_PHOTO_${action.toUpperCase()}`,
+          targetUserId: resolvedUid || undefined,
+          targetCadetNumber: targetEntry.cadetNumber,
+          details: `Admin performed ${action} on photo v${targetEntry.versionNumber} (${targetEntry.cadetNumber}).`,
+        })
+      );
+
+      writeCentralStore(store);
+      writeCadetSystemStore(sysStore);
+      return res.json({
+        success: true,
+        entry: store.photoHistory.find((p) => p.id === photoId) || store.photoHistory[0],
+        record: recIdx >= 0 ? store.records[recIdx] : null,
+      });
+    }
+  );
+
   app.get("/api/admin/central-cadets/:recordId", requireAuth(fullAdminRoles), (req, res) => {
     const recordId = safeCleanText(req.params.recordId, 128);
     const store = readCentralStore();
@@ -913,9 +1423,42 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     if (!record) {
       return res.status(404).json({ error: "Central Cadet record not found" });
     }
+    const sysStore = readCadetSystemStore();
     const claims = store.claims.filter((c) => c.cadetRecordId === recordId);
     const history = store.history.filter((h) => h.cadetRecordId === recordId);
-    return res.json({ record, claims, history });
+    const profileLink =
+      store.profileLinks.find(
+        (l) => l.cadetRecordId === recordId && l.status === "ACTIVE"
+      ) || null;
+    if (record.claimedByUserId) {
+      ensureOriginalPhotoHistoryEntry(store, record, record.claimedByUserId);
+    }
+    const photoHistory = store.photoHistory
+      .filter(
+        (p) =>
+          p.cadetRecordId === recordId ||
+          (record.claimedByUserId && p.userId === record.claimedByUserId)
+      )
+      .sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0));
+    const linkedUid = record.claimedByUserId || profileLink?.userId || "";
+    const linkedUser = linkedUid ? sysStore.users.find((u: any) => u.uid === linkedUid) || null : null;
+    const linkedUserProfile = linkedUid
+      ? sysStore.userProfiles.find((p: any) => p.uid === linkedUid) || null
+      : null;
+    const linkedCadetProfile = linkedUid
+      ? sysStore.cadetProfiles.find((cp: any) => cp.userId === linkedUid) || null
+      : null;
+
+    return res.json({
+      record,
+      claims,
+      history,
+      profileLink,
+      photoHistory,
+      linkedUser,
+      linkedUserProfile,
+      linkedCadetProfile,
+    });
   });
 
   app.post("/api/admin/central-cadets", requireAuth(fullAdminRoles), (req, res) => {
@@ -1333,6 +1876,18 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           });
         }
 
+        const activeConflictLink = store.profileLinks.find(
+          (l) =>
+            l.status === "ACTIVE" &&
+            ((l.cadetRecordId === record.internalRecordId && l.userId !== claim.submittedUserId) ||
+              (l.userId === claim.submittedUserId && l.cadetRecordId !== record.internalRecordId))
+        );
+        if (activeConflictLink) {
+          return res.status(409).json({
+            error: `1-to-1 identity lock violation: Link already exists between ${activeConflictLink.cadetNumber} and user ${activeConflictLink.permanentUserId}.`,
+          });
+        }
+
         const sysStore = readCadetSystemStore();
         const conflictingCadetProfile = sysStore.cadetProfiles.find(
           (cp: any) =>
@@ -1347,10 +1902,14 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           });
         }
 
+        const selectedInitialPhotoSource =
+          req.body?.selectedInitialPhotoSource === "submitted" ? "submitted" : "historical";
+
         // Update Claim Request
         store.claims[cIdx] = {
           ...claim,
           status: "APPROVED",
+          selectedInitialPhotoSource,
           adminNotes,
           reviewedBy: actorUid,
           reviewedByName: actorName,
@@ -1402,7 +1961,87 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         const targetUid = claim.submittedUserId;
         const uIdx = sysStore.users.findIndex((u: any) => u.uid === targetUid);
         const existingUser = uIdx >= 0 ? sysStore.users[uIdx] : null;
-        const permanentUserId = existingUser?.permanentUserId || claim.submittedPermanentUserId || makePermanentUserId(targetUid);
+        const pIdx = sysStore.userProfiles.findIndex((p: any) => p.uid === targetUid);
+        const existingPersonal = pIdx >= 0 ? sysStore.userProfiles[pIdx] : null;
+        const permanentUserId =
+          existingUser?.permanentUserId || claim.submittedPermanentUserId || makePermanentUserId(targetUid);
+
+        // Preserve original historical photo cleanly while allowing optional submitted claim photo selection
+        const originalPhotoUrl = getOriginalPhotoUrl(record);
+        const originalPhotoRef = record.originalPhotoRef || (originalPhotoUrl ? "historical_import_url" : "");
+        const submittedPhotoUrl = claim.verificationDetails?.submittedPhotoUrl || "";
+        const submittedPhotoRef = claim.verificationDetails?.submittedPhotoRef || "";
+
+        ensureOriginalPhotoHistoryEntry(store, record, targetUid);
+
+        let initialActivePhotoUrl = originalPhotoUrl || submittedPhotoUrl || existingUser?.photoURL || "";
+        let initialActivePhotoRef =
+          originalPhotoUrl
+            ? originalPhotoRef
+            : submittedPhotoUrl
+            ? submittedPhotoRef || "claim_submitted_photo"
+            : "";
+        let initialPhotoVersion = originalPhotoUrl ? 1 : submittedPhotoUrl ? 1 : 0;
+
+        if (selectedInitialPhotoSource === "submitted" && submittedPhotoUrl) {
+          initialActivePhotoUrl = submittedPhotoUrl;
+          initialActivePhotoRef = submittedPhotoRef || "claim_submitted_photo";
+          const maxV = store.photoHistory
+            .filter((p) => p.cadetRecordId === record.internalRecordId)
+            .reduce((m, p) => Math.max(m, p.versionNumber || 0), 0);
+          initialPhotoVersion = maxV + 1;
+          store.photoHistory.unshift({
+            id: `pht_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+            cadetRecordId: record.internalRecordId,
+            cadetNumber: record.cadetNumber,
+            userId: targetUid,
+            previousPhotoUrl: originalPhotoUrl || "",
+            previousPhotoRef: originalPhotoRef || "",
+            photoUrl: submittedPhotoUrl,
+            storageReference: initialActivePhotoRef,
+            photoType: "USER_UPLOADED",
+            uploadedAt: claim.submittedAt || nowIso,
+            uploadedBy: targetUid,
+            uploadedByName: claim.submittedFullName || "Claimant",
+            fileName: claim.verificationDetails?.submittedPhotoFileName || "claim-submitted.jpg",
+            fileSize: 0,
+            imageType: "image/jpeg",
+            approvalStatus: "APPROVED",
+            versionNumber: initialPhotoVersion,
+            reviewNote: "Approved as initial active photo from claim submission (historical original preserved).",
+            reviewedBy: actorUid,
+            reviewedByName: actorName,
+            reviewedAt: nowIso,
+          });
+        } else if (!originalPhotoUrl && submittedPhotoUrl) {
+          const maxV = store.photoHistory
+            .filter((p) => p.cadetRecordId === record.internalRecordId)
+            .reduce((m, p) => Math.max(m, p.versionNumber || 0), 0);
+          initialPhotoVersion = maxV + 1;
+          store.photoHistory.unshift({
+            id: `pht_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+            cadetRecordId: record.internalRecordId,
+            cadetNumber: record.cadetNumber,
+            userId: targetUid,
+            previousPhotoUrl: "",
+            previousPhotoRef: "",
+            photoUrl: submittedPhotoUrl,
+            storageReference: initialActivePhotoRef,
+            photoType: "USER_UPLOADED",
+            uploadedAt: claim.submittedAt || nowIso,
+            uploadedBy: targetUid,
+            uploadedByName: claim.submittedFullName || "Claimant",
+            fileName: claim.verificationDetails?.submittedPhotoFileName || "claim-submitted.jpg",
+            fileSize: 0,
+            imageType: "image/jpeg",
+            approvalStatus: "APPROVED",
+            versionNumber: initialPhotoVersion,
+            reviewNote: "Approved submitted photo where no historical photo existed.",
+            reviewedBy: actorUid,
+            reviewedByName: actorName,
+            reviewedAt: nowIso,
+          });
+        }
 
         store.records[recIdx] = {
           ...record,
@@ -1413,8 +2052,35 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           claimedAt: nowIso,
           claimApprovedBy: actorUid,
           claimApprovedByName: actorName,
+          originalPhotoUrl: originalPhotoUrl || undefined,
+          originalPhotoRef: originalPhotoRef || undefined,
+          currentPhotoUrl: initialActivePhotoUrl || undefined,
+          currentPhotoRef: initialActivePhotoRef || undefined,
+          photoVersion: initialPhotoVersion,
+          photoUpdatedAt: nowIso,
+          photoUpdatedByUserId: targetUid,
+          photoApprovalStatus: initialActivePhotoUrl ? "APPROVED" : undefined,
           updatedAt: nowIso,
         };
+
+        const profileLink: CadetProfileLink = {
+          id: `lnk_${targetUid}_${record.cadetNumber.replace(/[^A-Za-z0-9_-]/g, "")}`,
+          userId: targetUid,
+          permanentUserId,
+          cadetRecordId: record.internalRecordId,
+          cadetProfileId: targetUid,
+          cadetNumber: record.cadetNumber,
+          linkedAt: nowIso,
+          linkedBy: actorUid,
+          linkedByName: actorName,
+          claimRequestId: claim.id,
+          status: "ACTIVE",
+        };
+        const existingLinkIdx = store.profileLinks.findIndex(
+          (l) => l.userId === targetUid && l.cadetRecordId === record.internalRecordId
+        );
+        if (existingLinkIdx >= 0) store.profileLinks[existingLinkIdx] = profileLink;
+        else store.profileLinks.unshift(profileLink);
 
         store.history.unshift({
           id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
@@ -1442,11 +2108,22 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           id: targetUid,
           userId: targetUid,
           permanentUserId,
+          centralRecordId: record.internalRecordId,
           cadetNumber: record.cadetNumber,
           publicVerificationId,
           fullNameEnglish: record.fullName,
           fullNameBangla: record.banglaName || "",
-          photoUrl: record.profilePhotoUrl || existingUser?.photoURL || "",
+          photoUrl: initialActivePhotoUrl,
+          originalPhotoUrl: originalPhotoUrl || "",
+          originalPhotoRef: originalPhotoRef || "",
+          importSource: record.dataSource || "legacy_import_2026",
+          importedAt: record.importedAt || record.createdAt || nowIso,
+          currentPhotoUrl: initialActivePhotoUrl,
+          currentPhotoRef: initialActivePhotoRef,
+          photoUploadedAt: nowIso,
+          photoUploadedByUserId: selectedInitialPhotoSource === "submitted" ? targetUid : "system",
+          photoVersion: initialPhotoVersion,
+          photoApprovalStatus: initialActivePhotoUrl ? "APPROVED" : undefined,
           publicPhotoApproved: true,
           wing: cleanWing,
           regiment: "Karnaphuli Regiment",
@@ -1486,7 +2163,7 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           permanentUserId,
           email: existingUser?.email || claim.registeredEmail || "",
           displayName: record.fullName || existingUser?.displayName || claim.submittedFullName,
-          photoURL: existingUser?.photoURL || record.profilePhotoUrl || "",
+          photoURL: initialActivePhotoUrl || existingUser?.photoURL || "",
           role:
             existingUser?.role && ["super_admin", "admin", "moderator", "sub_admin"].includes(existingUser.role)
               ? existingUser.role
@@ -1504,25 +2181,23 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         if (uIdx >= 0) sysStore.users[uIdx] = nextUser;
         else sysStore.users.unshift(nextUser);
 
-        // Preserve/merge personal profile without wiping existing fields
-        const pIdx = sysStore.userProfiles.findIndex((p: any) => p.uid === targetUid);
-        const existingPersonal = pIdx >= 0 ? sysStore.userProfiles[pIdx] : null;
+        // Auto-sync historical personal info while preserving user-provided auth email & phone if set
         const nextPersonal = {
           ...(existingPersonal || {}),
           uid: targetUid,
           permanentUserId,
           fullNameEnglish: record.fullName || existingPersonal?.fullNameEnglish || claim.submittedFullName,
           fullNameBangla: record.banglaName || existingPersonal?.fullNameBangla || "",
-          dob: existingPersonal?.dob || record.dateOfBirth || "",
-          gender: existingPersonal?.gender || record.gender || "",
-          bloodGroup: existingPersonal?.bloodGroup || record.bloodGroup || "",
-          phone: existingPersonal?.phone || record.mobileNumber || "",
+          dob: record.dateOfBirth || existingPersonal?.dob || "",
+          gender: record.gender || existingPersonal?.gender || "",
+          bloodGroup: record.bloodGroup || existingPersonal?.bloodGroup || "",
+          phone: record.mobileNumber || existingPersonal?.phone || "",
           email: existingUser?.email || claim.registeredEmail || existingPersonal?.email || "",
-          emergencyContactPhone: existingPersonal?.emergencyContactPhone || record.guardianContact || "",
-          presentAddress: existingPersonal?.presentAddress || record.fullAddress || "",
-          institution: existingPersonal?.institution || record.institution || "Cox's Bazar City College",
-          department: existingPersonal?.department || record.departmentOrGroup || "",
-          photoURL: existingPersonal?.photoURL || record.profilePhotoUrl || "",
+          emergencyContactPhone: record.guardianContact || existingPersonal?.emergencyContactPhone || "",
+          presentAddress: record.fullAddress || existingPersonal?.presentAddress || "",
+          institution: record.institution || existingPersonal?.institution || "Cox's Bazar City College",
+          department: record.departmentOrGroup || existingPersonal?.department || "",
+          photoURL: initialActivePhotoUrl || existingPersonal?.photoURL || "",
           updatedAt: nowIso,
         };
         if (pIdx >= 0) sysStore.userProfiles[pIdx] = nextPersonal;
@@ -1574,7 +2249,13 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           success: true,
           claim: store.claims[cIdx],
           record: store.records[recIdx],
+          profileLink,
+          photoHistory: store.photoHistory
+            .filter((p) => p.cadetRecordId === record.internalRecordId)
+            .sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0)),
           cadetProfile: linkedCadetProfile,
+          user: nextUser,
+          userProfile: nextPersonal,
           publicVerification: buildPublicCadetProjection(linkedCadetProfile),
         });
       }
@@ -1771,4 +2452,260 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       return res.json({ success: true, record: store.records[idx] });
     }
   );
+
+  return {
+    getLinkedCentralDataForUser(userId: string) {
+      const store = readCentralStore();
+      const link =
+        store.profileLinks.find((l) => l.userId === userId && l.status === "ACTIVE") || null;
+      const historicalRecord =
+        store.records.find(
+          (r) =>
+            (r.claimStatus === "CLAIMED" && r.claimedByUserId === userId) ||
+            (link && r.internalRecordId === link.cadetRecordId)
+        ) || null;
+      if (historicalRecord) {
+        if (ensureOriginalPhotoHistoryEntry(store, historicalRecord, userId)) {
+          writeCentralStore(store);
+        }
+      }
+      const photoHistory = store.photoHistory
+        .filter(
+          (p) =>
+            p.userId === userId ||
+            (historicalRecord && p.cadetRecordId === historicalRecord.internalRecordId)
+        )
+        .sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0));
+      return {
+        historicalRecord,
+        profileLink: link,
+        photoHistory,
+      };
+    },
+    applyUserPhotoReplacement(params: {
+      targetUserId: string;
+      photoUrl: string;
+      storageReference: string;
+      fileName: string;
+      fileSize: number;
+      imageType: string;
+      actorUid: string;
+      actorName: string;
+      actorRole: string;
+    }) {
+      const {
+        targetUserId,
+        photoUrl,
+        storageReference,
+        fileName,
+        fileSize,
+        imageType,
+        actorUid,
+        actorName,
+        actorRole,
+      } = params;
+      const nowIso = new Date().toISOString();
+      const store = readCentralStore();
+      const sysStore = readCadetSystemStore();
+
+      const recIdx = store.records.findIndex(
+        (r) => r.claimStatus === "CLAIMED" && r.claimedByUserId === targetUserId
+      );
+      const record = recIdx >= 0 ? store.records[recIdx] : null;
+      const cpIdx = sysStore.cadetProfiles.findIndex((cp: any) => cp.userId === targetUserId);
+      const existingCadetProfile = cpIdx >= 0 ? sysStore.cadetProfiles[cpIdx] : null;
+      const uIdx = sysStore.users.findIndex((u: any) => u.uid === targetUserId);
+      const existingUser = uIdx >= 0 ? sysStore.users[uIdx] : null;
+      const pIdx = sysStore.userProfiles.findIndex((p: any) => p.uid === targetUserId);
+      const existingPersonal = pIdx >= 0 ? sysStore.userProfiles[pIdx] : null;
+
+      if (record) {
+        ensureOriginalPhotoHistoryEntry(store, record, targetUserId);
+      }
+
+      const subjectRecordId =
+        record?.internalRecordId || existingCadetProfile?.id || targetUserId;
+      const subjectCadetNumber =
+        record?.cadetNumber || existingCadetProfile?.cadetNumber || "UNASSIGNED";
+
+      const prevPhotoUrl =
+        existingCadetProfile?.currentPhotoUrl ||
+        existingCadetProfile?.photoUrl ||
+        record?.currentPhotoUrl ||
+        (record ? getOriginalPhotoUrl(record) : "") ||
+        existingUser?.photoURL ||
+        existingPersonal?.photoURL ||
+        "";
+      const prevPhotoRef =
+        existingCadetProfile?.currentPhotoRef ||
+        record?.currentPhotoRef ||
+        (record?.originalPhotoUrl ? "historical_import_url" : "");
+
+      const maxVersion = store.photoHistory
+        .filter((p) => p.cadetRecordId === subjectRecordId || p.userId === targetUserId)
+        .reduce((m, p) => Math.max(m, p.versionNumber || 0), 0);
+
+      const newPhotoEntry: CadetPhotoHistoryEntry = {
+        id: `pht_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+        cadetRecordId: subjectRecordId,
+        cadetNumber: subjectCadetNumber,
+        userId: targetUserId,
+        previousPhotoUrl: prevPhotoUrl,
+        previousPhotoRef: prevPhotoRef,
+        photoUrl,
+        storageReference,
+        photoType: "USER_UPLOADED" as PhotoHistoryType,
+        uploadedAt: nowIso,
+        uploadedBy: actorUid,
+        uploadedByName: actorName,
+        fileName,
+        fileSize,
+        imageType,
+        approvalStatus: "APPROVED" as PhotoApprovalStatus,
+        versionNumber: maxVersion + 1,
+      };
+      store.photoHistory.unshift(newPhotoEntry);
+
+      if (recIdx >= 0 && record) {
+        const origUrl = getOriginalPhotoUrl(record);
+        store.records[recIdx] = {
+          ...record,
+          // NEVER modify profilePhotoUrl / originalPhotoUrl / rawImportedFields
+          originalPhotoUrl: origUrl || undefined,
+          originalPhotoRef: record.originalPhotoRef || (origUrl ? "historical_import_url" : undefined),
+          currentPhotoUrl: photoUrl,
+          currentPhotoRef: storageReference,
+          photoVersion: newPhotoEntry.versionNumber,
+          photoUpdatedAt: nowIso,
+          photoUpdatedByUserId: actorUid,
+          photoApprovalStatus: "APPROVED",
+          updatedAt: nowIso,
+        };
+        store.history.unshift({
+          id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          cadetRecordId: record.internalRecordId,
+          cadetNumber: record.cadetNumber,
+          action: "PHOTO_UPDATED",
+          actorUid,
+          actorName,
+          source: "profile_photo_replacement",
+          details: `Updated active profile photo to v${newPhotoEntry.versionNumber} (${fileName}); original historical photo preserved intact.`,
+          timestamp: nowIso,
+        });
+      }
+
+      if (cpIdx >= 0 && existingCadetProfile) {
+        const preservedOriginal =
+          existingCadetProfile.originalPhotoUrl || (record ? getOriginalPhotoUrl(record) : "") || "";
+        sysStore.cadetProfiles[cpIdx] = {
+          ...existingCadetProfile,
+          photoUrl,
+          originalPhotoUrl: preservedOriginal,
+          originalPhotoRef:
+            existingCadetProfile.originalPhotoRef || (preservedOriginal ? "historical_import_url" : ""),
+          currentPhotoUrl: photoUrl,
+          currentPhotoRef: storageReference,
+          photoUploadedAt: nowIso,
+          photoUploadedByUserId: actorUid,
+          photoVersion: newPhotoEntry.versionNumber,
+          photoApprovalStatus: "APPROVED",
+          updatedAt: nowIso,
+        };
+      }
+
+      if (uIdx >= 0 && existingUser) {
+        sysStore.users[uIdx] = {
+          ...existingUser,
+          photoURL: photoUrl,
+          updatedAt: nowIso,
+        };
+      }
+
+      if (pIdx >= 0 && existingPersonal) {
+        sysStore.userProfiles[pIdx] = {
+          ...existingPersonal,
+          photoURL: photoUrl,
+          updatedAt: nowIso,
+        };
+      } else {
+        sysStore.userProfiles.unshift({
+          uid: targetUserId,
+          permanentUserId: existingUser?.permanentUserId || makePermanentUserId(targetUserId),
+          fullNameEnglish: existingUser?.displayName || actorName,
+          email: existingUser?.email || "",
+          photoURL: photoUrl,
+          updatedAt: nowIso,
+        });
+      }
+
+      sysStore.auditLogs.unshift(
+        makeCadetSystemAuditEntry({
+          actor: { uid: actorUid, id: actorUid, name: actorName, role: actorRole },
+          action: "CADET_PHOTO_REPLACED",
+          targetUserId,
+          targetCadetNumber: subjectCadetNumber,
+          details: `Replaced active profile photo (v${newPhotoEntry.versionNumber}) for ${targetUserId}; original historical photo preserved.`,
+        })
+      );
+
+      writeCentralStore(store);
+      writeCadetSystemStore(sysStore);
+
+      return {
+        photoEntry: newPhotoEntry,
+        historicalRecord: recIdx >= 0 ? store.records[recIdx] : null,
+        cadetProfile: cpIdx >= 0 ? sysStore.cadetProfiles[cpIdx] : null,
+        photoHistory: store.photoHistory
+          .filter((p) => p.cadetRecordId === subjectRecordId || p.userId === targetUserId)
+          .sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0)),
+      };
+    },
+    lookupPublicVerification: (queryRaw: string) => {
+      const normalized = safeCleanText(queryRaw, 128).trim().toUpperCase();
+      if (!normalized) return null;
+      const store = readCentralStore();
+      const rec = store.records.find(
+        (r) =>
+          String(r.cadetNumber || "").trim().toUpperCase() === normalized ||
+          String(r.exCadetNumber || "").trim().toUpperCase() === normalized ||
+          String(r.internalRecordId || "").trim().toUpperCase() === normalized ||
+          `BNCC-VRF-${String(r.cadetNumber || "").trim().toUpperCase()}` === normalized
+      );
+      if (!rec) return null;
+      const origPhoto = getOriginalPhotoUrl(rec);
+      const activePhoto =
+        rec.photoApprovalStatus === "REJECTED" ? origPhoto : rec.currentPhotoUrl || origPhoto;
+      return {
+        id: rec.internalRecordId,
+        cadetProfileId: rec.linkedCadetProfileId || rec.internalRecordId,
+        publicVerificationId: `BNCC-VRF-${rec.cadetNumber}`,
+        cadetNumber: rec.cadetNumber,
+        fullNameEnglish: rec.fullName,
+        fullNameBangla: rec.banglaName || "",
+        photoUrl: activePhoto || "",
+        publicPhotoApproved: Boolean(activePhoto),
+        wing: rec.wing || "Army",
+        regiment: "BNCC",
+        battalion: rec.batch ? `Batch: ${rec.batch}` : "Cox's Bazar City College Platoon",
+        company: rec.exCadetNumber
+          ? `Ex-Cadet No: ${rec.exCadetNumber}`
+          : "Cox's Bazar City College",
+        institution: rec.institution || "Cox's Bazar City College",
+        platoon:
+          rec.platoonResponsibility || rec.batch || "Cox's Bazar City College BNCC Platoon",
+        currentRank:
+          rec.rank || rec.previousDesignation || (rec.isFormerCadet ? "Ex-Cadet" : "Cadet"),
+        currentAppointment:
+          rec.platoonResponsibility ||
+          rec.previousDesignation ||
+          rec.currentOrFormerStatus ||
+          "",
+        cadetStatus: rec.isFormerCadet ? "Ex-Cadet" : "Active Cadet",
+        verificationStatus: "Verified",
+        joiningDate: rec.servicePeriod || rec.batch || "Historical Archive",
+        endDate: rec.isFormerCadet ? "Completed" : "",
+        updatedAt: rec.updatedAt || new Date().toISOString(),
+      };
+    },
+  };
 }

@@ -14,6 +14,48 @@ export type CentralDataSource =
   | "json_import"
   | "admin_manual";
 
+export type PhotoHistoryType = "ORIGINAL" | "USER_UPLOADED";
+
+export type PhotoApprovalStatus = "APPROVED" | "PENDING" | "REJECTED" | "RESTORED";
+
+export interface CadetProfileLink {
+  id: string;
+  userId: string;
+  permanentUserId: string;
+  cadetRecordId: string;
+  cadetProfileId: string;
+  cadetNumber: string;
+  linkedAt: string;
+  linkedBy: string;
+  linkedByName: string;
+  claimRequestId?: string;
+  status: "ACTIVE" | "REVOKED";
+}
+
+export interface CadetPhotoHistoryEntry {
+  id: string;
+  cadetRecordId: string;
+  cadetNumber: string;
+  userId: string;
+  previousPhotoUrl: string;
+  previousPhotoRef: string;
+  photoUrl: string;
+  storageReference: string;
+  photoType: PhotoHistoryType;
+  uploadedAt: string;
+  uploadedBy: string;
+  uploadedByName: string;
+  fileName: string;
+  fileSize: number;
+  imageType: string;
+  approvalStatus: PhotoApprovalStatus;
+  versionNumber: number;
+  reviewNote?: string;
+  reviewedBy?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+}
+
 export interface UserSubmittedProfileUpdates {
   pending?: Record<string, string>;
   approved?: Record<string, string>;
@@ -75,8 +117,16 @@ export interface CentralCadetRecord {
   fullAddress: string;
   departmentOrGroup: string;
 
-  // Media & Documents
+  // Media & Documents (profilePhotoUrl / originalPhotoUrl remain immutable historical originals)
   profilePhotoUrl: string;
+  originalPhotoUrl?: string;
+  originalPhotoRef?: string;
+  currentPhotoUrl?: string;
+  currentPhotoRef?: string;
+  photoVersion?: number;
+  photoUpdatedAt?: string;
+  photoUpdatedByUserId?: string;
+  photoApprovalStatus?: PhotoApprovalStatus;
   existingProfileUrl: string;
   sourceFiles: string[];
   otherDocuments: string[];
@@ -129,6 +179,19 @@ export interface ClaimVerificationDetails {
   mobileHint?: string;
   verificationNote?: string;
   additionalInfoResponse?: string;
+  submittedPhotoUrl?: string;
+  submittedPhotoRef?: string;
+  submittedPhotoFileName?: string;
+}
+
+export interface ClaimAccountSnapshot {
+  permanentUserId?: string;
+  email?: string;
+  displayName?: string;
+  createdAt?: string;
+  lastLoginAt?: string;
+  provider?: string;
+  currentPhotoUrl?: string;
 }
 
 export interface CadetClaimRequest {
@@ -145,6 +208,8 @@ export interface CadetClaimRequest {
   claimType: "existing_cadet" | "ex_cadet";
   searchMethod: "cadet_number" | "ex_cadet_number" | "full_name";
   verificationDetails: ClaimVerificationDetails;
+  accountSnapshot?: ClaimAccountSnapshot;
+  selectedInitialPhotoSource?: "historical" | "submitted";
   serverMatchSummary?: {
     fatherMatched?: boolean | null;
     motherMatched?: boolean | null;
@@ -206,7 +271,10 @@ export interface CadetRecordHistoryEntry {
     | "CLAIM_APPROVED"
     | "CLAIM_REJECTED"
     | "USER_UPDATE_SUBMITTED"
-    | "USER_UPDATE_APPROVED";
+    | "USER_UPDATE_APPROVED"
+    | "PHOTO_UPDATED"
+    | "PHOTO_REVIEWED"
+    | "PHOTO_RESTORED";
   actorUid: string;
   actorName: string;
   source: string;

@@ -161,6 +161,12 @@ const ExamResultPage = lazyWithRetry(() =>
 const ExamAdminDashboard = lazyWithRetry(() =>
   import("./pages/ExamAdminDashboard").then((m) => ({ default: m.ExamAdminDashboard }))
 );
+const AnsarVdpHub = lazyWithRetry(() =>
+  import("./pages/AnsarVdpHub").then((m) => ({ default: m.AnsarVdpHub }))
+);
+const AnsarVdpTestRunner = lazyWithRetry(() =>
+  import("./pages/AnsarVdpTestRunner").then((m) => ({ default: m.AnsarVdpTestRunner }))
+);
 
 function RouteLoadingFallback() {
   return (
@@ -329,6 +335,8 @@ export default function App() {
                         </ProtectedRoute>
                       }
                     />
+                    <Route path="/exam/ansar-vdp" element={<AnsarVdpHub />} />
+                    <Route path="/exam/ansar-vdp/test/:testId" element={<AnsarVdpTestRunner />} />
                     <Route path="*" element={<Home />} />
                   </Routes>
                 </Suspense>

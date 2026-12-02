@@ -8,6 +8,7 @@ import bcrypt from "bcryptjs";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import { registerCentralCadetRoutes } from "./src/server/centralCadetRoutes";
+import { registerAnsarVdpRoutes } from "./src/server/ansarVdpRoutes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -27,25 +28,38 @@ function resolvePort(): number {
 
 const PORT = resolvePort();
 
-function loadBundledFirebaseProjectId(): string {
+function loadBundledFirebaseConfig(): { projectId: string; databaseId: string } {
   try {
     const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
     if (fs.existsSync(cfgPath)) {
       const parsed = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-      if (typeof parsed?.projectId === "string" && parsed.projectId.trim()) {
-        return parsed.projectId.trim();
-      }
+      return {
+        projectId:
+          typeof parsed?.projectId === "string" && parsed.projectId.trim()
+            ? parsed.projectId.trim()
+            : "gen-lang-client-0584243831",
+        databaseId:
+          typeof parsed?.firestoreDatabaseId === "string" && parsed.firestoreDatabaseId.trim()
+            ? parsed.firestoreDatabaseId.trim()
+            : "(default)",
+      };
     }
   } catch {
     // Fallback below
   }
-  return "gen-lang-client-0584243831";
+  return { projectId: "gen-lang-client-0584243831", databaseId: "cbcc-bncc-portal-db" };
 }
 
+const BUNDLED_FIREBASE_CONFIG = loadBundledFirebaseConfig();
 const FIREBASE_PROJECT_ID = (
   process.env.FIREBASE_PROJECT_ID ||
   process.env.VITE_FIREBASE_PROJECT_ID ||
-  loadBundledFirebaseProjectId()
+  BUNDLED_FIREBASE_CONFIG.projectId
+).trim();
+const FIREBASE_DATABASE_ID = (
+  process.env.FIREBASE_DATABASE_ID ||
+  process.env.VITE_FIREBASE_DATABASE_ID ||
+  BUNDLED_FIREBASE_CONFIG.databaseId
 ).trim();
 const SUPER_ADMIN_EMAIL = (process.env.VITE_ADMIN_EMAIL || "sajondey102@gmail.com").trim().toLowerCase();
 
@@ -543,6 +557,113 @@ function appendSecurityAudit(entry: {
   }
 }
 
+interface FirestoreStaffLookupResult {
+  role: string;
+  name?: string;
+  permissions?: Record<string, boolean>;
+  isSuspended?: boolean;
+}
+
+const firestoreStaffRoleCache = new Map<
+  string,
+  { expiresAt: number; result: FirestoreStaffLookupResult | null }
+>();
+
+function decodeFirestoreRestValue(val: any): any {
+  if (!val || typeof val !== "object") return undefined;
+  if ("stringValue" in val) return val.stringValue;
+  if ("booleanValue" in val) return Boolean(val.booleanValue);
+  if ("integerValue" in val) return Number(val.integerValue);
+  if ("doubleValue" in val) return Number(val.doubleValue);
+  if ("mapValue" in val) {
+    const fields = val.mapValue?.fields || {};
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(fields)) {
+      out[k] = decodeFirestoreRestValue(v);
+    }
+    return out;
+  }
+  return undefined;
+}
+
+async function fetchFirestoreDocWithToken(
+  collectionName: string,
+  docId: string,
+  idToken: string
+): Promise<Record<string, any> | null> {
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(
+      FIREBASE_DATABASE_ID
+    )}/documents/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!resp.ok) return null;
+    const json = (await resp.json().catch(() => null)) as { fields?: Record<string, any> } | null;
+    if (!json?.fields) return null;
+    const decoded: Record<string, any> = {};
+    for (const [k, v] of Object.entries(json.fields)) {
+      decoded[k] = decodeFirestoreRestValue(v);
+    }
+    return decoded;
+  } catch {
+    return null;
+  }
+}
+
+async function lookupFirestoreStaffRole(
+  uid: string,
+  idToken: string
+): Promise<FirestoreStaffLookupResult | null> {
+  const cached = firestoreStaffRoleCache.get(uid);
+  if (cached && Date.now() < cached.expiresAt) {
+    return cached.result;
+  }
+
+  let resolved: FirestoreStaffLookupResult | null = null;
+  const [adminDoc, userDoc] = await Promise.all([
+    fetchFirestoreDocWithToken("admins", uid, idToken),
+    fetchFirestoreDocWithToken("users", uid, idToken),
+  ]);
+
+  if (adminDoc) {
+    const isSusp = adminDoc.isActive === false || adminDoc.accountStatus === "Suspended";
+    const role = String(adminDoc.role || "admin").trim().toLowerCase();
+    if (isSusp) {
+      resolved = { role: "user", isSuspended: true };
+    } else if (ADMIN_ROLE_LIST.includes(role)) {
+      resolved = {
+        role,
+        name: typeof adminDoc.name === "string" ? adminDoc.name : undefined,
+        permissions:
+          adminDoc.permissions && typeof adminDoc.permissions === "object"
+            ? adminDoc.permissions
+            : undefined,
+      };
+    }
+  } else if (userDoc) {
+    const isSusp = userDoc.isActive === false || userDoc.accountStatus === "Suspended";
+    const role = String(userDoc.role || "user").trim().toLowerCase();
+    if (isSusp) {
+      resolved = { role: "user", isSuspended: true };
+    } else if (ADMIN_ROLE_LIST.includes(role)) {
+      resolved = {
+        role,
+        name: typeof userDoc.displayName === "string" ? userDoc.displayName : undefined,
+      };
+    }
+  }
+
+  firestoreStaffRoleCache.set(uid, {
+    expiresAt: Date.now() + 30_000,
+    result: resolved,
+  });
+  return resolved;
+}
+
 async function resolveRequestSession(req: express.Request): Promise<ServerSessionUser | null> {
   const cookieSession = getServerSession(req);
   if (cookieSession) return cookieSession;
@@ -569,6 +690,8 @@ async function resolveRequestSession(req: express.Request): Promise<ServerSessio
           ((s.uid && s.uid === claims.sub) || (s.email && s.email.toLowerCase() === email))
       )
     : undefined;
+  const fsStaffMatch =
+    !isSuper && !staffMatch ? await lookupFirestoreStaffRole(claims.sub, bearer) : null;
 
   let resolvedRole = "user";
   let resolvedName = claims.name || email || "BNCC User";
@@ -581,6 +704,10 @@ async function resolveRequestSession(req: express.Request): Promise<ServerSessio
     resolvedRole = staffMatch.role || "admin";
     resolvedName = staffMatch.name || resolvedName;
     resolvedPermissions = staffMatch.permissions;
+  } else if (fsStaffMatch && !fsStaffMatch.isSuspended) {
+    resolvedRole = fsStaffMatch.role;
+    resolvedName = fsStaffMatch.name || resolvedName;
+    resolvedPermissions = fsStaffMatch.permissions;
   } else {
     const cadetStore = readCadetSystemStore();
     const activeCadet = cadetStore.cadetProfiles.find(
@@ -657,10 +784,15 @@ app.post("/api/auth/firebase", rateLimit(10 * 60 * 1000, 40), async (req, res) =
         s.isActive !== false &&
         ((s.uid && s.uid === claims.sub) || (s.email && s.email.toLowerCase() === email))
     );
+    const fsStaffMatch = !staffMatch ? await lookupFirestoreStaffRole(claims.sub, idToken) : null;
     if (staffMatch) {
       derivedRole = staffMatch.role || "admin";
       derivedName = staffMatch.name || derivedName;
       derivedPermissions = staffMatch.permissions;
+    } else if (fsStaffMatch && !fsStaffMatch.isSuspended) {
+      derivedRole = fsStaffMatch.role;
+      derivedName = fsStaffMatch.name || derivedName;
+      derivedPermissions = fsStaffMatch.permissions;
     } else {
       const cadetStore = readCadetSystemStore();
       const activeCadet = cadetStore.cadetProfiles.find(
@@ -761,6 +893,9 @@ app.post("/api/auth/session-sync", rateLimit(10 * 60 * 1000, 60), async (req, re
         )
       : undefined;
 
+    const fsStaffMatch =
+      !isSuper && !staffMatch ? await lookupFirestoreStaffRole(claims.sub, bearer) : null;
+
     if (isSuper) {
       safeRole = "super_admin";
       safeUsername = "admin";
@@ -778,6 +913,17 @@ app.post("/api/auth/session-sync", rateLimit(10 * 60 * 1000, 60), async (req, re
       safeRole = staffMatch.role;
       safeUsername = staffMatch.username;
       safePermissions = staffMatch.permissions;
+    } else if (fsStaffMatch && !fsStaffMatch.isSuspended) {
+      safeRole = fsStaffMatch.role;
+      safeName = fsStaffMatch.name || safeName;
+      safePermissions = fsStaffMatch.permissions || {
+        canAdd: true,
+        canEdit: true,
+        canApprove: true,
+        canViewLogs: true,
+        canExport: true,
+        canChat: true,
+      };
     } else if (existingSession && existingSession.uid === claims.sub && ADMIN_ROLE_LIST.includes(existingSession.role)) {
       safeRole = existingSession.role;
       safePermissions = existingSession.permissions;
@@ -2782,6 +2928,115 @@ const ALLOWED_MEDIA_MIME_EXT: Record<string, string> = {
 function sanitizeMediaFilename(name: string): string {
   const base = path.basename(String(name || "asset")).replace(/[^a-zA-Z0-9._-]/g, "_");
   return base.slice(0, 120) || "asset";
+}
+
+function detectImageMagicMime(buf: Buffer): "image/jpeg" | "image/png" | "image/webp" | null {
+  if (!buf || buf.length < 12) return null;
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return "image/png";
+  }
+  if (
+    buf.subarray(0, 4).toString("ascii") === "RIFF" &&
+    buf.subarray(8, 12).toString("ascii") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+function saveCadetUploadedPhotoBuffer(params: {
+  userId: string;
+  fileName: string;
+  mimeType: string;
+  dataBase64: string;
+}):
+  | {
+      ok: true;
+      photoUrl: string;
+      storageReference: string;
+      fileName: string;
+      sizeBytes: number;
+      mimeType: string;
+    }
+  | { ok: false; error: string } {
+  const cleanMime = String(params.mimeType || "").toLowerCase().trim();
+  const allowedImageMimes: Record<string, string> = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+  };
+  if (!allowedImageMimes[cleanMime]) {
+    return { ok: false, error: "Only JPG, PNG, or WEBP profile photographs are permitted." };
+  }
+  if (!params.dataBase64 || typeof params.dataBase64 !== "string") {
+    return { ok: false, error: "No image data supplied." };
+  }
+  const rawBase64 = params.dataBase64.includes(",")
+    ? params.dataBase64.split(",")[1]
+    : params.dataBase64;
+  const buffer = Buffer.from(rawBase64, "base64");
+  const maxBytes = 3 * 1024 * 1024;
+  if (!buffer.length || buffer.length > maxBytes) {
+    return { ok: false, error: "Profile photograph must be under 3 MB." };
+  }
+  const detectedMime = detectImageMagicMime(buffer);
+  if (!detectedMime) {
+    return { ok: false, error: "Invalid image file signature. Please upload a valid JPG, PNG, or WEBP photo." };
+  }
+  const ext = allowedImageMimes[detectedMime] || allowedImageMimes[cleanMime];
+  ensureMediaDirs();
+  const safeUid = String(params.userId || "user")
+    .replace(/[^a-zA-Z0-9_-]/g, "")
+    .slice(0, 28) || "user";
+  const sanitizedOriginal = sanitizeMediaFilename(params.fileName || `profile${ext}`);
+  const storedFileName = path.basename(
+    `cadet_photo_${safeUid}_${Date.now()}_${crypto.randomBytes(4).toString("hex")}${ext}`
+  );
+  const targetPath = path.join(MEDIA_PUBLIC_DIR, storedFileName);
+  fs.writeFileSync(targetPath, buffer);
+  const photoUrl = `/api/media/file/${encodeURIComponent(storedFileName)}`;
+  const storageReference = `public/${storedFileName}`;
+
+  try {
+    const items = readMediaMetaList();
+    items.unshift({
+      id: `pht_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+      fileName: sanitizedOriginal,
+      storedFileName,
+      title: `Cadet Profile Photo (${safeUid})`,
+      altText: `Profile photo for ${safeUid}`,
+      description: "User profile photograph",
+      mimeType: detectedMime,
+      sizeBytes: buffer.length,
+      category: "Cadet Profiles",
+      tags: ["cadet-profile", "avatar"],
+      visibility: "public",
+      storageLocation: "server_vault",
+      storagePath: storageReference,
+      url: photoUrl,
+      sha256: crypto.createHash("sha256").update(buffer).digest("hex"),
+      isPrivateCandidateAsset: false,
+      uploadedBy: safeUid,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    writeMediaMetaList(items);
+  } catch {
+    // Non-blocking catalog metadata update
+  }
+
+  return {
+    ok: true,
+    photoUrl,
+    storageReference,
+    fileName: sanitizedOriginal,
+    sizeBytes: buffer.length,
+    mimeType: detectedMime,
+  };
 }
 
 function buildPublicAssetCatalog(): StoredMediaMeta[] {
@@ -4907,6 +5162,8 @@ app.get("/api/cadet-system/users", requireAuth(FULL_ADMIN_ROLES), (_req, res) =>
   });
 });
 
+let centralCadetApi: ReturnType<typeof registerCentralCadetRoutes> | null = null;
+
 app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
   const session = (req as any).serverUser as ServerSessionUser;
   const userId = safeCleanText(req.params.userId, 128);
@@ -4921,8 +5178,12 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
   const matchedApp = readStoredApplicants().find(
     (a) => a.ownerUid === userId || a.id === userId
   );
+  const centralLinked = centralCadetApi
+    ? centralCadetApi.getLinkedCentralDataForUser(userId)
+    : { historicalRecord: null, profileLink: null, photoHistory: [] };
+  const historicalRecord = centralLinked.historicalRecord;
 
-  if (!userRec && !matchedApp && !isSelf) {
+  if (!userRec && !matchedApp && !historicalRecord && !isSelf) {
     return res.status(404).json({ error: "User profile not found" });
   }
 
@@ -4932,44 +5193,154 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
       uid: userId,
       permanentUserId: permId,
       email: matchedApp?.studentEmail || (isSelf ? session.email || "" : ""),
-      displayName: matchedApp?.fullNameEnglish || (isSelf ? session.name : "BNCC Member"),
-      phone: matchedApp?.studentPhone || "",
-      photoURL: matchedApp?.photo || "",
+      displayName:
+        historicalRecord?.fullName ||
+        matchedApp?.fullNameEnglish ||
+        (isSelf ? session.name : "BNCC Member"),
+      phone: matchedApp?.studentPhone || historicalRecord?.mobileNumber || "",
+      photoURL:
+        historicalRecord?.currentPhotoUrl ||
+        historicalRecord?.originalPhotoUrl ||
+        historicalRecord?.profilePhotoUrl ||
+        matchedApp?.photo ||
+        "",
       role: matchedApp?.role || (isSelf ? session.role : "user"),
       accountStatus: "Active",
-      cadetStatus: matchedApp ? "Applicant" : "Standard User",
+      cadetStatus: historicalRecord
+        ? historicalRecord.isFormerCadet
+          ? "Ex-Cadet"
+          : "Active Cadet"
+        : matchedApp
+        ? "Applicant"
+        : "Standard User",
       applicantId: matchedApp?.id || "",
       registrationNumber: matchedApp?.registrationNumber || "",
       profileUrl: `/profile/${userId}`,
     };
   }
 
-  const personal = store.userProfiles.find((p) => p.uid === userId) || {
+  const storedPersonal = store.userProfiles.find((p) => p.uid === userId);
+  const historicalPhoto =
+    historicalRecord?.originalPhotoUrl || historicalRecord?.profilePhotoUrl || "";
+  const activePhotoUrl =
+    storedPersonal?.photoURL ||
+    userRec.photoURL ||
+    historicalRecord?.currentPhotoUrl ||
+    historicalPhoto ||
+    matchedApp?.photo ||
+    "";
+
+  const personal = {
     uid: userId,
     permanentUserId: permId,
-    fullNameEnglish: userRec.displayName || matchedApp?.fullNameEnglish || "BNCC Member",
-    fullNameBangla: matchedApp?.fullNameBangla || "",
-    dob: matchedApp?.dob || "",
-    gender: matchedApp?.gender || "",
-    bloodGroup: matchedApp?.bloodGroup || "",
-    phone: userRec.phone || matchedApp?.studentPhone || "",
-    email: userRec.email || matchedApp?.studentEmail || "",
-    emergencyContactName: (matchedApp as any)?.emergencyContactName || "",
+    fullNameEnglish:
+      storedPersonal?.fullNameEnglish ||
+      historicalRecord?.fullName ||
+      userRec.displayName ||
+      matchedApp?.fullNameEnglish ||
+      "BNCC Member",
+    fullNameBangla:
+      storedPersonal?.fullNameBangla ||
+      historicalRecord?.banglaName ||
+      matchedApp?.fullNameBangla ||
+      "",
+    dob: storedPersonal?.dob || historicalRecord?.dateOfBirth || matchedApp?.dob || "",
+    gender: storedPersonal?.gender || historicalRecord?.gender || matchedApp?.gender || "",
+    bloodGroup:
+      storedPersonal?.bloodGroup || historicalRecord?.bloodGroup || matchedApp?.bloodGroup || "",
+    phone:
+      storedPersonal?.phone ||
+      userRec.phone ||
+      historicalRecord?.mobileNumber ||
+      matchedApp?.studentPhone ||
+      "",
+    email:
+      userRec.email ||
+      storedPersonal?.email ||
+      matchedApp?.studentEmail ||
+      historicalRecord?.emailAddress ||
+      "",
+    emergencyContactName:
+      storedPersonal?.emergencyContactName || (matchedApp as any)?.emergencyContactName || "",
     emergencyContactPhone:
-      (matchedApp as any)?.emergencyContactPhone || (matchedApp as any)?.guardianPhone || "",
-    emergencyContactRelation: (matchedApp as any)?.emergencyContactRelation || "",
-    presentAddress: matchedApp?.presentAddress || "",
-    permanentAddress: matchedApp?.permanentAddress || "",
-    institution: matchedApp?.collegeName || "Cox's Bazar City College",
-    educationalQualification: matchedApp?.studyStatus || "",
-    department: matchedApp?.subject || "",
-    academicSession: matchedApp?.session || "",
-    classRoll: matchedApp?.classRoll || "",
-    photoURL: userRec.photoURL || matchedApp?.photo || "",
-    skills: { leadership: "", communication: "", computer: "", firstAid: "", other: [] },
+      storedPersonal?.emergencyContactPhone ||
+      historicalRecord?.guardianContact ||
+      (matchedApp as any)?.emergencyContactPhone ||
+      (matchedApp as any)?.guardianPhone ||
+      "",
+    emergencyContactRelation:
+      storedPersonal?.emergencyContactRelation ||
+      (matchedApp as any)?.emergencyContactRelation ||
+      "",
+    presentAddress:
+      storedPersonal?.presentAddress ||
+      historicalRecord?.fullAddress ||
+      matchedApp?.presentAddress ||
+      "",
+    permanentAddress:
+      storedPersonal?.permanentAddress ||
+      historicalRecord?.fullAddress ||
+      matchedApp?.permanentAddress ||
+      "",
+    institution:
+      storedPersonal?.institution ||
+      historicalRecord?.institution ||
+      matchedApp?.collegeName ||
+      "Cox's Bazar City College",
+    educationalQualification:
+      storedPersonal?.educationalQualification || matchedApp?.studyStatus || "",
+    department:
+      storedPersonal?.department ||
+      historicalRecord?.departmentOrGroup ||
+      matchedApp?.subject ||
+      "",
+    academicSession:
+      storedPersonal?.academicSession ||
+      historicalRecord?.batch ||
+      matchedApp?.session ||
+      "",
+    classRoll: storedPersonal?.classRoll || matchedApp?.classRoll || "",
+    bio: storedPersonal?.bio || "",
+    photoURL: activePhotoUrl,
+    skills: storedPersonal?.skills || {
+      leadership: "",
+      communication: "",
+      computer: "",
+      firstAid: "",
+      other: [],
+    },
+    updatedAt: storedPersonal?.updatedAt,
   };
 
-  const cadetProfile = store.cadetProfiles.find((c) => c.userId === userId) || null;
+  let cadetProfile = store.cadetProfiles.find((c) => c.userId === userId) || null;
+  if (cadetProfile) {
+    const resolvedPhoto =
+      cadetProfile.currentPhotoUrl ||
+      cadetProfile.photoUrl ||
+      historicalRecord?.currentPhotoUrl ||
+      historicalPhoto ||
+      activePhotoUrl ||
+      "";
+    const resolvedOrig = cadetProfile.originalPhotoUrl || historicalPhoto || "";
+    cadetProfile = {
+      ...cadetProfile,
+      centralRecordId: cadetProfile.centralRecordId || historicalRecord?.internalRecordId,
+      photoUrl: resolvedPhoto,
+      currentPhotoUrl: cadetProfile.currentPhotoUrl || resolvedPhoto,
+      originalPhotoUrl: resolvedOrig,
+      originalPhotoRef:
+        cadetProfile.originalPhotoRef || (resolvedOrig ? "historical_import_url" : ""),
+      importSource: cadetProfile.importSource || historicalRecord?.dataSource,
+      importedAt: cadetProfile.importedAt || historicalRecord?.importedAt,
+    };
+  }
+
+  const finalPhoto =
+    cadetProfile?.currentPhotoUrl ||
+    cadetProfile?.photoUrl ||
+    activePhotoUrl ||
+    "";
+
   const serviceRecords = store.serviceRecords
     .filter((r) => r.userId === userId)
     .sort((a, b) => String(b.effectiveDate || "").localeCompare(String(a.effectiveDate || "")));
@@ -4989,12 +5360,19 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
     bundle: {
       user: {
         ...userRec,
+        photoURL: finalPhoto,
         cadetStatus: cadetProfile?.cadetStatus || userRec.cadetStatus || "Standard User",
         cadetProfileId: cadetProfile?.id || userRec.cadetProfileId || "",
         cadetNumber: cadetProfile?.cadetNumber || userRec.cadetNumber || "",
       },
-      userProfile: personal,
+      userProfile: {
+        ...personal,
+        photoURL: finalPhoto,
+      },
       cadetProfile,
+      historicalRecord,
+      profileLink: centralLinked.profileLink,
+      photoHistory: centralLinked.photoHistory,
       serviceRecords,
       rankHistory,
       trainingRecords,
@@ -5075,6 +5453,76 @@ app.patch("/api/cadet-system/profile/:userId/personal", requireAuth(), (req, res
   writeCadetSystemStore(store);
   return res.json({ success: true, userProfile: updated });
 });
+
+function handleCadetProfilePhotoUpload(req: express.Request, res: express.Response, targetUserId: string) {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const session = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(targetUserId, 128);
+  const isStaff = FULL_ADMIN_ROLES.includes(session.role);
+  const isSelf = session.uid === userId || session.id === userId;
+  if (!userId || (!isStaff && !isSelf)) {
+    return res.status(403).json({ error: "You are not authorized to change this profile photograph." });
+  }
+  if (!centralCadetApi) {
+    return res.status(503).json({ error: "Central Cadet service is initializing." });
+  }
+
+  const saved = saveCadetUploadedPhotoBuffer({
+    userId,
+    fileName: safeCleanText(req.body?.fileName || "profile-photo.jpg", 120),
+    mimeType: safeCleanText(req.body?.mimeType || "image/jpeg", 40),
+    dataBase64: typeof req.body?.dataBase64 === "string" ? req.body.dataBase64 : "",
+  });
+
+  if (!saved.ok) {
+    const errMsg = "error" in saved ? saved.error : "Failed to save profile photograph.";
+    return res.status(400).json({ error: errMsg });
+  }
+
+  const result = centralCadetApi.applyUserPhotoReplacement({
+    targetUserId: userId,
+    photoUrl: saved.photoUrl,
+    storageReference: saved.storageReference,
+    fileName: saved.fileName,
+    fileSize: saved.sizeBytes,
+    imageType: saved.mimeType,
+    actorUid: session.uid || session.id,
+    actorName: session.name || session.email || "Cadet Member",
+    actorRole: session.role || "user",
+  });
+
+  return res.json({
+    success: true,
+    photoUrl: saved.photoUrl,
+    storageReference: saved.storageReference,
+    photoEntry: result.photoEntry,
+    historicalRecord: result.historicalRecord,
+    cadetProfile: result.cadetProfile,
+    photoHistory: result.photoHistory,
+  });
+}
+
+app.post(
+  "/api/cadet-system/profile/:userId/photo",
+  requireAuth(),
+  rateLimit(5 * 60 * 1000, 30),
+  (req, res) => {
+    const rawUserId = Array.isArray(req.params.userId) ? req.params.userId[0] : req.params.userId;
+    return handleCadetProfilePhotoUpload(req, res, rawUserId);
+  }
+);
+
+app.post(
+  "/api/central-cadets/my-profile/photo",
+  requireAuth(),
+  rateLimit(5 * 60 * 1000, 30),
+  (req, res) => {
+    const session = (req as any).serverUser as ServerSessionUser;
+    return handleCadetProfilePhotoUpload(req, res, session.uid || session.id);
+  }
+);
 
 app.post("/api/cadet-system/admin/designate-cadet", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
   if (!verifySameOriginMutation(req)) {
@@ -5856,16 +6304,23 @@ app.get("/api/public/cadets/verify", rateLimit(5 * 60 * 1000, 90), (req, res) =>
       String(c.id || "").trim().toUpperCase() === normalized ||
       String(c.permanentUserId || "").trim().toUpperCase() === normalized
   );
-  if (!match) {
-    return res.status(404).json({ found: false, error: "No matching official Cadet record found" });
+  if (match) {
+    return res.json({
+      found: true,
+      cadet: buildPublicCadetProjection(match),
+    });
   }
-  return res.json({
-    found: true,
-    cadet: buildPublicCadetProjection(match),
-  });
+  const centralMatch = centralCadetApi?.lookupPublicVerification?.(q) || null;
+  if (centralMatch) {
+    return res.json({
+      found: true,
+      cadet: centralMatch,
+    });
+  }
+  return res.status(404).json({ found: false, error: "No matching official Cadet record found" });
 });
 
-registerCentralCadetRoutes({
+centralCadetApi = registerCentralCadetRoutes({
   app,
   dataRootDir: DATA_ROOT_DIR,
   requireAuth,
@@ -5878,7 +6333,120 @@ registerCentralCadetRoutes({
   makePermanentUserId,
   makeCadetSystemAuditEntry,
   buildPublicCadetProjection,
+  saveCadetPhoto: saveCadetUploadedPhotoBuffer,
 });
+
+registerAnsarVdpRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  requireAuth,
+  resolveRequestSession,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  examAdminRoles: EXAM_ADMIN_ROLES,
+  getAiClient,
+  activeGeminiModel: ACTIVE_GEMINI_MODEL,
+  schemaType: Type,
+});
+
+// =========================================================================
+// PERSISTENT SERVER-SIDE CMS & PORTAL SETTINGS STORE
+// =========================================================================
+const CMS_STORE_FILE = path.join(DATA_ROOT_DIR, "cms-store.json");
+const CMS_SETTINGS_ROLES = [...FULL_ADMIN_ROLES, "exam_admin"];
+
+interface ServerCmsStore {
+  settings?: Record<string, any>;
+  contentItems?: any[];
+  sections?: any[];
+  cadets?: any[];
+  incharges?: any[];
+  commander?: Record<string, any>;
+  notices?: any[];
+  activities?: any[];
+  gallery?: any[];
+}
+
+function readServerCmsStore(): ServerCmsStore {
+  try {
+    if (!fs.existsSync(CMS_STORE_FILE)) return {};
+    const parsed = JSON.parse(fs.readFileSync(CMS_STORE_FILE, "utf8"));
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeServerCmsStore(data: ServerCmsStore): void {
+  fs.mkdirSync(DATA_ROOT_DIR, { recursive: true });
+  fs.writeFileSync(CMS_STORE_FILE, JSON.stringify(data, null, 2), "utf8");
+}
+
+app.get("/api/cms/state", (_req, res) => {
+  return res.json(readServerCmsStore());
+});
+
+app.put(
+  "/api/cms/settings",
+  rateLimit(5 * 60 * 1000, 120),
+  requireAuth(CMS_SETTINGS_ROLES),
+  (req, res) => {
+    if (!verifySameOriginMutation(req)) {
+      return res.status(403).json({ error: "Cross-origin request rejected" });
+    }
+    const body = req.body;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return res.status(400).json({ error: "Invalid settings payload" });
+    }
+    const actor = (req as any).serverUser as ServerSessionUser;
+    const store = readServerCmsStore();
+    const updated = {
+      ...(store.settings || {}),
+      ...body,
+      lastUpdated: new Date().toISOString(),
+      updatedBy: safeCleanText(body.updatedBy || actor?.name || actor?.username || "Admin", 120),
+    };
+    store.settings = updated;
+    writeServerCmsStore(store);
+    return res.json({ success: true, settings: updated });
+  }
+);
+
+app.post(
+  "/api/cms/sync",
+  rateLimit(5 * 60 * 1000, 120),
+  requireAuth(FULL_ADMIN_ROLES),
+  (req, res) => {
+    if (!verifySameOriginMutation(req)) {
+      return res.status(403).json({ error: "Cross-origin request rejected" });
+    }
+    const body = req.body || {};
+    if (body.reset === true) {
+      writeServerCmsStore({});
+      return res.json({ success: true });
+    }
+    const store = readServerCmsStore();
+    const allowedKeys: Array<keyof ServerCmsStore> = [
+      "settings",
+      "contentItems",
+      "sections",
+      "cadets",
+      "incharges",
+      "commander",
+      "notices",
+      "activities",
+      "gallery",
+    ];
+    for (const key of allowedKeys) {
+      if (body[key] !== undefined) {
+        (store as any)[key] = body[key];
+      }
+    }
+    writeServerCmsStore(store);
+    return res.json({ success: true });
+  }
+);
 
 app.get("/api/health", (_req, res) => {
   res.json({

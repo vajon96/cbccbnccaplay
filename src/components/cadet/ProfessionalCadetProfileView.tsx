@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { QRCodeSVG } from "qrcode.react";
 import {
@@ -28,6 +28,8 @@ import {
   Activity,
   History,
   Save,
+  Camera,
+  Database,
 } from "lucide-react";
 import {
   CadetDocumentCategory,
@@ -38,8 +40,10 @@ import {
   savePersonalProfile,
   submitProfileUpdateRequest,
   uploadCadetDocument,
+  uploadCadetProfilePhoto,
 } from "../../services/cadetSystemService";
 import { appRouteUrl, resolveMediaUrl } from "../../lib/api";
+import { ProfilePhotoCropModal } from "./ProfilePhotoCropModal";
 
 interface ProfessionalCadetProfileViewProps {
   bundle: DynamicProfileBundle;
@@ -76,6 +80,8 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
     user,
     userProfile,
     cadetProfile,
+    historicalRecord,
+    photoHistory = [],
     serviceRecords,
     rankHistory,
     trainingRecords,
@@ -94,6 +100,11 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
   const [editingPersonal, setEditingPersonal] = useState(false);
   const [savingPersonal, setSavingPersonal] = useState(false);
   const [personalForm, setPersonalForm] = useState<UserPersonalProfile>({ ...userProfile });
+  const [showPhotoModal, setShowPhotoModal] = useState(false);
+
+  useEffect(() => {
+    setPersonalForm({ ...userProfile });
+  }, [userProfile]);
 
   // Official Update Request Modal
   const [showUpdateRequestModal, setShowUpdateRequestModal] = useState(false);
@@ -148,9 +159,38 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
       100
   );
 
-  const photoSrc = resolveMediaUrl(
-    cadetProfile.photoUrl || personalForm.photoURL || user.photoURL || ""
-  );
+  const activePhotoRaw =
+    cadetProfile.currentPhotoUrl ||
+    cadetProfile.photoUrl ||
+    historicalRecord?.currentPhotoUrl ||
+    historicalRecord?.originalPhotoUrl ||
+    historicalRecord?.profilePhotoUrl ||
+    personalForm.photoURL ||
+    user.photoURL ||
+    "";
+  const photoSrc = resolveMediaUrl(activePhotoRaw);
+  const originalPhotoRaw =
+    cadetProfile.originalPhotoUrl ||
+    historicalRecord?.originalPhotoUrl ||
+    historicalRecord?.profilePhotoUrl ||
+    "";
+  const originalPhotoSrc = resolveMediaUrl(originalPhotoRaw);
+  const orNotProvided = (v?: string | null) =>
+    v && String(v).trim() ? String(v).trim() : "Not Provided";
+
+  const handleSaveCroppedPhoto = async (payload: {
+    fileName: string;
+    mimeType: string;
+    dataBase64: string;
+  }) => {
+    const res = await uploadCadetProfilePhoto(user.uid, payload);
+    setPersonalForm((prev) => ({ ...prev, photoURL: res.photoUrl }));
+    setFeedback({
+      type: "success",
+      text: "Profile photograph updated across your account while preserving the original historical database photo.",
+    });
+    await onRefresh();
+  };
 
   const handleCopyVerifyLink = async () => {
     try {
@@ -310,16 +350,28 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
           <div className="flex flex-col lg:flex-row justify-between gap-6">
             {/* Identity Summary */}
             <div className="flex flex-col sm:flex-row items-start sm:items-center gap-5 min-w-0">
-              <div className="w-24 h-28 rounded-xl bg-white/10 border-2 border-[#C5A059] overflow-hidden shrink-0 flex items-center justify-center shadow-lg">
-                {photoSrc ? (
-                  <img
-                    src={photoSrc}
-                    alt={cadetProfile.fullNameEnglish}
-                    className="w-full h-full object-cover"
-                    referrerPolicy="no-referrer"
-                  />
-                ) : (
-                  <User size={36} className="text-[#C5A059]" />
+              <div className="flex flex-col items-center gap-2 shrink-0">
+                <div className="w-24 h-28 rounded-xl bg-white/10 border-2 border-[#C5A059] overflow-hidden flex items-center justify-center shadow-lg">
+                  {photoSrc ? (
+                    <img
+                      src={photoSrc}
+                      alt={cadetProfile.fullNameEnglish}
+                      className="w-full h-full object-cover"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <User size={36} className="text-[#C5A059]" />
+                  )}
+                </div>
+                {(canEditPersonal || isAdminView) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPhotoModal(true)}
+                    className="px-2.5 py-1 rounded-lg bg-[#C5A059] hover:bg-[#d4b068] text-[#002147] text-[10px] font-extrabold flex items-center gap-1 shadow-sm cursor-pointer whitespace-nowrap"
+                  >
+                    <Camera size={11} />
+                    <span>Change Profile Photo</span>
+                  </button>
                 )}
               </div>
 
@@ -676,40 +728,91 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
                 </form>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
-                  <FieldCard label="Date of Birth" value={personalForm.dob || "Not provided"} />
-                  <FieldCard label="Gender" value={personalForm.gender || "Not provided"} />
-                  <FieldCard label="Blood Group" value={personalForm.bloodGroup || "Not provided"} />
+                  <FieldCard label="Date of Birth" value={orNotProvided(personalForm.dob || historicalRecord?.dateOfBirth)} />
+                  <FieldCard label="Gender" value={orNotProvided(personalForm.gender || historicalRecord?.gender)} />
+                  <FieldCard label="Blood Group" value={orNotProvided(personalForm.bloodGroup || historicalRecord?.bloodGroup)} />
                   <FieldCard
                     label="Contact Phone"
-                    value={personalForm.phone || "Not provided"}
+                    value={orNotProvided(personalForm.phone || historicalRecord?.mobileNumber)}
                     icon={<Phone size={12} />}
                   />
                   <FieldCard
-                    label="Email Address"
-                    value={personalForm.email || user.email || "Not provided"}
+                    label="Account Email"
+                    value={orNotProvided(user.email || personalForm.email)}
                     icon={<Mail size={12} />}
                   />
                   <FieldCard
-                    label="Emergency Contact"
+                    label="Guardian / Emergency Contact"
                     value={
-                      personalForm.emergencyContactPhone
-                        ? `${personalForm.emergencyContactName || "Guardian"} · ${personalForm.emergencyContactPhone}`
-                        : "Not provided"
+                      personalForm.emergencyContactPhone || historicalRecord?.guardianContact
+                        ? `${personalForm.emergencyContactName ? `${personalForm.emergencyContactName} · ` : ""}${
+                            personalForm.emergencyContactPhone || historicalRecord?.guardianContact
+                          }`
+                        : "Not Provided"
                     }
                   />
                   <FieldCard
+                    label="Father's Name"
+                    value={orNotProvided(historicalRecord?.fatherName)}
+                  />
+                  <FieldCard
+                    label="Mother's Name"
+                    value={orNotProvided(historicalRecord?.motherName)}
+                  />
+                  <FieldCard
                     label="Present Address"
-                    value={personalForm.presentAddress || "Not provided"}
+                    value={orNotProvided(personalForm.presentAddress || historicalRecord?.fullAddress)}
                     icon={<MapPin size={12} />}
                   />
                   <FieldCard
                     label="Permanent Address"
-                    value={personalForm.permanentAddress || "Not provided"}
+                    value={orNotProvided(personalForm.permanentAddress || historicalRecord?.fullAddress)}
                     icon={<MapPin size={12} />}
                   />
                 </div>
               )}
             </section>
+
+            {/* Synchronized Historical Central Database & Provenance Archive */}
+            {historicalRecord && (
+              <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div>
+                    <h2 className="text-sm font-extrabold uppercase tracking-wider text-[#002147] flex items-center gap-2">
+                      <Database size={15} className="text-[#C5A059]" />
+                      <span>Synchronized Historical Central Database Record</span>
+                    </h2>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      Automatically synchronized from verified historical BNCC archives. Original records remain intact until administrator-approved updates.
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 uppercase">
+                    Linked · {historicalRecord.batch || "Historical"}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                  <FieldCard label="Cadet Number" value={orNotProvided(historicalRecord.cadetNumber)} mono />
+                  <FieldCard label="Previous / Ex-Cadet No." value={orNotProvided(historicalRecord.exCadetNumber)} mono />
+                  <FieldCard label="Historical Full Name" value={orNotProvided(historicalRecord.fullName)} />
+                  <FieldCard label="Batch" value={orNotProvided(historicalRecord.batch)} />
+                  <FieldCard label="Wing" value={orNotProvided(historicalRecord.wing)} />
+                  <FieldCard label="Rank" value={orNotProvided(historicalRecord.rank)} />
+                  <FieldCard label="Previous BNCC Status" value={orNotProvided(historicalRecord.currentOrFormerStatus)} />
+                  <FieldCard label="Platoon Responsibility" value={orNotProvided(historicalRecord.platoonResponsibility)} />
+                  <FieldCard label="Previous Designation" value={orNotProvided(historicalRecord.previousDesignation)} />
+                  <FieldCard label="Service Period" value={orNotProvided(historicalRecord.servicePeriod)} />
+                  <FieldCard label="Historical Email" value={orNotProvided(historicalRecord.emailAddress)} />
+                  <FieldCard label="Historical Mobile" value={orNotProvided(historicalRecord.mobileNumber)} mono />
+                  <FieldCard label="Division" value={orNotProvided(historicalRecord.division)} />
+                  <FieldCard label="District" value={orNotProvided(historicalRecord.district)} />
+                  <FieldCard label="Upazila" value={orNotProvided(historicalRecord.upazila)} />
+                  <FieldCard label="Certificate Info" value={orNotProvided(historicalRecord.certificateInfo)} />
+                  <FieldCard label="Additional Service Records" value={orNotProvided(historicalRecord.additionalServiceRecords)} />
+                  <FieldCard label="Additional Notes" value={orNotProvided(historicalRecord.additionalNotes)} />
+                </div>
+              </section>
+            )}
 
             {/* Section I: Education & Skills */}
             <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
@@ -720,32 +823,32 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 text-xs">
                 <FieldCard
                   label="Current Institution"
-                  value={personalForm.institution || cadetProfile.institution}
+                  value={orNotProvided(personalForm.institution || cadetProfile.institution)}
                 />
                 <FieldCard
                   label="Educational Qualification"
-                  value={personalForm.educationalQualification || "Not specified"}
+                  value={orNotProvided(personalForm.educationalQualification)}
                 />
-                <FieldCard label="Department" value={personalForm.department || "Not specified"} />
+                <FieldCard label="Department" value={orNotProvided(personalForm.department || historicalRecord?.departmentOrGroup)} />
                 <FieldCard
-                  label="Academic Session"
-                  value={personalForm.academicSession || "Not specified"}
+                  label="Academic Session / Batch"
+                  value={orNotProvided(personalForm.academicSession || historicalRecord?.batch)}
                 />
                 <FieldCard
                   label="Leadership & Command"
-                  value={personalForm.skills?.leadership || "Not recorded"}
+                  value={orNotProvided(personalForm.skills?.leadership)}
                 />
                 <FieldCard
                   label="Communication"
-                  value={personalForm.skills?.communication || "Not recorded"}
+                  value={orNotProvided(personalForm.skills?.communication)}
                 />
                 <FieldCard
                   label="Computer Skills"
-                  value={personalForm.skills?.computer || "Not recorded"}
+                  value={orNotProvided(personalForm.skills?.computer)}
                 />
                 <FieldCard
                   label="First Aid & Emergency Response"
-                  value={personalForm.skills?.firstAid || "Not recorded"}
+                  value={orNotProvided(personalForm.skills?.firstAid)}
                 />
               </div>
             </section>
@@ -755,9 +858,21 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
           <div className="space-y-6">
             {/* Digital Institutional ID Preview */}
             <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-4">
-              <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#002147]">
-                Official Digital Cadet Card
-              </h2>
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#002147]">
+                  Official Digital Cadet Card
+                </h2>
+                {(canEditPersonal || isAdminView) && (
+                  <button
+                    type="button"
+                    onClick={() => setShowPhotoModal(true)}
+                    className="text-[11px] font-bold text-[#002147] hover:underline flex items-center gap-1 cursor-pointer"
+                  >
+                    <Camera size={12} className="text-[#C5A059]" />
+                    Change Photo
+                  </button>
+                )}
+              </div>
               <div className="rounded-xl border border-[#C5A059]/60 bg-gradient-to-br from-[#002147] via-[#062952] to-[#001630] p-4 text-white space-y-3">
                 <div className="flex items-center justify-between border-b border-white/15 pb-2">
                   <div>
@@ -773,7 +888,12 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
                 <div className="flex items-center gap-3">
                   <div className="w-14 h-16 rounded-lg bg-white/10 border border-[#C5A059]/70 overflow-hidden shrink-0">
                     {photoSrc ? (
-                      <img src={photoSrc} alt="" className="w-full h-full object-cover" />
+                      <img
+                        src={photoSrc}
+                        alt={cadetProfile.fullNameEnglish}
+                        className="w-full h-full object-cover"
+                        referrerPolicy="no-referrer"
+                      />
                     ) : (
                       <div className="w-full h-full flex items-center justify-center">
                         <User size={20} className="text-[#C5A059]" />
@@ -794,6 +914,99 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
                 </div>
               </div>
             </section>
+
+            {/* Photograph Archive (Original vs Current Active & History) */}
+            {(originalPhotoSrc || photoHistory.length > 0) && (
+              <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#002147]">
+                    Photo Archive & Versions
+                  </h2>
+                  <span className="text-[10px] font-mono text-slate-500">
+                    v{cadetProfile.photoVersion || photoHistory[0]?.versionNumber || 1}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 text-center">
+                  <div className="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                    <p className="text-[10px] font-bold uppercase text-amber-800 mb-1.5">
+                      Original DB Photo
+                    </p>
+                    {originalPhotoSrc ? (
+                      <img
+                        src={originalPhotoSrc}
+                        alt="Original database"
+                        className="w-16 h-16 rounded-lg object-cover mx-auto border border-amber-300"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-16 h-16 rounded-lg bg-amber-100 mx-auto flex items-center justify-center text-[10px] text-amber-700">
+                        None
+                      </div>
+                    )}
+                  </div>
+                  <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <p className="text-[10px] font-bold uppercase text-[#002147] mb-1.5">
+                      Current Active Photo
+                    </p>
+                    {photoSrc ? (
+                      <img
+                        src={photoSrc}
+                        alt="Current active"
+                        className="w-16 h-16 rounded-lg object-cover mx-auto border border-slate-300"
+                        referrerPolicy="no-referrer"
+                      />
+                    ) : (
+                      <div className="w-16 h-16 rounded-lg bg-slate-200 mx-auto flex items-center justify-center text-[10px] text-slate-500">
+                        None
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {photoHistory.length > 0 && (
+                  <div className="space-y-1.5 max-h-44 overflow-y-auto pt-1">
+                    {photoHistory.slice(0, 6).map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-center justify-between gap-2 p-2 rounded-xl bg-slate-50 border border-slate-200 text-[11px]"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <img
+                            src={resolveMediaUrl(item.photoUrl)}
+                            alt={`v${item.versionNumber}`}
+                            className="w-7 h-7 rounded object-cover border border-slate-300 shrink-0"
+                            referrerPolicy="no-referrer"
+                          />
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-800 truncate">
+                              v{item.versionNumber} ·{" "}
+                              {item.photoType === "ORIGINAL" ? "Historical Original" : "User Upload"}
+                            </p>
+                            <p className="text-[10px] text-slate-500 truncate">
+                              {new Date(item.uploadedAt).toLocaleDateString()}
+                            </p>
+                          </div>
+                        </div>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase shrink-0 ${
+                            item.approvalStatus === "APPROVED"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : item.approvalStatus === "RESTORED"
+                              ? "bg-sky-100 text-sky-800"
+                              : item.approvalStatus === "REJECTED"
+                              ? "bg-rose-100 text-rose-800"
+                              : "bg-amber-100 text-amber-800"
+                          }`}
+                        >
+                          {item.approvalStatus}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
 
             {/* Official Update Requests History */}
             <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 space-y-3">
@@ -1362,6 +1575,15 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
           </div>
         </div>
       )}
+
+      <ProfilePhotoCropModal
+        open={showPhotoModal}
+        onClose={() => setShowPhotoModal(false)}
+        currentPhotoUrl={activePhotoRaw}
+        originalPhotoUrl={originalPhotoRaw}
+        subjectName={`${cadetProfile.fullNameEnglish} (${cadetProfile.cadetNumber})`}
+        onSaveCroppedPhoto={handleSaveCroppedPhoto}
+      />
     </div>
   );
 };

@@ -1,0 +1,2369 @@
+{
+  "nextTestSeq": 2,
+  "questions": [
+    {
+      "id": "avd_seed_bn_01",
+      "subject": "বাংলা",
+      "topic": "বাংলা সাহিত্যের ইতিহাস",
+      "difficulty": "easy",
+      "question": "বাংলা সাহিত্যের প্রাচীনতম নিদর্শন কোনটি?",
+      "options": [
+        {
+          "key": "A",
+          "text": "শ্রীকৃষ্ণকীর্তন"
+        },
+        {
+          "key": "B",
+          "text": "চর্যাপদ"
+        },
+        {
+          "key": "C",
+          "text": "মঙ্গলকাব্য"
+        },
+        {
+          "key": "D",
+          "text": "বৈষ্ণব পদাবলি"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "চর্যাপদ বাংলা ভাষা ও সাহিত্যের প্রাচীনতম নিদর্শন, যা ১৯০৭ সালে হরপ্রসাদ শাস্ত্রী নেপালের রাজদরবার থেকে আবিষ্কার করেন।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_bn_02",
+      "subject": "বাংলা",
+      "topic": "ব্যাকরণ ও সন্ধি",
+      "difficulty": "medium",
+      "question": "‘উন্নয়ন’ শব্দের সঠিক সন্ধি বিচ্ছেদ কোনটি?",
+      "options": [
+        {
+          "key": "A",
+          "text": "উৎ + নয়ন"
+        },
+        {
+          "key": "B",
+          "text": "উন + নয়ন"
+        },
+        {
+          "key": "C",
+          "text": "উদ্ + অয়ন"
+        },
+        {
+          "key": "D",
+          "text": "উৎ + অয়ন"
+        }
+      ],
+      "correctAnswer": "A",
+      "explanation": "ব্যঞ্জনসন্ধির নিয়ম অনুযায়ী ‘ৎ/দ্’-এর পর নাসিক্য ধ্বনি থাকলে পূর্ববর্তী ধ্বনি নাসিক্য হয়: উৎ + নয়ন = উন্নয়ন।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_bn_03",
+      "subject": "বাংলা",
+      "topic": "রবীন্দ্র ও নজরুল সাহিত্য",
+      "difficulty": "easy",
+      "question": "কাজী নজরুল ইসলামের ‘বিদ্রোহী’ কবিতা কোন কাব্যগ্রন্থের অন্তর্ভুক্ত?",
+      "options": [
+        {
+          "key": "A",
+          "text": "বিষের বাঁশী"
+        },
+        {
+          "key": "B",
+          "text": "অগ্নিবীণা"
+        },
+        {
+          "key": "C",
+          "text": "সাম্যবাদী"
+        },
+        {
+          "key": "D",
+          "text": "ভাঙার গান"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "‘বিদ্রোহী’ কবিতাটি ১৯২২ সালে প্রকাশিত কাজী নজরুল ইসলামের প্রথম কাব্যগ্রন্থ ‘অগ্নিবীণা’-এর অন্তর্ভুক্ত।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_bn_04",
+      "subject": "বাংলা",
+      "topic": "বানান শুদ্ধি",
+      "difficulty": "medium",
+      "question": "নিচের কোন বানানটি শুদ্ধ?",
+      "options": [
+        {
+          "key": "A",
+          "text": "মুমূর্ষু"
+        },
+        {
+          "key": "B",
+          "text": "মুমুর্ষু"
+        },
+        {
+          "key": "C",
+          "text": "মূমুর্ষু"
+        },
+        {
+          "key": "D",
+          "text": "মুমূর্ষূ"
+        }
+      ],
+      "correctAnswer": "A",
+      "explanation": "প্রমিত বাংলা বানান অনুযায়ী শুদ্ধ বানান হলো ‘মুমূর্ষু’ (ম-এ হ্রস্ব-উ, ম-এ দীর্ঘ-ঊ, ষ-রেফ-হ্রস্ব-উ)।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_bn_05",
+      "subject": "বাংলা",
+      "topic": "সমাস",
+      "difficulty": "hard",
+      "question": "‘নীলাম্বর’ কোন সমাসের উদাহরণ হতে পারে?",
+      "options": [
+        {
+          "key": "A",
+          "text": "দ্বন্দ্ব ও কর্মধারয়"
+        },
+        {
+          "key": "B",
+          "text": "কর্মধারয় ও বহুব্রীহি"
+        },
+        {
+          "key": "C",
+          "text": "তৎপুরুষ ও অব্যয়ীভাব"
+        },
+        {
+          "key": "D",
+          "text": "দ্বিগু ও প্রাদি"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "‘নীল যে অম্বর’ অর্থে কর্মধারয় সমাস এবং ‘নীল অম্বর যার (বলরাম/শনি)’ অর্থে বহুব্রীহি সমাস হয়।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_en_01",
+      "subject": "English",
+      "topic": "Prepositions",
+      "difficulty": "easy",
+      "question": "Choose the correct preposition: He is proficient ___ English.",
+      "options": [
+        {
+          "key": "A",
+          "text": "at"
+        },
+        {
+          "key": "B",
+          "text": "in"
+        },
+        {
+          "key": "C",
+          "text": "on"
+        },
+        {
+          "key": "D",
+          "text": "with"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "The adjective 'proficient' is standardly followed by the preposition 'in' when referring to a subject or skill.",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_en_02",
+      "subject": "English",
+      "topic": "Subject-Verb Agreement",
+      "difficulty": "medium",
+      "question": "Neither the commander nor the cadets ___ absent from the parade.",
+      "options": [
+        {
+          "key": "A",
+          "text": "was"
+        },
+        {
+          "key": "B",
+          "text": "is"
+        },
+        {
+          "key": "C",
+          "text": "were"
+        },
+        {
+          "key": "D",
+          "text": "has been"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "With 'neither...nor', the verb agrees with the nearer subject ('cadets' is plural, so 'were' is correct).",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_en_03",
+      "subject": "English",
+      "topic": "Synonyms & Vocabulary",
+      "difficulty": "medium",
+      "question": "What is the closest synonym of the word 'VIGILANT'?",
+      "options": [
+        {
+          "key": "A",
+          "text": "Negligent"
+        },
+        {
+          "key": "B",
+          "text": "Watchful"
+        },
+        {
+          "key": "C",
+          "text": "Hostile"
+        },
+        {
+          "key": "D",
+          "text": "Indifferent"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "'Vigilant' means keeping careful watch for possible danger or difficulties; thus 'Watchful' is the closest synonym.",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_en_04",
+      "subject": "English",
+      "topic": "Voice & Sentence Structure",
+      "difficulty": "medium",
+      "question": "Select the correct passive form of: 'Discipline builds character.'",
+      "options": [
+        {
+          "key": "A",
+          "text": "Character is built by discipline."
+        },
+        {
+          "key": "B",
+          "text": "Character was built by discipline."
+        },
+        {
+          "key": "C",
+          "text": "Character has been built by discipline."
+        },
+        {
+          "key": "D",
+          "text": "Character is being built by discipline."
+        }
+      ],
+      "correctAnswer": "A",
+      "explanation": "Simple present active ('builds') converts to passive using 'is/are + past participle' ('is built').",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_en_05",
+      "subject": "English",
+      "topic": "Idioms & Phrases",
+      "difficulty": "hard",
+      "question": "The idiom 'to turn a deaf ear' means ___.",
+      "options": [
+        {
+          "key": "A",
+          "text": "to listen attentively"
+        },
+        {
+          "key": "B",
+          "text": "to refuse to listen or obey"
+        },
+        {
+          "key": "C",
+          "text": "to suffer from hearing loss"
+        },
+        {
+          "key": "D",
+          "text": "to speak politely"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "'Turn a deaf ear' means to deliberately ignore or refuse to listen to someone's advice, request, or complaint.",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_math_01",
+      "subject": "গণিত",
+      "topic": "শতকরা",
+      "difficulty": "easy",
+      "question": "৪০০ টাকার ১৫% কত টাকা?",
+      "options": [
+        {
+          "key": "A",
+          "text": "৪৫ টাকা"
+        },
+        {
+          "key": "B",
+          "text": "৫০ টাকা"
+        },
+        {
+          "key": "C",
+          "text": "৬০ টাকা"
+        },
+        {
+          "key": "D",
+          "text": "৭৫ টাকা"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "৪০০ × (১৫/১০০) = ৪ × ১৫ = ৬০ টাকা।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_math_02",
+      "subject": "গণিত",
+      "topic": "গড় ও সংখ্যা",
+      "difficulty": "easy",
+      "question": "প্রথম ৫টি মৌলিক সংখ্যার গড় কত?",
+      "options": [
+        {
+          "key": "A",
+          "text": "৫.২"
+        },
+        {
+          "key": "B",
+          "text": "৫.৬"
+        },
+        {
+          "key": "C",
+          "text": "৫.৮"
+        },
+        {
+          "key": "D",
+          "text": "৬.০"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "প্রথম ৫টি মৌলিক সংখ্যা হলো ২, ৩, ৫, ৭, ১১। যোগফল = ২৮। অতএব গড় = ২৮ ÷ ৫ = ৫.৬।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_math_03",
+      "subject": "গণিত",
+      "topic": "লাভ-ক্ষতি",
+      "difficulty": "medium",
+      "question": "একটি পণ্য ৫০০ টাকায় কিনে ৫৭৫ টাকায় বিক্রি করলে শতকরা কত লাভ হবে?",
+      "options": [
+        {
+          "key": "A",
+          "text": "১২%"
+        },
+        {
+          "key": "B",
+          "text": "১৫%"
+        },
+        {
+          "key": "C",
+          "text": "১৮%"
+        },
+        {
+          "key": "D",
+          "text": "২০%"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "লাভ = ৫৭৫ - ৫০০ = ৭৫ টাকা। শতকরা লাভ = (৭৫ / ৫০০) × ১০০% = ১৫%।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_math_04",
+      "subject": "গণিত",
+      "topic": "অনুপাত ও বয়স",
+      "difficulty": "medium",
+      "question": "পিতা ও পুত্রের বয়সের অনুপাত ৭ : ২। ৫ বছর পূর্বে তাদের বয়সের যোগফল ছিল ৪৪ বছর। বর্তমানে পুত্রের বয়স কত?",
+      "options": [
+        {
+          "key": "A",
+          "text": "১২ বছর"
+        },
+        {
+          "key": "B",
+          "text": "১৪ বছর"
+        },
+        {
+          "key": "C",
+          "text": "১৬ বছর"
+        },
+        {
+          "key": "D",
+          "text": "১৮ বছর"
+        }
+      ],
+      "correctAnswer": "A",
+      "explanation": "৫ বছর আগে মোট বয়স ৪৪ বছর হলে বর্তমানে মোট বয়স = ৪৪ + (৫×২) = ৫৪ বছর। অনুপাতের যোগফল ৭+২=৯। পুত্রের বয়স = (৫৪ ÷ ৯) × ২ = ১২ বছর।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_math_05",
+      "subject": "গণিত",
+      "topic": "বীজগণিত",
+      "difficulty": "hard",
+      "question": "x + 1/x = 4 হলে, x² + 1/x² এর মান কত?",
+      "options": [
+        {
+          "key": "A",
+          "text": "১২"
+        },
+        {
+          "key": "B",
+          "text": "১৪"
+        },
+        {
+          "key": "C",
+          "text": "১৬"
+        },
+        {
+          "key": "D",
+          "text": "১৮"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "x² + 1/x² = (x + 1/x)² - 2 = 4² - 2 = 16 - 2 = ১৪।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_gk_01",
+      "subject": "সাধারণ জ্ঞান",
+      "topic": "বিজ্ঞান ও পরিমাপ",
+      "difficulty": "easy",
+      "question": "বায়ুমণ্ডলের চাপ মাপার যন্ত্রের নাম কী?",
+      "options": [
+        {
+          "key": "A",
+          "text": "থার্মোমিটার"
+        },
+        {
+          "key": "B",
+          "text": "হাইগ্রোমিটার"
+        },
+        {
+          "key": "C",
+          "text": "ব্যারোমিটার"
+        },
+        {
+          "key": "D",
+          "text": "অ্যানিমোমিটার"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "বায়ুমণ্ডলীয় চাপ পরিমাপ করার জন্য ব্যারোমিটার (Barometer) ব্যবহৃত হয়।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_gk_02",
+      "subject": "সাধারণ জ্ঞান",
+      "topic": "সৌরজগৎ",
+      "difficulty": "easy",
+      "question": "পৃথিবীর নিকটতম নক্ষত্র কোনটি?",
+      "options": [
+        {
+          "key": "A",
+          "text": "প্রক্সিমা সেন্টাউরি"
+        },
+        {
+          "key": "B",
+          "text": "সূর্য"
+        },
+        {
+          "key": "C",
+          "text": "লুব্ধক"
+        },
+        {
+          "key": "D",
+          "text": "ধ্রুবতারা"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "পৃথিবীর সবচেয়ে নিকটতম নক্ষত্র হলো সূর্য। সূর্যের পর নিকটতম নক্ষত্র প্রক্সিমা সেন্টাউরি।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_gk_03",
+      "subject": "সাধারণ জ্ঞান",
+      "topic": "মানবদেহ ও পুষ্টি",
+      "difficulty": "medium",
+      "question": "সূর্যালোকের উপস্থিতিতে মানবদেহের ত্বকে কোন ভিটামিন সংশ্লেষিত হয়?",
+      "options": [
+        {
+          "key": "A",
+          "text": "ভিটামিন এ"
+        },
+        {
+          "key": "B",
+          "text": "ভিটামিন সি"
+        },
+        {
+          "key": "C",
+          "text": "ভিটামিন ডি"
+        },
+        {
+          "key": "D",
+          "text": "ভিটামিন কে"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "সূর্যের অতিবেগুনি রশ্মির (UVB) প্রভাবে ত্বকে ভিটামিন ডি তৈরি হয়, যা হাড় গঠনে সহায়তা করে।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_gk_04",
+      "subject": "সাধারণ জ্ঞান",
+      "topic": "ভৌগোলিক তথ্য",
+      "difficulty": "medium",
+      "question": "পৃথিবীর গভীরতম মহাসাগর কোনটি?",
+      "options": [
+        {
+          "key": "A",
+          "text": "আটলান্টিক মহাসাগর"
+        },
+        {
+          "key": "B",
+          "text": "ভারত মহাসাগর"
+        },
+        {
+          "key": "C",
+          "text": "প্রশান্ত মহাসাগর"
+        },
+        {
+          "key": "D",
+          "text": "দক্ষিণ মহাসাগর"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "প্রশান্ত মহাসাগর পৃথিবীর বৃহত্তম ও গভীরতম মহাসাগর; এর মারিয়ানা খাত সর্বনিম্ন গভীর অংশ।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_gk_05",
+      "subject": "সাধারণ জ্ঞান",
+      "topic": "পদার্থবিজ্ঞান",
+      "difficulty": "hard",
+      "question": "শব্দের তীব্রতা পরিমাপের প্রচলিত একক কোনটি?",
+      "options": [
+        {
+          "key": "A",
+          "text": "হার্টজ"
+        },
+        {
+          "key": "B",
+          "text": "ডেসিবল"
+        },
+        {
+          "key": "C",
+          "text": "ভোল্ট"
+        },
+        {
+          "key": "D",
+          "text": "অ্যাম্পিয়ার"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "শব্দের তীব্রতা বা প্রাবল্য পরিমাপের একক ডেসিবল (dB), আর কম্পাঙ্কের একক হার্টজ (Hz)।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_bd_01",
+      "subject": "বাংলাদেশ বিষয়াবলি",
+      "topic": "মুক্তিযুদ্ধ ও স্বাধীনতা",
+      "difficulty": "easy",
+      "question": "বাংলাদেশের স্বাধীনতার ঘোষণাপত্র আনুষ্ঠানিকভাবে কবে গঠিত অস্থায়ী সরকারের মাধ্যমে জারি হয়?",
+      "options": [
+        {
+          "key": "A",
+          "text": "২৬ মার্চ ১৯৭১"
+        },
+        {
+          "key": "B",
+          "text": "১০ এপ্রিল ১৯৭১"
+        },
+        {
+          "key": "C",
+          "text": "১৭ এপ্রিল ১৯৭১"
+        },
+        {
+          "key": "D",
+          "text": "১৬ ডিসেম্বর ১৯৭১"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "১৯৭১ সালের ১০ এপ্রিল মুজিবনগর সরকার গঠিত হয় এবং সেদিনই স্বাধীনতার ঘোষণাপত্র (Proclamation of Independence) গৃহীত হয়; ১৭ এপ্রিল শপথ গ্রহণ অনুষ্ঠিত হয়।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_bd_02",
+      "subject": "বাংলাদেশ বিষয়াবলি",
+      "topic": "সংবিধান",
+      "difficulty": "medium",
+      "question": "গণপ্রজাতন্ত্রী বাংলাদেশের সংবিধানের কোন অনুচ্ছেদে ‘সকল নাগরিক আইনের দৃষ্টিতে সমান’ বলা হয়েছে?",
+      "options": [
+        {
+          "key": "A",
+          "text": "অনুচ্ছেদ ২৬"
+        },
+        {
+          "key": "B",
+          "text": "অনুচ্ছেদ ২৭"
+        },
+        {
+          "key": "C",
+          "text": "অনুচ্ছেদ ২৮"
+        },
+        {
+          "key": "D",
+          "text": "অনুচ্ছেদ ৩১"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "বাংলাদেশ সংবিধানের ২৭ অনুচ্ছেদে উল্লেখ রয়েছে— ‘সকল নাগরিক আইনের দৃষ্টিতে সমান এবং আইনের সমান আশ্রয় লাভের অধিকারী।’",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_bd_03",
+      "subject": "বাংলাদেশ বিষয়াবলি",
+      "topic": "বাংলাদেশের ভূগোল",
+      "difficulty": "easy",
+      "question": "বাংলাদেশের বৃহত্তম জেলা (আয়তনে) কোনটি?",
+      "options": [
+        {
+          "key": "A",
+          "text": "চট্টগ্রাম"
+        },
+        {
+          "key": "B",
+          "text": "কক্সবাজার"
+        },
+        {
+          "key": "C",
+          "text": "রাঙামাটি"
+        },
+        {
+          "key": "D",
+          "text": "দিনাজপুর"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "আয়তনের দিক থেকে রাঙামাটি পার্বত্য জেলা বাংলাদেশের বৃহত্তম জেলা (প্রায় ৬,১১৬ বর্গকিলোমিটার)।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_bd_04",
+      "subject": "বাংলাদেশ বিষয়াবলি",
+      "topic": "জাতীয় প্রতীক ও ইতিহাস",
+      "difficulty": "medium",
+      "question": "বাংলাদেশের জাতীয় সংসদের স্থপতি কে?",
+      "options": [
+        {
+          "key": "A",
+          "text": "মাজহারুল ইসলাম"
+        },
+        {
+          "key": "B",
+          "text": "লুই আই কান"
+        },
+        {
+          "key": "C",
+          "text": "হামিদুর রহমান"
+        },
+        {
+          "key": "D",
+          "text": "কামরুল হাসান"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "বিশ্বখ্যাত মার্কিন স্থপতি লুই আই কান (Louis I. Kahn) বাংলাদেশের জাতীয় সংসদ ভবনের নকশা প্রণয়ন করেন।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_bd_05",
+      "subject": "বাংলাদেশ বিষয়াবলি",
+      "topic": "মুক্তিযুদ্ধের সেক্টর",
+      "difficulty": "hard",
+      "question": "মুক্তিযুদ্ধের সময় কক্সবাজার ও চট্টগ্রাম অঞ্চল মূলত কোন সেক্টরের অধীন ছিল?",
+      "options": [
+        {
+          "key": "A",
+          "text": "১ নম্বর সেক্টর"
+        },
+        {
+          "key": "B",
+          "text": "২ নম্বর সেক্টর"
+        },
+        {
+          "key": "C",
+          "text": "৩ নম্বর সেক্টর"
+        },
+        {
+          "key": "D",
+          "text": "১০ নম্বর সেক্টর"
+        }
+      ],
+      "correctAnswer": "A",
+      "explanation": "চট্টগ্রাম, পার্বত্য চট্টগ্রাম ও কক্সবাজারসহ ফেনী নদীর পূর্বাঞ্চল মুক্তিযুদ্ধের ১ নম্বর সেক্টরের অধীনে ছিল।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_int_01",
+      "subject": "আন্তর্জাতিক বিষয়াবলি",
+      "topic": "আন্তর্জাতিক সংস্থা",
+      "difficulty": "easy",
+      "question": "জাতিসংঘের (UN) সদর দপ্তর কোথায় অবস্থিত?",
+      "options": [
+        {
+          "key": "A",
+          "text": "জেনেভা"
+        },
+        {
+          "key": "B",
+          "text": "নিউইয়র্ক"
+        },
+        {
+          "key": "C",
+          "text": "প্যারিস"
+        },
+        {
+          "key": "D",
+          "text": "ভিয়েনা"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "জাতিসংঘের প্রধান সদর দপ্তর যুক্তরাষ্ট্রের নিউইয়র্ক শহরে অবস্থিত।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_int_02",
+      "subject": "আন্তর্জাতিক বিষয়াবলি",
+      "topic": "আঞ্চলিক সহযোগিতা",
+      "difficulty": "easy",
+      "question": "সার্ক (SAARC)-এর সচিবালয় কোথায় অবস্থিত?",
+      "options": [
+        {
+          "key": "A",
+          "text": "ঢাকা"
+        },
+        {
+          "key": "B",
+          "text": "নয়াদিল্লি"
+        },
+        {
+          "key": "C",
+          "text": "কাঠমান্ডু"
+        },
+        {
+          "key": "D",
+          "text": "ইসলামাবাদ"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "১৯৮৫ সালে ঢাকায় সার্ক প্রতিষ্ঠিত হলেও এর স্থায়ী সচিবালয় নেপালের রাজধানী কাঠমান্ডুতে অবস্থিত।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_int_03",
+      "subject": "আন্তর্জাতিক বিষয়াবলি",
+      "topic": "আন্তর্জাতিক আদালত",
+      "difficulty": "medium",
+      "question": "আন্তর্জাতিক বিচার আদালত (ICJ)-এর সদর দপ্তর কোথায়?",
+      "options": [
+        {
+          "key": "A",
+          "text": "ব্রাসেলস"
+        },
+        {
+          "key": "B",
+          "text": "দ্য হেগ"
+        },
+        {
+          "key": "C",
+          "text": "রোম"
+        },
+        {
+          "key": "D",
+          "text": "লন্ডন"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "আন্তর্জাতিক বিচার আদালত (International Court of Justice) নেদারল্যান্ডসের দ্য হেগ শহরে পিস প্যালেসে অবস্থিত।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_int_04",
+      "subject": "আন্তর্জাতিক বিষয়াবলি",
+      "topic": "বিশ্বে প্রথম ও চুক্তি",
+      "difficulty": "medium",
+      "question": "জাতিসংঘ নিরাপত্তা পরিষদের স্থায়ী সদস্য দেশ কয়টি?",
+      "options": [
+        {
+          "key": "A",
+          "text": "৩টি"
+        },
+        {
+          "key": "B",
+          "text": "৫টি"
+        },
+        {
+          "key": "C",
+          "text": "৭টি"
+        },
+        {
+          "key": "D",
+          "text": "১০টি"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "নিরাপত্তা পরিষদের স্থায়ী ৫টি সদস্য দেশ হলো যুক্তরাষ্ট্র, যুক্তরাজ্য, ফ্রান্স, রাশিয়া ও চীন।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_int_05",
+      "subject": "আন্তর্জাতিক বিষয়াবলি",
+      "topic": "বিশ্ব ভূগোল",
+      "difficulty": "hard",
+      "question": "সুয়েজ খাল কোন দুটি সাগরকে সংযুক্ত করেছে?",
+      "options": [
+        {
+          "key": "A",
+          "text": "কৃষ্ণ সাগর ও মর্মর সাগর"
+        },
+        {
+          "key": "B",
+          "text": "ভূমধ্যসাগর ও লোহিত সাগর"
+        },
+        {
+          "key": "C",
+          "text": "আরব সাগর ও পারস্য উপসাগর"
+        },
+        {
+          "key": "D",
+          "text": "আটলান্টিক ও প্রশান্ত মহাসাগর"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "মিশরের সুয়েজ খাল ভূমধ্যসাগর ও লোহিত সাগরকে সংযুক্ত করে ইউরোপ ও এশিয়ার মধ্যকার নৌপথ সংক্ষিপ্ত করেছে।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_ict_01",
+      "subject": "ICT",
+      "topic": "কম্পিউটার মেমোরি",
+      "difficulty": "easy",
+      "question": "১ গিগাবাইট (GB) সমান কত মেগাবাইট (MB) হিসেবে গণ্য হয় (বাইনারি পদ্ধতিতে)?",
+      "options": [
+        {
+          "key": "A",
+          "text": "৫১২ MB"
+        },
+        {
+          "key": "B",
+          "text": "১০০০ MB"
+        },
+        {
+          "key": "C",
+          "text": "১০২৪ MB"
+        },
+        {
+          "key": "D",
+          "text": "২০৪৮ MB"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "বাইনারি মেমোরি হিসাবে ১ গিগাবাইট (GiB/GB) = ২¹⁰ মেগাবাইট = ১০২৪ মেগাবাইট।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_ict_02",
+      "subject": "ICT",
+      "topic": "ইন্টারনেট ও নেটওয়ার্কিং",
+      "difficulty": "easy",
+      "question": "HTTP-এর পূর্ণরূপ কী?",
+      "options": [
+        {
+          "key": "A",
+          "text": "HyperText Transmission Protocol"
+        },
+        {
+          "key": "B",
+          "text": "HyperText Transfer Protocol"
+        },
+        {
+          "key": "C",
+          "text": "High Transfer Text Process"
+        },
+        {
+          "key": "D",
+          "text": "Hyperlink Terminal Transfer Protocol"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "HTTP-এর পূর্ণরূপ হলো HyperText Transfer Protocol, যা ওয়েবে তথ্য আদান-প্রদানের মূল প্রোটোকল।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_ict_03",
+      "subject": "ICT",
+      "topic": "হার্ডওয়্যার ও সিপিইউ",
+      "difficulty": "medium",
+      "question": "নিচের কোনটি অস্থায়ী (Volatile) মেমোরি?",
+      "options": [
+        {
+          "key": "A",
+          "text": "ROM"
+        },
+        {
+          "key": "B",
+          "text": "SSD"
+        },
+        {
+          "key": "C",
+          "text": "RAM"
+        },
+        {
+          "key": "D",
+          "text": "Hard Disk"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "RAM (Random Access Memory) একটি ভোলাটাইল বা অস্থায়ী মেমোরি; বিদ্যুৎ সংযোগ বিচ্ছিন্ন হলে এর তথ্য মুছে যায়।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_ict_04",
+      "subject": "ICT",
+      "topic": "বাইনারি সংখ্যা",
+      "difficulty": "medium",
+      "question": "দশমিক সংখ্যা ১৫-এর বাইনারি মান কত?",
+      "options": [
+        {
+          "key": "A",
+          "text": "১০১০"
+        },
+        {
+          "key": "B",
+          "text": "১১০০"
+        },
+        {
+          "key": "C",
+          "text": "১১১০"
+        },
+        {
+          "key": "D",
+          "text": "১১১১"
+        }
+      ],
+      "correctAnswer": "D",
+      "explanation": "৮ + ৪ + ২ + ১ = ১৫, তাই বাইনারি মান ১১১১।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_ict_05",
+      "subject": "ICT",
+      "topic": "সাইবার নিরাপত্তা",
+      "difficulty": "hard",
+      "question": "তথ্য ও যোগাযোগ প্রযুক্তিতে ‘Phishing’ বলতে কী বোঝায়?",
+      "options": [
+        {
+          "key": "A",
+          "text": "হার্ডওয়্যার ঠান্ডা রাখার পদ্ধতি"
+        },
+        {
+          "key": "B",
+          "text": "ভুয়া বার্তা বা ওয়েবসাইটের মাধ্যমে গোপন তথ্য হাতিয়ে নেওয়ার প্রতারণা"
+        },
+        {
+          "key": "C",
+          "text": "সফটওয়্যার হালনাগাদ করা"
+        },
+        {
+          "key": "D",
+          "text": "ডেটাবেস ব্যাকআপ নেওয়া"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "ফিশিং (Phishing) হলো বিশ্বাসযোগ্য প্রতিষ্ঠানের ছদ্মবেশে পাসওয়ার্ড বা আর্থিক তথ্য হাতিয়ে নেওয়ার সাইবার প্রতারণা।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_av_01",
+      "subject": "আনসার ও ভিডিপি বিষয়াবলি",
+      "topic": "বাহিনীর ইতিহাস ও প্রতিষ্ঠা",
+      "difficulty": "easy",
+      "question": "বাংলাদেশ আনসার বাহিনী কবে প্রতিষ্ঠিত হয়?",
+      "options": [
+        {
+          "key": "A",
+          "text": "১২ ফেব্রুয়ারি ১৯৪৮"
+        },
+        {
+          "key": "B",
+          "text": "২৬ মার্চ ১৯৭১"
+        },
+        {
+          "key": "C",
+          "text": "৫ জানুয়ারি ১৯৭৬"
+        },
+        {
+          "key": "D",
+          "text": "১৬ ডিসেম্বর ১৯৭১"
+        }
+      ],
+      "correctAnswer": "A",
+      "explanation": "তৎকালীন পূর্ব পাকিস্তান আনসার অ্যাক্টের অধীনে ১৯৪৮ সালের ১২ ফেব্রুয়ারি আনসার বাহিনী প্রতিষ্ঠিত হয়।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_av_02",
+      "subject": "আনসার ও ভিডিপি বিষয়াবলি",
+      "topic": "মূলনীতি ও স্লোগান",
+      "difficulty": "easy",
+      "question": "বাংলাদেশ আনসার ও গ্রাম প্রতিরক্ষা বাহিনীর (Ansar & VDP) মূলমন্ত্র কী?",
+      "options": [
+        {
+          "key": "A",
+          "text": "জ্ঞান, শৃঙ্খলা, স্বেচ্ছাসেবা"
+        },
+        {
+          "key": "B",
+          "text": "শান্তি, শৃঙ্খলা, উন্নয়ন, নিরাপত্তা"
+        },
+        {
+          "key": "C",
+          "text": "সেবা ও সাহসিকতা"
+        },
+        {
+          "key": "D",
+          "text": "একতা, শৃঙ্খলা, ত্যাগ"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "বাংলাদেশ আনসার ও ভিডিপি’র মূলমন্ত্র হলো ‘শান্তি, শৃঙ্খলা, উন্নয়ন, নিরাপত্তা’।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_av_03",
+      "subject": "আনসার ও ভিডিপি বিষয়াবলি",
+      "topic": "ভিডিপি প্রতিষ্ঠা ও কাঠামো",
+      "difficulty": "medium",
+      "question": "গ্রাম প্রতিরক্ষা দল (VDP - Village Defence Party) কবে গঠিত হয়?",
+      "options": [
+        {
+          "key": "A",
+          "text": "১৯৪৮ সালে"
+        },
+        {
+          "key": "B",
+          "text": "১৯৭২ সালে"
+        },
+        {
+          "key": "C",
+          "text": "১৯৭৬ সালে"
+        },
+        {
+          "key": "D",
+          "text": "১৯৮০ সালে"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "গ্রামীণ নিরাপত্তা ও সামাজিক উন্নয়নে জনসম্পৃক্ততা বাড়াতে ১৯৭৬ সালের ৫ জানুয়ারি গ্রাম প্রতিরক্ষা দল (ভিডিপি) গঠিত হয়।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_av_04",
+      "subject": "আনসার ও ভিডিপি বিষয়াবলি",
+      "topic": "মন্ত্রণালয় ও প্রশাসন",
+      "difficulty": "medium",
+      "question": "বাংলাদেশ আনসার ও গ্রাম প্রতিরক্ষা বাহিনী কোন মন্ত্রণালয়ের অধীনস্থ একটি শৃঙ্খলাবদ্ধ বাহিনী?",
+      "options": [
+        {
+          "key": "A",
+          "text": "প্রতিরক্ষা মন্ত্রণালয়"
+        },
+        {
+          "key": "B",
+          "text": "স্বরাষ্ট্র মন্ত্রণালয়"
+        },
+        {
+          "key": "C",
+          "text": "স্থানীয় সরকার মন্ত্রণালয়"
+        },
+        {
+          "key": "D",
+          "text": "জনপ্রশাসন মন্ত্রণালয়"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "বাংলাদেশ আনসার ও ভিডিপি গণপ্রজাতন্ত্রী বাংলাদেশ সরকারের স্বরাষ্ট্র মন্ত্রণালয়ের জননিরাপত্তা বিভাগের অধীনে পরিচালিত হয়।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_av_05",
+      "subject": "আনসার ও ভিডিপি বিষয়াবলি",
+      "topic": "প্রশিক্ষণ কেন্দ্র",
+      "difficulty": "hard",
+      "question": "বাংলাদেশ আনসার ও ভিডিপি একাডেমি কোথায় অবস্থিত?",
+      "options": [
+        {
+          "key": "A",
+          "text": "সাভার, ঢাকা"
+        },
+        {
+          "key": "B",
+          "text": "সফিপুর, কালিয়াকৈর, গাজীপুর"
+        },
+        {
+          "key": "C",
+          "text": "রাজেন্দ্রপুর, গাজীপুর"
+        },
+        {
+          "key": "D",
+          "text": "কুমিল্লা সেনানিবাস"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "বাংলাদেশ আনসার ও ভিডিপি একাডেমি গাজীপুর জেলার কালিয়াকৈর উপজেলার সফিপুরে অবস্থিত।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_iq_01",
+      "subject": "মানসিক দক্ষতা",
+      "topic": "সংখ্যা ধারা",
+      "difficulty": "easy",
+      "question": "ধারাটির পরবর্তী সংখ্যা কত? ২, ৬, ১২, ২০, ৩০, ___",
+      "options": [
+        {
+          "key": "A",
+          "text": "৩৮"
+        },
+        {
+          "key": "B",
+          "text": "৪০"
+        },
+        {
+          "key": "C",
+          "text": "৪২"
+        },
+        {
+          "key": "D",
+          "text": "৪৪"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "পার্থক্য ক্রমশ +৪, +৬, +৮, +১০ হারে বাড়ছে; তাই পরবর্তী পার্থক্য +১২ হলে ৩০ + ১২ = ৪২।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_iq_02",
+      "subject": "মানসিক দক্ষতা",
+      "topic": "দিক নির্ণয়",
+      "difficulty": "medium",
+      "question": "একজন প্রশিক্ষক উত্তর দিকে ১০ কি.মি. হেঁটে ডানদিকে ঘুরে ৫ কি.মি. গেলেন, এরপর আবার ডানদিকে ঘুরে ১০ কি.মি. গেলেন। তিনি শুরুর স্থান থেকে কোন দিকে আছেন?",
+      "options": [
+        {
+          "key": "A",
+          "text": "উত্তর"
+        },
+        {
+          "key": "B",
+          "text": "দক্ষিণ"
+        },
+        {
+          "key": "C",
+          "text": "পূর্ব"
+        },
+        {
+          "key": "D",
+          "text": "পশ্চিম"
+        }
+      ],
+      "correctAnswer": "C",
+      "explanation": "উত্তরে ১০ কি.মি. গিয়ে ডানে (পূর্বে) ৫ কি.মি. ও পুনরায় ডানে (দক্ষিণে) ১০ কি.মি. আসায় তিনি শুরুর স্থানের ঠিক ৫ কি.মি. পূর্ব দিকে আছেন।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_iq_03",
+      "subject": "মানসিক দক্ষতা",
+      "topic": "রক্তের সম্পর্ক",
+      "difficulty": "medium",
+      "question": "‘ক’, ‘খ’-এর ভাই। ‘গ’, ‘ক’-এর বোন। ‘ঘ’, ‘গ’-এর পিতা। ‘খ’ ও ‘ঘ’-এর মধ্যে সম্পর্ক কী হতে পারে?",
+      "options": [
+        {
+          "key": "A",
+          "text": "পিতা-পুত্র বা পিতা-কন্যা"
+        },
+        {
+          "key": "B",
+          "text": "চাচা-ভাতিজা"
+        },
+        {
+          "key": "C",
+          "text": "ভাই-বোন"
+        },
+        {
+          "key": "D",
+          "text": "দাদা-নাতি"
+        }
+      ],
+      "correctAnswer": "A",
+      "explanation": "ক, খ ও গ পরস্পর সহোদর এবং ‘ঘ’ তাদের পিতা। তাই ‘ঘ’ হলেন ‘খ’-এর পিতা এবং ‘খ’ হলেন ‘ঘ’-এর পুত্র বা কন্যা।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_iq_04",
+      "subject": "মানসিক দক্ষতা",
+      "topic": "বিসদৃশ নির্বাচন",
+      "difficulty": "easy",
+      "question": "নিচের কোনটি অন্যগুলোর থেকে আলাদা?",
+      "options": [
+        {
+          "key": "A",
+          "text": "ত্রিভুজ"
+        },
+        {
+          "key": "B",
+          "text": "বর্গক্ষেত্র"
+        },
+        {
+          "key": "C",
+          "text": "বৃত্ত"
+        },
+        {
+          "key": "D",
+          "text": "ঘনক"
+        }
+      ],
+      "correctAnswer": "D",
+      "explanation": "ত্রিভুজ, বর্গক্ষেত্র ও বৃত্ত দ্বিমাত্রিক (2D) জ্যামিতিক ক্ষেত্র; অন্যদিকে ঘনক একটি ত্রিমাত্রিক (3D) বস্তু।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    },
+    {
+      "id": "avd_seed_iq_05",
+      "subject": "মানসিক দক্ষতা",
+      "topic": "সাদৃশ্য ও কোডিং",
+      "difficulty": "hard",
+      "question": "যদি সাংকেতিক ভাষায় BOOK = 43 হয় (A=1, B=2 ... অনুসারে), তবে PEN = কত হবে?",
+      "options": [
+        {
+          "key": "A",
+          "text": "৩২"
+        },
+        {
+          "key": "B",
+          "text": "৩৫"
+        },
+        {
+          "key": "C",
+          "text": "৩৮"
+        },
+        {
+          "key": "D",
+          "text": "৪১"
+        }
+      ],
+      "correctAnswer": "B",
+      "explanation": "BOOK = 2+15+15+11 = 43। একই নিয়মে PEN = P(16) + E(5) + N(14) = ৩৫।",
+      "verified": true,
+      "source": "curated_seed",
+      "createdBy": "system_seed",
+      "createdAt": "2026-11-30T00:00:00.000Z",
+      "updatedAt": "2026-11-30T00:00:00.000Z"
+    }
+  ],
+  "tests": [
+    {
+      "testId": "AVD-0001",
+      "title": "আনসার ও ভিডিপি উপজেলা প্রশিক্ষক প্রস্তুতি — মডেল টেস্ট ০১",
+      "subtitle": "Preliminary Model Test (Practice Set)",
+      "description": "৯টি নির্ধারিত বিষয়ের সমন্বয়ে অনুশীলনমূলক প্রাথমিক মডেল টেস্ট।",
+      "questionCount": 20,
+      "durationMinutes": 20,
+      "difficulty": "mixed",
+      "subjects": [
+        "বাংলা",
+        "English",
+        "গণিত",
+        "সাধারণ জ্ঞান",
+        "বাংলাদেশ বিষয়াবলি",
+        "আন্তর্জাতিক বিষয়াবলি",
+        "ICT",
+        "আনসার ও ভিডিপি বিষয়াবলি",
+        "মানসিক দক্ষতা"
+      ],
+      "randomizeQuestions": true,
+      "randomizeOptions": true,
+      "isEnabled": true,
+      "questionIds": [
+        "avd_seed_bn_01",
+        "avd_seed_bn_02",
+        "avd_seed_en_01",
+        "avd_seed_en_02",
+        "avd_seed_math_01",
+        "avd_seed_math_02",
+        "avd_seed_gk_01",
+        "avd_seed_gk_02",
+        "avd_seed_bd_01",
+        "avd_seed_bd_02",
+        "avd_seed_int_01",
+        "avd_seed_int_02",
+        "avd_seed_ict_01",
+        "avd_seed_ict_02",
+        "avd_seed_av_01",
+        "avd_seed_av_02",
+        "avd_seed_iq_01",
+        "avd_seed_iq_02",
+        "avd_seed_bn_03",
+        "avd_seed_bn_04"
+      ],
+      "createdBy": "system_seed",
+      "createdAt": "2026-12-02T06:48:55.717Z",
+      "updatedAt": "2026-12-02T06:48:55.717Z"
+    }
+  ],
+  "attempts": [
+    {
+      "attemptId": "avd_att_1796194135745_e616f056cf",
+      "attemptToken": "d27578ed5cec26451001dae0260bc59f7d559ab2af997461",
+      "testId": "AVD-0001",
+      "testTitle": "আনসার ও ভিডিপি উপজেলা প্রশিক্ষক প্রস্তুতি — মডেল টেস্ট ০১",
+      "candidateName": "Verification Candidate",
+      "status": "submitted",
+      "questionIds": [
+        "avd_seed_bn_01",
+        "avd_seed_bd_01",
+        "avd_seed_av_02",
+        "avd_seed_iq_01",
+        "avd_seed_ict_01",
+        "avd_seed_iq_02",
+        "avd_seed_bn_02",
+        "avd_seed_math_02",
+        "avd_seed_bn_04",
+        "avd_seed_en_02",
+        "avd_seed_math_01",
+        "avd_seed_gk_02",
+        "avd_seed_ict_02",
+        "avd_seed_gk_01",
+        "avd_seed_en_01",
+        "avd_seed_av_01",
+        "avd_seed_int_02",
+        "avd_seed_bd_02",
+        "avd_seed_int_01",
+        "avd_seed_bn_03"
+      ],
+      "optionMaps": {
+        "avd_seed_bn_01": {
+          "A": "C",
+          "B": "D",
+          "C": "B",
+          "D": "A"
+        },
+        "avd_seed_bd_01": {
+          "A": "B",
+          "B": "C",
+          "C": "A",
+          "D": "D"
+        },
+        "avd_seed_av_02": {
+          "A": "C",
+          "B": "A",
+          "C": "B",
+          "D": "D"
+        },
+        "avd_seed_iq_01": {
+          "A": "C",
+          "B": "A",
+          "C": "D",
+          "D": "B"
+        },
+        "avd_seed_ict_01": {
+          "A": "A",
+          "B": "D",
+          "C": "B",
+          "D": "C"
+        },
+        "avd_seed_iq_02": {
+          "A": "D",
+          "B": "C",
+          "C": "A",
+          "D": "B"
+        },
+        "avd_seed_bn_02": {
+          "A": "B",
+          "B": "D",
+          "C": "A",
+          "D": "C"
+        },
+        "avd_seed_math_02": {
+          "A": "D",
+          "B": "C",
+          "C": "A",
+          "D": "B"
+        },
+        "avd_seed_bn_04": {
+          "A": "B",
+          "B": "C",
+          "C": "A",
+          "D": "D"
+        },
+        "avd_seed_en_02": {
+          "A": "C",
+          "B": "D",
+          "C": "B",
+          "D": "A"
+        },
+        "avd_seed_math_01": {
+          "A": "D",
+          "B": "A",
+          "C": "B",
+          "D": "C"
+        },
+        "avd_seed_gk_02": {
+          "A": "C",
+          "B": "A",
+          "C": "B",
+          "D": "D"
+        },
+        "avd_seed_ict_02": {
+          "A": "A",
+          "B": "B",
+          "C": "C",
+          "D": "D"
+        },
+        "avd_seed_gk_01": {
+          "A": "D",
+          "B": "B",
+          "C": "A",
+          "D": "C"
+        },
+        "avd_seed_en_01": {
+          "A": "A",
+          "B": "D",
+          "C": "C",
+          "D": "B"
+        },
+        "avd_seed_av_01": {
+          "A": "A",
+          "B": "B",
+          "C": "C",
+          "D": "D"
+        },
+        "avd_seed_int_02": {
+          "A": "D",
+          "B": "B",
+          "C": "A",
+          "D": "C"
+        },
+        "avd_seed_bd_02": {
+          "A": "C",
+          "B": "A",
+          "C": "B",
+          "D": "D"
+        },
+        "avd_seed_int_01": {
+          "A": "B",
+          "B": "D",
+          "C": "A",
+          "D": "C"
+        },
+        "avd_seed_bn_03": {
+          "A": "D",
+          "B": "B",
+          "C": "C",
+          "D": "A"
+        }
+      },
+      "answers": {
+        "avd_seed_bn_01": "A",
+        "avd_seed_bd_01": "B"
+      },
+      "startedAt": "2026-12-02T06:48:55.745Z",
+      "expiresAt": "2026-12-02T07:08:55.745Z",
+      "submittedAt": "2026-12-02T06:48:55.768Z",
+      "result": {
+        "attemptId": "avd_att_1796194135745_e616f056cf",
+        "testId": "AVD-0001",
+        "testTitle": "আনসার ও ভিডিপি উপজেলা প্রশিক্ষক প্রস্তুতি — মডেল টেস্ট ০১",
+        "candidateName": "Verification Candidate",
+        "status": "submitted",
+        "totalQuestions": 20,
+        "correctAnswers": 0,
+        "incorrectAnswers": 2,
+        "unansweredQuestions": 18,
+        "obtainedMarks": 0,
+        "totalMarks": 20,
+        "percentage": 0,
+        "timeTakenSeconds": 1,
+        "startedAt": "2026-12-02T06:48:55.745Z",
+        "submittedAt": "2026-12-02T06:48:55.768Z",
+        "subjectBreakdown": [
+          {
+            "subject": "বাংলা",
+            "total": 4,
+            "correct": 0,
+            "wrong": 1,
+            "unanswered": 3,
+            "percentage": 0
+          },
+          {
+            "subject": "English",
+            "total": 2,
+            "correct": 0,
+            "wrong": 0,
+            "unanswered": 2,
+            "percentage": 0
+          },
+          {
+            "subject": "গণিত",
+            "total": 2,
+            "correct": 0,
+            "wrong": 0,
+            "unanswered": 2,
+            "percentage": 0
+          },
+          {
+            "subject": "সাধারণ জ্ঞান",
+            "total": 2,
+            "correct": 0,
+            "wrong": 0,
+            "unanswered": 2,
+            "percentage": 0
+          },
+          {
+            "subject": "বাংলাদেশ বিষয়াবলি",
+            "total": 2,
+            "correct": 0,
+            "wrong": 1,
+            "unanswered": 1,
+            "percentage": 0
+          },
+          {
+            "subject": "আন্তর্জাতিক বিষয়াবলি",
+            "total": 2,
+            "correct": 0,
+            "wrong": 0,
+            "unanswered": 2,
+            "percentage": 0
+          },
+          {
+            "subject": "ICT",
+            "total": 2,
+            "correct": 0,
+            "wrong": 0,
+            "unanswered": 2,
+            "percentage": 0
+          },
+          {
+            "subject": "আনসার ও ভিডিপি বিষয়াবলি",
+            "total": 2,
+            "correct": 0,
+            "wrong": 0,
+            "unanswered": 2,
+            "percentage": 0
+          },
+          {
+            "subject": "মানসিক দক্ষতা",
+            "total": 2,
+            "correct": 0,
+            "wrong": 0,
+            "unanswered": 2,
+            "percentage": 0
+          }
+        ],
+        "reviewItems": [
+          {
+            "questionId": "avd_seed_bn_01",
+            "order": 1,
+            "subject": "বাংলা",
+            "topic": "বাংলা সাহিত্যের ইতিহাস",
+            "difficulty": "easy",
+            "question": "বাংলা সাহিত্যের প্রাচীনতম নিদর্শন কোনটি?",
+            "options": [
+              {
+                "key": "A",
+                "text": "মঙ্গলকাব্য"
+              },
+              {
+                "key": "B",
+                "text": "বৈষ্ণব পদাবলি"
+              },
+              {
+                "key": "C",
+                "text": "চর্যাপদ"
+              },
+              {
+                "key": "D",
+                "text": "শ্রীকৃষ্ণকীর্তন"
+              }
+            ],
+            "selectedAnswer": "A",
+            "correctAnswer": "C",
+            "isCorrect": false,
+            "status": "wrong",
+            "explanation": "চর্যাপদ বাংলা ভাষা ও সাহিত্যের প্রাচীনতম নিদর্শন, যা ১৯০৭ সালে হরপ্রসাদ শাস্ত্রী নেপালের রাজদরবার থেকে আবিষ্কার করেন।"
+          },
+          {
+            "questionId": "avd_seed_bd_01",
+            "order": 2,
+            "subject": "বাংলাদেশ বিষয়াবলি",
+            "topic": "মুক্তিযুদ্ধ ও স্বাধীনতা",
+            "difficulty": "easy",
+            "question": "বাংলাদেশের স্বাধীনতার ঘোষণাপত্র আনুষ্ঠানিকভাবে কবে গঠিত অস্থায়ী সরকারের মাধ্যমে জারি হয়?",
+            "options": [
+              {
+                "key": "A",
+                "text": "১০ এপ্রিল ১৯৭১"
+              },
+              {
+                "key": "B",
+                "text": "১৭ এপ্রিল ১৯৭১"
+              },
+              {
+                "key": "C",
+                "text": "২৬ মার্চ ১৯৭১"
+              },
+              {
+                "key": "D",
+                "text": "১৬ ডিসেম্বর ১৯৭১"
+              }
+            ],
+            "selectedAnswer": "B",
+            "correctAnswer": "A",
+            "isCorrect": false,
+            "status": "wrong",
+            "explanation": "১৯৭১ সালের ১০ এপ্রিল মুজিবনগর সরকার গঠিত হয় এবং সেদিনই স্বাধীনতার ঘোষণাপত্র (Proclamation of Independence) গৃহীত হয়; ১৭ এপ্রিল শপথ গ্রহণ অনুষ্ঠিত হয়।"
+          },
+          {
+            "questionId": "avd_seed_av_02",
+            "order": 3,
+            "subject": "আনসার ও ভিডিপি বিষয়াবলি",
+            "topic": "মূলনীতি ও স্লোগান",
+            "difficulty": "easy",
+            "question": "বাংলাদেশ আনসার ও গ্রাম প্রতিরক্ষা বাহিনীর (Ansar & VDP) মূলমন্ত্র কী?",
+            "options": [
+              {
+                "key": "A",
+                "text": "সেবা ও সাহসিকতা"
+              },
+              {
+                "key": "B",
+                "text": "জ্ঞান, শৃঙ্খলা, স্বেচ্ছাসেবা"
+              },
+              {
+                "key": "C",
+                "text": "শান্তি, শৃঙ্খলা, উন্নয়ন, নিরাপত্তা"
+              },
+              {
+                "key": "D",
+                "text": "একতা, শৃঙ্খলা, ত্যাগ"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "C",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "বাংলাদেশ আনসার ও ভিডিপি’র মূলমন্ত্র হলো ‘শান্তি, শৃঙ্খলা, উন্নয়ন, নিরাপত্তা’।"
+          },
+          {
+            "questionId": "avd_seed_iq_01",
+            "order": 4,
+            "subject": "মানসিক দক্ষতা",
+            "topic": "সংখ্যা ধারা",
+            "difficulty": "easy",
+            "question": "ধারাটির পরবর্তী সংখ্যা কত? ২, ৬, ১২, ২০, ৩০, ___",
+            "options": [
+              {
+                "key": "A",
+                "text": "৪২"
+              },
+              {
+                "key": "B",
+                "text": "৩৮"
+              },
+              {
+                "key": "C",
+                "text": "৪৪"
+              },
+              {
+                "key": "D",
+                "text": "৪০"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "A",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "পার্থক্য ক্রমশ +৪, +৬, +৮, +১০ হারে বাড়ছে; তাই পরবর্তী পার্থক্য +১২ হলে ৩০ + ১২ = ৪২।"
+          },
+          {
+            "questionId": "avd_seed_ict_01",
+            "order": 5,
+            "subject": "ICT",
+            "topic": "কম্পিউটার মেমোরি",
+            "difficulty": "easy",
+            "question": "১ গিগাবাইট (GB) সমান কত মেগাবাইট (MB) হিসেবে গণ্য হয় (বাইনারি পদ্ধতিতে)?",
+            "options": [
+              {
+                "key": "A",
+                "text": "৫১২ MB"
+              },
+              {
+                "key": "B",
+                "text": "২০৪৮ MB"
+              },
+              {
+                "key": "C",
+                "text": "১০০০ MB"
+              },
+              {
+                "key": "D",
+                "text": "১০২৪ MB"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "D",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "বাইনারি মেমোরি হিসাবে ১ গিগাবাইট (GiB/GB) = ২¹⁰ মেগাবাইট = ১০২৪ মেগাবাইট।"
+          },
+          {
+            "questionId": "avd_seed_iq_02",
+            "order": 6,
+            "subject": "মানসিক দক্ষতা",
+            "topic": "দিক নির্ণয়",
+            "difficulty": "medium",
+            "question": "একজন প্রশিক্ষক উত্তর দিকে ১০ কি.মি. হেঁটে ডানদিকে ঘুরে ৫ কি.মি. গেলেন, এরপর আবার ডানদিকে ঘুরে ১০ কি.মি. গেলেন। তিনি শুরুর স্থান থেকে কোন দিকে আছেন?",
+            "options": [
+              {
+                "key": "A",
+                "text": "পশ্চিম"
+              },
+              {
+                "key": "B",
+                "text": "পূর্ব"
+              },
+              {
+                "key": "C",
+                "text": "উত্তর"
+              },
+              {
+                "key": "D",
+                "text": "দক্ষিণ"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "B",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "উত্তরে ১০ কি.মি. গিয়ে ডানে (পূর্বে) ৫ কি.মি. ও পুনরায় ডানে (দক্ষিণে) ১০ কি.মি. আসায় তিনি শুরুর স্থানের ঠিক ৫ কি.মি. পূর্ব দিকে আছেন।"
+          },
+          {
+            "questionId": "avd_seed_bn_02",
+            "order": 7,
+            "subject": "বাংলা",
+            "topic": "ব্যাকরণ ও সন্ধি",
+            "difficulty": "medium",
+            "question": "‘উন্নয়ন’ শব্দের সঠিক সন্ধি বিচ্ছেদ কোনটি?",
+            "options": [
+              {
+                "key": "A",
+                "text": "উন + নয়ন"
+              },
+              {
+                "key": "B",
+                "text": "উৎ + অয়ন"
+              },
+              {
+                "key": "C",
+                "text": "উৎ + নয়ন"
+              },
+              {
+                "key": "D",
+                "text": "উদ্ + অয়ন"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "C",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "ব্যঞ্জনসন্ধির নিয়ম অনুযায়ী ‘ৎ/দ্’-এর পর নাসিক্য ধ্বনি থাকলে পূর্ববর্তী ধ্বনি নাসিক্য হয়: উৎ + নয়ন = উন্নয়ন।"
+          },
+          {
+            "questionId": "avd_seed_math_02",
+            "order": 8,
+            "subject": "গণিত",
+            "topic": "গড় ও সংখ্যা",
+            "difficulty": "easy",
+            "question": "প্রথম ৫টি মৌলিক সংখ্যার গড় কত?",
+            "options": [
+              {
+                "key": "A",
+                "text": "৬.০"
+              },
+              {
+                "key": "B",
+                "text": "৫.৮"
+              },
+              {
+                "key": "C",
+                "text": "৫.২"
+              },
+              {
+                "key": "D",
+                "text": "৫.৬"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "D",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "প্রথম ৫টি মৌলিক সংখ্যা হলো ২, ৩, ৫, ৭, ১১। যোগফল = ২৮। অতএব গড় = ২৮ ÷ ৫ = ৫.৬।"
+          },
+          {
+            "questionId": "avd_seed_bn_04",
+            "order": 9,
+            "subject": "বাংলা",
+            "topic": "বানান শুদ্ধি",
+            "difficulty": "medium",
+            "question": "নিচের কোন বানানটি শুদ্ধ?",
+            "options": [
+              {
+                "key": "A",
+                "text": "মুমুর্ষু"
+              },
+              {
+                "key": "B",
+                "text": "মূমুর্ষু"
+              },
+              {
+                "key": "C",
+                "text": "মুমূর্ষু"
+              },
+              {
+                "key": "D",
+                "text": "মুমূর্ষূ"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "C",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "প্রমিত বাংলা বানান অনুযায়ী শুদ্ধ বানান হলো ‘মুমূর্ষু’ (ম-এ হ্রস্ব-উ, ম-এ দীর্ঘ-ঊ, ষ-রেফ-হ্রস্ব-উ)।"
+          },
+          {
+            "questionId": "avd_seed_en_02",
+            "order": 10,
+            "subject": "English",
+            "topic": "Subject-Verb Agreement",
+            "difficulty": "medium",
+            "question": "Neither the commander nor the cadets ___ absent from the parade.",
+            "options": [
+              {
+                "key": "A",
+                "text": "were"
+              },
+              {
+                "key": "B",
+                "text": "has been"
+              },
+              {
+                "key": "C",
+                "text": "is"
+              },
+              {
+                "key": "D",
+                "text": "was"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "A",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "With 'neither...nor', the verb agrees with the nearer subject ('cadets' is plural, so 'were' is correct)."
+          },
+          {
+            "questionId": "avd_seed_math_01",
+            "order": 11,
+            "subject": "গণিত",
+            "topic": "শতকরা",
+            "difficulty": "easy",
+            "question": "৪০০ টাকার ১৫% কত টাকা?",
+            "options": [
+              {
+                "key": "A",
+                "text": "৭৫ টাকা"
+              },
+              {
+                "key": "B",
+                "text": "৪৫ টাকা"
+              },
+              {
+                "key": "C",
+                "text": "৫০ টাকা"
+              },
+              {
+                "key": "D",
+                "text": "৬০ টাকা"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "D",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "৪০০ × (১৫/১০০) = ৪ × ১৫ = ৬০ টাকা।"
+          },
+          {
+            "questionId": "avd_seed_gk_02",
+            "order": 12,
+            "subject": "সাধারণ জ্ঞান",
+            "topic": "সৌরজগৎ",
+            "difficulty": "easy",
+            "question": "পৃথিবীর নিকটতম নক্ষত্র কোনটি?",
+            "options": [
+              {
+                "key": "A",
+                "text": "লুব্ধক"
+              },
+              {
+                "key": "B",
+                "text": "প্রক্সিমা সেন্টাউরি"
+              },
+              {
+                "key": "C",
+                "text": "সূর্য"
+              },
+              {
+                "key": "D",
+                "text": "ধ্রুবতারা"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "C",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "পৃথিবীর সবচেয়ে নিকটতম নক্ষত্র হলো সূর্য। সূর্যের পর নিকটতম নক্ষত্র প্রক্সিমা সেন্টাউরি।"
+          },
+          {
+            "questionId": "avd_seed_ict_02",
+            "order": 13,
+            "subject": "ICT",
+            "topic": "ইন্টারনেট ও নেটওয়ার্কিং",
+            "difficulty": "easy",
+            "question": "HTTP-এর পূর্ণরূপ কী?",
+            "options": [
+              {
+                "key": "A",
+                "text": "HyperText Transmission Protocol"
+              },
+              {
+                "key": "B",
+                "text": "HyperText Transfer Protocol"
+              },
+              {
+                "key": "C",
+                "text": "High Transfer Text Process"
+              },
+              {
+                "key": "D",
+                "text": "Hyperlink Terminal Transfer Protocol"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "B",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "HTTP-এর পূর্ণরূপ হলো HyperText Transfer Protocol, যা ওয়েবে তথ্য আদান-প্রদানের মূল প্রোটোকল।"
+          },
+          {
+            "questionId": "avd_seed_gk_01",
+            "order": 14,
+            "subject": "সাধারণ জ্ঞান",
+            "topic": "বিজ্ঞান ও পরিমাপ",
+            "difficulty": "easy",
+            "question": "বায়ুমণ্ডলের চাপ মাপার যন্ত্রের নাম কী?",
+            "options": [
+              {
+                "key": "A",
+                "text": "অ্যানিমোমিটার"
+              },
+              {
+                "key": "B",
+                "text": "হাইগ্রোমিটার"
+              },
+              {
+                "key": "C",
+                "text": "থার্মোমিটার"
+              },
+              {
+                "key": "D",
+                "text": "ব্যারোমিটার"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "D",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "বায়ুমণ্ডলীয় চাপ পরিমাপ করার জন্য ব্যারোমিটার (Barometer) ব্যবহৃত হয়।"
+          },
+          {
+            "questionId": "avd_seed_en_01",
+            "order": 15,
+            "subject": "English",
+            "topic": "Prepositions",
+            "difficulty": "easy",
+            "question": "Choose the correct preposition: He is proficient ___ English.",
+            "options": [
+              {
+                "key": "A",
+                "text": "at"
+              },
+              {
+                "key": "B",
+                "text": "with"
+              },
+              {
+                "key": "C",
+                "text": "on"
+              },
+              {
+                "key": "D",
+                "text": "in"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "D",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "The adjective 'proficient' is standardly followed by the preposition 'in' when referring to a subject or skill."
+          },
+          {
+            "questionId": "avd_seed_av_01",
+            "order": 16,
+            "subject": "আনসার ও ভিডিপি বিষয়াবলি",
+            "topic": "বাহিনীর ইতিহাস ও প্রতিষ্ঠা",
+            "difficulty": "easy",
+            "question": "বাংলাদেশ আনসার বাহিনী কবে প্রতিষ্ঠিত হয়?",
+            "options": [
+              {
+                "key": "A",
+                "text": "১২ ফেব্রুয়ারি ১৯৪৮"
+              },
+              {
+                "key": "B",
+                "text": "২৬ মার্চ ১৯৭১"
+              },
+              {
+                "key": "C",
+                "text": "৫ জানুয়ারি ১৯৭৬"
+              },
+              {
+                "key": "D",
+                "text": "১৬ ডিসেম্বর ১৯৭১"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "A",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "তৎকালীন পূর্ব পাকিস্তান আনসার অ্যাক্টের অধীনে ১৯৪৮ সালের ১২ ফেব্রুয়ারি আনসার বাহিনী প্রতিষ্ঠিত হয়।"
+          },
+          {
+            "questionId": "avd_seed_int_02",
+            "order": 17,
+            "subject": "আন্তর্জাতিক বিষয়াবলি",
+            "topic": "আঞ্চলিক সহযোগিতা",
+            "difficulty": "easy",
+            "question": "সার্ক (SAARC)-এর সচিবালয় কোথায় অবস্থিত?",
+            "options": [
+              {
+                "key": "A",
+                "text": "ইসলামাবাদ"
+              },
+              {
+                "key": "B",
+                "text": "নয়াদিল্লি"
+              },
+              {
+                "key": "C",
+                "text": "ঢাকা"
+              },
+              {
+                "key": "D",
+                "text": "কাঠমান্ডু"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "D",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "১৯৮৫ সালে ঢাকায় সার্ক প্রতিষ্ঠিত হলেও এর স্থায়ী সচিবালয় নেপালের রাজধানী কাঠমান্ডুতে অবস্থিত।"
+          },
+          {
+            "questionId": "avd_seed_bd_02",
+            "order": 18,
+            "subject": "বাংলাদেশ বিষয়াবলি",
+            "topic": "সংবিধান",
+            "difficulty": "medium",
+            "question": "গণপ্রজাতন্ত্রী বাংলাদেশের সংবিধানের কোন অনুচ্ছেদে ‘সকল নাগরিক আইনের দৃষ্টিতে সমান’ বলা হয়েছে?",
+            "options": [
+              {
+                "key": "A",
+                "text": "অনুচ্ছেদ ২৮"
+              },
+              {
+                "key": "B",
+                "text": "অনুচ্ছেদ ২৬"
+              },
+              {
+                "key": "C",
+                "text": "অনুচ্ছেদ ২৭"
+              },
+              {
+                "key": "D",
+                "text": "অনুচ্ছেদ ৩১"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "C",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "বাংলাদেশ সংবিধানের ২৭ অনুচ্ছেদে উল্লেখ রয়েছে— ‘সকল নাগরিক আইনের দৃষ্টিতে সমান এবং আইনের সমান আশ্রয় লাভের অধিকারী।’"
+          },
+          {
+            "questionId": "avd_seed_int_01",
+            "order": 19,
+            "subject": "আন্তর্জাতিক বিষয়াবলি",
+            "topic": "আন্তর্জাতিক সংস্থা",
+            "difficulty": "easy",
+            "question": "জাতিসংঘের (UN) সদর দপ্তর কোথায় অবস্থিত?",
+            "options": [
+              {
+                "key": "A",
+                "text": "নিউইয়র্ক"
+              },
+              {
+                "key": "B",
+                "text": "ভিয়েনা"
+              },
+              {
+                "key": "C",
+                "text": "জেনেভা"
+              },
+              {
+                "key": "D",
+                "text": "প্যারিস"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "A",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "জাতিসংঘের প্রধান সদর দপ্তর যুক্তরাষ্ট্রের নিউইয়র্ক শহরে অবস্থিত।"
+          },
+          {
+            "questionId": "avd_seed_bn_03",
+            "order": 20,
+            "subject": "বাংলা",
+            "topic": "রবীন্দ্র ও নজরুল সাহিত্য",
+            "difficulty": "easy",
+            "question": "কাজী নজরুল ইসলামের ‘বিদ্রোহী’ কবিতা কোন কাব্যগ্রন্থের অন্তর্ভুক্ত?",
+            "options": [
+              {
+                "key": "A",
+                "text": "ভাঙার গান"
+              },
+              {
+                "key": "B",
+                "text": "অগ্নিবীণা"
+              },
+              {
+                "key": "C",
+                "text": "সাম্যবাদী"
+              },
+              {
+                "key": "D",
+                "text": "বিষের বাঁশী"
+              }
+            ],
+            "selectedAnswer": "",
+            "correctAnswer": "B",
+            "isCorrect": false,
+            "status": "unanswered",
+            "explanation": "‘বিদ্রোহী’ কবিতাটি ১৯২২ সালে প্রকাশিত কাজী নজরুল ইসলামের প্রথম কাব্যগ্রন্থ ‘অগ্নিবীণা’-এর অন্তর্ভুক্ত।"
+          }
+        ]
+      }
+    }
+  ]
+}

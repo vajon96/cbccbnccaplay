@@ -10,16 +10,20 @@ import {
   Info,
   Clock,
   Lock,
+  Camera,
 } from "lucide-react";
 import {
   searchCentralCadetsMasked,
   submitCadetRecordClaim,
+  uploadClaimVerificationPhoto,
 } from "../../services/centralCadetService";
 import {
   CadetClaimRequest,
   ClaimVerificationDetails,
   MaskedCadetSearchResult,
 } from "../../types/centralCadet";
+import { resolveMediaUrl } from "../../lib/api";
+import { ProfilePhotoCropModal } from "../cadet/ProfilePhotoCropModal";
 
 interface CadetClaimWorkflowProps {
   claimType: "existing_cadet" | "ex_cadet";
@@ -58,6 +62,10 @@ export function CadetClaimWorkflow({
   const [exCadetNoInput, setExCadetNoInput] = useState("");
   const [mobileHint, setMobileHint] = useState("");
   const [verificationNote, setVerificationNote] = useState("");
+  const [submittedPhotoUrl, setSubmittedPhotoUrl] = useState("");
+  const [submittedPhotoRef, setSubmittedPhotoRef] = useState("");
+  const [submittedPhotoFileName, setSubmittedPhotoFileName] = useState("");
+  const [showClaimPhotoModal, setShowClaimPhotoModal] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -109,6 +117,9 @@ export function CadetClaimWorkflow({
       exCadetNumber: exCadetNoInput.trim(),
       mobileHint: mobileHint.trim(),
       verificationNote: verificationNote.trim(),
+      submittedPhotoUrl: submittedPhotoUrl || undefined,
+      submittedPhotoRef: submittedPhotoRef || undefined,
+      submittedPhotoFileName: submittedPhotoFileName || undefined,
     };
 
     if (!isAuthenticated) {
@@ -496,6 +507,41 @@ export function CadetClaimWorkflow({
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs outline-none focus:border-[#002147]"
               />
             </div>
+
+            {isAuthenticated && (
+              <div className="sm:col-span-2 p-3 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  {submittedPhotoUrl ? (
+                    <img
+                      src={resolveMediaUrl(submittedPhotoUrl)}
+                      alt="Submitted verification photo"
+                      className="w-11 h-11 rounded-lg object-cover border border-slate-300 shrink-0"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-lg bg-white border border-slate-300 flex items-center justify-center shrink-0 text-slate-400">
+                      <Camera size={18} />
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-bold text-slate-800">
+                      Current Photograph for Verification (Optional)
+                    </p>
+                    <p className="text-[10px] text-slate-500">
+                      If historical record already has a photo, it will be reused automatically unless replaced later.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowClaimPhotoModal(true)}
+                  className="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:border-[#002147] text-[11px] font-bold text-[#002147] flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <Camera size={13} />
+                  <span>{submittedPhotoUrl ? "Replace Photo" : "Upload Photo"}</span>
+                </button>
+              </div>
+            )}
           </div>
 
           {submitError && (
@@ -530,6 +576,21 @@ export function CadetClaimWorkflow({
           </button>
         </form>
       )}
+
+      <ProfilePhotoCropModal
+        open={showClaimPhotoModal}
+        onClose={() => setShowClaimPhotoModal(false)}
+        currentPhotoUrl={submittedPhotoUrl}
+        subjectName={submittedFullName || selectedRecord?.fullName || "Cadet Claimant"}
+        title="Upload Verification Photograph"
+        subtitle="Crop a clear photo to assist Admin side-by-side identity comparison."
+        onSaveCroppedPhoto={async (payload) => {
+          const uploaded = await uploadClaimVerificationPhoto(payload);
+          setSubmittedPhotoUrl(uploaded.photoUrl);
+          setSubmittedPhotoRef(uploaded.storageReference);
+          setSubmittedPhotoFileName(uploaded.fileName);
+        }}
+      />
     </div>
   );
 }

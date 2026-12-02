@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Users,
@@ -318,6 +318,7 @@ export function AdminDashboard() {
   const [adminSession, setAdminSession] = useState<any>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [pendingCentralClaimsCount, setPendingCentralClaimsCount] = useState<number>(0);
+  const [centralRefreshNonce, setCentralRefreshNonce] = useState<number>(0);
   const [serverAdminPwInput, setServerAdminPwInput] = useState("");
   const [savingServerAdminPw, setSavingServerAdminPw] = useState(false);
 
@@ -472,12 +473,25 @@ export function AdminDashboard() {
     }
   }, [searchParams]);
 
-  const showToast = (text: string, type: "success" | "error" = "success") => {
+  const showToast = useCallback((text: string, type: "success" | "error" = "success") => {
     setToastMessage({ type, text });
     window.setTimeout(() => {
       setToastMessage((prev) => (prev?.text === text ? null : prev));
     }, 5000);
-  };
+  }, []);
+
+  const handleWorkspaceNotify = useCallback(
+    (type: "success" | "error", text: string) => {
+      showToast(text, type);
+    },
+    [showToast]
+  );
+
+  const handleRequireCentralReauth = useCallback(() => {
+    setNeedsServerReauth(true);
+    setReauthError("");
+    setShowReauthModal(true);
+  }, []);
 
   const loadContactInquiries = async () => {
     setLoadingInquiries(true);
@@ -717,7 +731,11 @@ export function AdminDashboard() {
         setReauthPassword("");
         setApplicantsError(null);
         showToast("অ্যাডমিন সেশন সফলভাবে পুনঃযাচাই করা হয়েছে!");
-        await fetchServerApplicants(false);
+        setCentralRefreshNonce((n) => n + 1);
+        await Promise.all([
+          fetchServerApplicants(false),
+          loadPendingCentralClaimsBadge(),
+        ]);
       } else {
         setReauthError(res.error || "ভুল পাসওয়ার্ড। অনুগ্রহ করে সঠিক পাসওয়ার্ড দিন।");
       }
@@ -2495,14 +2513,16 @@ export function AdminDashboard() {
 
           {/* MODULE 4B: CADET MANAGEMENT & DESIGNATION */}
           {activeModule === "cadets" && (
-            <CadetManagementWorkspace onNotify={showToast} />
+            <CadetManagementWorkspace onNotify={handleWorkspaceNotify} />
           )}
 
           {/* MODULE 4C: CENTRAL CADET DATABASE & CLAIM VERIFICATION */}
           {activeModule === "central-cadets" && (
             <CentralCadetDatabaseWorkspace
-              onNotify={(type, text) => showToast(text, type)}
+              onNotify={handleWorkspaceNotify}
               onPendingClaimsCountChange={setPendingCentralClaimsCount}
+              onRequireReauth={handleRequireCentralReauth}
+              refreshTrigger={centralRefreshNonce}
             />
           )}
 

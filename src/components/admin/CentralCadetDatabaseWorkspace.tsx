@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as XLSX from "xlsx";
 import {
   Database,
@@ -23,15 +23,20 @@ import {
   Filter,
   Archive,
   FileText,
+  Camera,
+  RotateCcw,
 } from "lucide-react";
 import {
   CadetClaimRequest,
   CadetImportConflict,
   CadetImportLog,
+  CadetPhotoHistoryEntry,
+  CadetProfileLink,
   CadetRecordHistoryEntry,
   CentralCadetOverviewStats,
   CentralCadetRecord,
   CentralDataSource,
+  ClaimAccountSnapshot,
 } from "../../types/centralCadet";
 import {
   STANDARD_CENTRAL_IMPORT_FIELDS,
@@ -39,14 +44,17 @@ import {
   buildRecordFromMappedRow,
 } from "../../lib/centralCadetImport";
 import {
+  CentralCadetApiError,
   adminCommitCentralImport,
   adminCreateCentralCadet,
   adminFetchCentralCadetDetail,
   adminFetchCentralCadets,
   adminFetchCentralClaims,
   adminFetchCentralOverview,
+  adminFetchPhotoHistory,
   adminPreviewCentralImport,
   adminReviewClaimRequest,
+  adminReviewPhotoHistory,
   adminReviewUserProfileCompletion,
   adminUpdateCentralCadet,
 } from "../../services/centralCadetService";
@@ -84,6 +92,7 @@ function CadetThumb({
       src={safeSrc}
       alt={name}
       loading="lazy"
+      referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={`${sizeClass} object-cover border border-[#C5A059]/35 bg-[#020B18] shrink-0`}
     />
@@ -93,9 +102,11 @@ function CadetThumb({
 interface CentralCadetDatabaseWorkspaceProps {
   onNotify?: (type: "success" | "error", text: string) => void;
   onPendingClaimsCountChange?: (count: number) => void;
+  onRequireReauth?: () => void;
+  refreshTrigger?: number;
 }
 
-type WorkspaceTab = "directory" | "claims" | "import" | "audit";
+type WorkspaceTab = "directory" | "claims" | "photo-history" | "import" | "audit";
 type ClaimFilter =
   | "ALL"
   | "PENDING_VERIFICATION"
@@ -104,6 +115,14 @@ type ClaimFilter =
   | "APPROVED"
   | "REJECTED"
   | "DUPLICATE_ALERTS";
+
+type PhotoHistoryEntryWithMeta = CadetPhotoHistoryEntry & {
+  cadetName: string;
+  batch: string;
+  permanentUserId: string;
+  originalPhotoUrl: string;
+  currentActivePhotoUrl: string;
+};
 
 const NOT_PROVIDED_BADGE = (
   <span className="inline-block px-2 py-0.5 rounded bg-white/5 border border-white/10 text-slate-400 font-mono text-[10px]">
@@ -115,6 +134,7 @@ function claimBadgeClass(status: string) {
   switch (status) {
     case "APPROVED":
     case "CLAIMED":
+    case "RESTORED":
       return "bg-emerald-500/15 text-emerald-300 border-emerald-500/35";
     case "REJECTED":
       return "bg-rose-500/15 text-rose-300 border-rose-500/35";
@@ -122,6 +142,7 @@ function claimBadgeClass(status: string) {
       return "bg-sky-500/15 text-sky-300 border-sky-500/35";
     case "MANUAL_VERIFICATION":
       return "bg-purple-500/15 text-purple-300 border-purple-500/35";
+    case "PENDING":
     case "PENDING_VERIFICATION":
     case "PENDING_CLAIM":
       return "bg-amber-500/15 text-amber-300 border-amber-500/35";
@@ -133,19 +154,50 @@ function claimBadgeClass(status: string) {
 export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspaceProps> = ({
   onNotify,
   onPendingClaimsCountChange,
+  onRequireReauth,
+  refreshTrigger = 0,
 }) => {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("directory");
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<{ message: string; isAuthError: boolean } | null>(null);
+
+  const onNotifyRef = useRef(onNotify);
+  const onPendingClaimsRef = useRef(onPendingClaimsCountChange);
+  const onRequireReauthRef = useRef(onRequireReauth);
+  const lastErrorToastRef = useRef<string>("");
+
+  onNotifyRef.current = onNotify;
+  onPendingClaimsRef.current = onPendingClaimsCountChange;
+  onRequireReauthRef.current = onRequireReauth;
 
   const [stats, setStats] = useState<CentralCadetOverviewStats | null>(null);
   const [records, setRecords] = useState<CentralCadetRecord[]>([]);
   const [claims, setClaims] = useState<
-    Array<CadetClaimRequest & { historicalRecord: CentralCadetRecord | null }>
+    Array<
+      CadetClaimRequest & {
+        historicalRecord: CentralCadetRecord | null;
+        accountSnapshot?: ClaimAccountSnapshot;
+      }
+    >
   >([]);
   const [importLogs, setImportLogs] = useState<CadetImportLog[]>([]);
   const [backups, setBackups] = useState<
     Array<{ id: string; createdAt: string; createdBy: string; reason: string; recordCount: number }>
   >([]);
+
+  // Photo History & Moderation State
+  const [photoHistoryEntries, setPhotoHistoryEntries] = useState<PhotoHistoryEntryWithMeta[]>([]);
+  const [photoHistorySummary, setPhotoHistorySummary] = useState<{
+    total: number;
+    originalCount: number;
+    userUploadedCount: number;
+    pendingCount: number;
+    restoredCount: number;
+  } | null>(null);
+  const [photoSearchQuery, setPhotoSearchQuery] = useState("");
+  const [photoStatusFilter, setPhotoStatusFilter] = useState("");
+  const [photoTypeFilter, setPhotoTypeFilter] = useState("");
+  const [processingPhotoId, setProcessingPhotoId] = useState<string | null>(null);
 
   // Directory filters
   const [searchQuery, setSearchQuery] = useState("");
@@ -161,6 +213,7 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
   const [claimFilter, setClaimFilter] = useState<ClaimFilter>("ALL");
   const [claimNoteDrafts, setClaimNoteDrafts] = useState<Record<string, string>>({});
   const [infoPromptDrafts, setInfoPromptDrafts] = useState<Record<string, string>>({});
+  const [claimPhotoChoices, setClaimPhotoChoices] = useState<Record<string, "historical" | "submitted">>({});
   const [processingClaimId, setProcessingClaimId] = useState<string | null>(null);
 
   // Dossier Inspect Modal
@@ -170,6 +223,11 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
     record: CentralCadetRecord;
     claims: CadetClaimRequest[];
     history: CadetRecordHistoryEntry[];
+    profileLink?: CadetProfileLink | null;
+    photoHistory?: CadetPhotoHistoryEntry[];
+    linkedUser?: any;
+    linkedUserProfile?: any;
+    linkedCadetProfile?: any;
   } | null>(null);
   const [reviewingUserUpdate, setReviewingUserUpdate] = useState(false);
 
@@ -197,8 +255,9 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
 
   const loadAllData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
-      const [overviewRes, recordsRes, claimsRes] = await Promise.all([
+      const [overviewRes, recordsRes, claimsRes, photoHistoryRes] = await Promise.all([
         adminFetchCentralOverview(),
         adminFetchCentralCadets({
           q: searchQuery || undefined,
@@ -211,19 +270,36 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
           duplicatesOnly,
         }),
         adminFetchCentralClaims(),
+        adminFetchPhotoHistory({
+          q: photoSearchQuery || undefined,
+          status: photoStatusFilter || undefined,
+          photoType: photoTypeFilter || undefined,
+        }).catch(() => null),
       ]);
+      lastErrorToastRef.current = "";
       setStats(overviewRes.stats);
       setImportLogs(overviewRes.importLogs || []);
       setBackups(overviewRes.backups || []);
       setRecords(recordsRes.records || []);
       setClaims(claimsRes.claims || []);
+      if (photoHistoryRes) {
+        setPhotoHistoryEntries(photoHistoryRes.entries || []);
+        setPhotoHistorySummary(photoHistoryRes.summary || null);
+      }
       const pendingTotal =
         (overviewRes.stats.pendingVerificationClaims || 0) +
         (overviewRes.stats.manualVerificationClaims || 0) +
         (overviewRes.stats.infoRequestedClaims || 0);
-      onPendingClaimsCountChange?.(pendingTotal);
+      onPendingClaimsRef.current?.(pendingTotal);
     } catch (err: any) {
-      onNotify?.("error", err?.message || "Failed to load Central Cadet Database.");
+      const status = err instanceof CentralCadetApiError ? err.status : Number(err?.status || 0);
+      const isAuthError = status === 401 || status === 403;
+      const message = err?.message || "Failed to load Central Cadet Database.";
+      setLoadError({ message, isAuthError });
+      if (lastErrorToastRef.current !== message) {
+        lastErrorToastRef.current = message;
+        onNotifyRef.current?.("error", message);
+      }
     } finally {
       setLoading(false);
     }
@@ -236,13 +312,14 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
     filterClaimStatus,
     missingOnly,
     duplicatesOnly,
-    onNotify,
-    onPendingClaimsCountChange,
+    photoSearchQuery,
+    photoStatusFilter,
+    photoTypeFilter,
   ]);
 
   useEffect(() => {
     void loadAllData();
-  }, [loadAllData]);
+  }, [loadAllData, refreshTrigger]);
 
   const openInspectModal = async (recordId: string) => {
     setInspectingId(recordId);
@@ -425,6 +502,8 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
         action,
         adminNotes: (claimNoteDrafts[claim.id] || "").trim() || undefined,
         infoRequestMessage: action === "request_info" ? infoMsg : undefined,
+        selectedInitialPhotoSource:
+          action === "approve" ? claimPhotoChoices[claim.id] || "historical" : undefined,
       });
       onNotify?.(
         "success",
@@ -437,6 +516,33 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
       onNotify?.("error", err?.message || "Failed to process claim action.");
     } finally {
       setProcessingClaimId(null);
+    }
+  };
+
+  const handleReviewPhoto = async (
+    photoId: string,
+    action: "approve" | "reject" | "restore",
+    reviewNote?: string
+  ) => {
+    setProcessingPhotoId(photoId);
+    try {
+      await adminReviewPhotoHistory(photoId, { action, reviewNote });
+      onNotify?.(
+        "success",
+        action === "approve"
+          ? "Photograph version approved and verified."
+          : action === "reject"
+          ? "Photograph version rejected and active profile reverted cleanly."
+          : "Photograph restored as the active profile photograph (original archive preserved)."
+      );
+      await loadAllData();
+      if (inspectingId) {
+        void openInspectModal(inspectingId);
+      }
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Failed to update photograph version.");
+    } finally {
+      setProcessingPhotoId(null);
     }
   };
 
@@ -714,6 +820,23 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
           </button>
           <button
             type="button"
+            onClick={() => setActiveTab("photo-history")}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              activeTab === "photo-history"
+                ? "bg-[#C5A059] text-[#002147]"
+                : "bg-[#020B18] text-slate-300 hover:text-white border border-white/10"
+            }`}
+          >
+            <Camera size={14} />
+            <span>Photo History &amp; Review</span>
+            {photoHistorySummary && photoHistorySummary.pendingCount > 0 && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-200 font-mono text-[10px]">
+                {photoHistorySummary.pendingCount}
+              </span>
+            )}
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab("import")}
             className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
               activeTab === "import"
@@ -770,6 +893,39 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
           </button>
         </div>
       </div>
+
+      {loadError && (
+        <div className="bg-rose-950/50 border border-rose-500/40 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <AlertTriangle size={18} className="text-rose-400 shrink-0 mt-0.5" />
+            <div className="text-xs space-y-1">
+              <p className="font-bold text-rose-200">
+                Central Cadet Database could not load
+              </p>
+              <p className="text-rose-200/85">{loadError.message}</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {loadError.isAuthError && onRequireReauth && (
+              <button
+                type="button"
+                onClick={() => onRequireReauthRef.current?.()}
+                className="px-3.5 py-2 rounded-xl bg-[#C5A059] hover:bg-[#d4af66] text-[#002147] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+              >
+                <ShieldCheck size={14} /> Re-Verify Admin Session
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => void loadAllData()}
+              disabled={loading}
+              className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white border border-white/15 text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={14} className={loading ? "animate-spin" : ""} /> Retry
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: DATABASE DIRECTORY */}
       {activeTab === "directory" && (
@@ -901,6 +1057,28 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                 <Loader2 size={28} className="animate-spin text-[#C5A059]" />
                 <p className="text-xs text-slate-400">Loading Central Cadet Database...</p>
               </div>
+            ) : loadError && records.length === 0 ? (
+              <div className="py-12 px-4 text-center space-y-3">
+                <p className="text-xs text-rose-300 font-semibold">{loadError.message}</p>
+                <div className="flex items-center justify-center gap-2">
+                  {loadError.isAuthError && onRequireReauth && (
+                    <button
+                      type="button"
+                      onClick={() => onRequireReauthRef.current?.()}
+                      className="px-4 py-2 rounded-xl bg-[#C5A059] text-[#002147] text-xs font-extrabold cursor-pointer"
+                    >
+                      Re-Verify Admin Session
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void loadAllData()}
+                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Retry Loading
+                  </button>
+                </div>
+              </div>
             ) : records.length === 0 ? (
               <div className="py-12 text-center text-xs text-slate-400">
                 No central cadet records match the active filters.
@@ -935,7 +1113,10 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                         </td>
                         <td className="py-3 px-4 align-top">
                           <div className="flex items-start gap-3">
-                            <CadetThumb photoUrl={rec.profilePhotoUrl} name={rec.fullName} />
+                            <CadetThumb
+                              photoUrl={rec.currentPhotoUrl || rec.originalPhotoUrl || rec.profilePhotoUrl}
+                              name={rec.fullName}
+                            />
                             <div className="min-w-0">
                               <p className="font-bold text-white">{rec.fullName}</p>
                               {rec.alternativeName && (
@@ -944,6 +1125,13 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                               {rec.banglaName && (
                                 <p className="text-[11px] text-slate-400">{rec.banglaName}</p>
                               )}
+                              {rec.currentPhotoUrl &&
+                                rec.originalPhotoUrl &&
+                                rec.currentPhotoUrl !== rec.originalPhotoUrl && (
+                                  <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30 text-[9px] font-bold">
+                                    Photo Updated v{rec.photoVersion || 2}
+                                  </span>
+                                )}
                             </div>
                           </div>
                         </td>
@@ -1077,8 +1265,13 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
             <div className="space-y-4">
               {filteredClaims.map((claim) => {
                 const hist = claim.historicalRecord;
+                const snap = claim.accountSnapshot;
                 const isFinalApproved = claim.status === "APPROVED";
                 const isBusy = processingClaimId === claim.id;
+                const histOriginalPhoto = hist?.originalPhotoUrl || hist?.profilePhotoUrl || "";
+                const claimantPhoto =
+                  claim.verificationDetails.submittedPhotoUrl || snap?.currentPhotoUrl || "";
+                const photoChoice = claimPhotoChoices[claim.id] || "historical";
 
                 return (
                   <div
@@ -1089,9 +1282,7 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                     <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/10 pb-3">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-mono font-bold text-[#C5A059]">
-                            {claim.id}
-                          </span>
+                          <span className="font-mono font-bold text-[#C5A059]">{claim.id}</span>
                           <span
                             className={`px-2.5 py-0.5 rounded border text-[10px] font-bold uppercase ${claimBadgeClass(
                               claim.status
@@ -1106,12 +1297,13 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                           )}
                         </div>
                         <p className="text-sm font-extrabold text-white mt-1">
-                          Claimant: {claim.submittedFullName} &rarr; Target Cadet No. {claim.cadetNumber} ({claim.targetFullName})
+                          Claimant: {claim.submittedFullName} &rarr; Target Cadet No. {claim.cadetNumber} (
+                          {claim.targetFullName})
                         </p>
                         <p className="text-[11px] text-slate-400 font-mono">
-                          Login Gmail: {claim.registeredEmail} · User ID:{" "}
-                          {claim.submittedPermanentUserId || claim.submittedUserId} · Submitted:{" "}
-                          {new Date(claim.submittedAt).toLocaleString()}
+                          Account Email: {snap?.email || claim.registeredEmail} · Permanent ID:{" "}
+                          {snap?.permanentUserId || claim.submittedPermanentUserId || claim.submittedUserId} ·
+                          Claim Submitted: {new Date(claim.submittedAt).toLocaleString()}
                         </p>
                       </div>
                       {hist && (
@@ -1120,7 +1312,7 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                           onClick={() => void openInspectModal(hist.internalRecordId)}
                           className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 font-bold flex items-center gap-1.5 cursor-pointer"
                         >
-                          <Eye size={13} className="text-[#C5A059]" /> View Historical Record
+                          <Eye size={13} className="text-[#C5A059]" /> Full Dossier
                         </button>
                       )}
                     </div>
@@ -1139,41 +1331,204 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                       </div>
                     )}
 
-                    {/* Side-by-Side Comparison */}
-                    <div className="grid md:grid-cols-2 gap-4">
-                      <div className="bg-[#020B18] border border-white/10 rounded-xl p-4 space-y-2">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-[#C5A059]">
-                          Submitted Claimant Verification Evidence
-                        </p>
+                    {/* Explicit Side-by-Side Comparison: Panel A (Historical DB) vs Panel B (New Account Submission) */}
+                    <div className="grid lg:grid-cols-2 gap-4">
+                      {/* PANEL A: ORIGINAL CENTRAL DATABASE INFORMATION */}
+                      <div className="bg-[#020B18] border border-emerald-500/25 rounded-xl p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+                          <p className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                            Panel A: Original Central Database Information
+                          </p>
+                          <span className="text-[10px] font-mono text-slate-400">Immutable Source</span>
+                        </div>
+                        {hist ? (
+                          <>
+                            <div className="flex items-center gap-3">
+                              <CadetThumb
+                                photoUrl={histOriginalPhoto}
+                                name={hist.fullName}
+                                sizeClass="w-16 h-16 rounded-xl"
+                              />
+                              <div className="min-w-0 space-y-0.5">
+                                <p className="text-[10px] uppercase text-slate-400 font-bold">
+                                  Original Archive Photograph
+                                </p>
+                                <p className="font-bold text-white text-sm truncate">{hist.fullName}</p>
+                                <p className="font-mono text-[11px] text-[#C5A059]">
+                                  Cadet {hist.cadetNumber}
+                                  {hist.exCadetNumber ? ` · Ex: ${hist.exCadetNumber}` : ""}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-2 text-[11px]">
+                              <div>
+                                <span className="text-slate-500">Record Claim State:</span>{" "}
+                                <span className="text-[#C5A059] font-bold">{hist.claimStatus}</span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500">Batch / Wing:</span>{" "}
+                                <span className="text-white font-semibold">
+                                  {hist.batch || "Not Provided"} · {hist.wing || "Not Provided"}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500">Rank / Status:</span>{" "}
+                                <span className="text-white font-semibold">
+                                  {hist.rank || "Not Provided"} ({hist.currentOrFormerStatus || "Not Provided"})
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500">Source Batch:</span>{" "}
+                                <span className="text-slate-300 font-mono">
+                                  {hist.dataSource} ({hist.importBatchId})
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500">Father&apos;s Name:</span>{" "}
+                                <span className="text-white font-semibold">
+                                  {hist.fatherName || NOT_PROVIDED_BADGE}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500">Mother&apos;s Name:</span>{" "}
+                                <span className="text-white font-semibold">
+                                  {hist.motherName || NOT_PROVIDED_BADGE}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500">DOB / Gender / Blood:</span>{" "}
+                                <span className="text-white font-semibold">
+                                  {[
+                                    hist.dateOfBirth || "No DOB",
+                                    hist.gender || "No Gender",
+                                    hist.bloodGroup || "No Blood",
+                                  ].join(" · ")}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500">Historical Mobile:</span>{" "}
+                                <span className="text-slate-200 font-mono">
+                                  {hist.mobileNumber || NOT_PROVIDED_BADGE}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500">Historical Email:</span>{" "}
+                                <span className="text-slate-200 font-mono break-all">
+                                  {hist.emailAddress || NOT_PROVIDED_BADGE}
+                                </span>
+                              </div>
+                              <div>
+                                <span className="text-slate-500">Guardian Contact:</span>{" "}
+                                <span className="text-slate-200 font-mono">
+                                  {hist.guardianContact || NOT_PROVIDED_BADGE}
+                                </span>
+                              </div>
+                              <div className="col-span-2">
+                                <span className="text-slate-500">Institution &amp; Address:</span>{" "}
+                                <span className="text-slate-200">
+                                  {[hist.institution, hist.fullAddress].filter(Boolean).join(" · ") ||
+                                    NOT_PROVIDED_BADGE}
+                                </span>
+                              </div>
+                              {(hist.servicePeriod ||
+                                hist.previousDesignation ||
+                                hist.platoonResponsibility ||
+                                hist.certificateInfo ||
+                                hist.additionalNotes) && (
+                                <div className="col-span-2">
+                                  <span className="text-slate-500">Service / Notes:</span>{" "}
+                                  <span className="text-slate-300">
+                                    {[
+                                      hist.platoonResponsibility,
+                                      hist.servicePeriod,
+                                      hist.previousDesignation,
+                                      hist.certificateInfo,
+                                      hist.additionalNotes,
+                                    ]
+                                      .filter(Boolean)
+                                      .join(" · ")}
+                                  </span>
+                                </div>
+                              )}
+                            </div>
+                          </>
+                        ) : (
+                          <p className="text-rose-300">Historical record not found.</p>
+                        )}
+                      </div>
+
+                      {/* PANEL B: NEW ACCOUNT SUBMISSION */}
+                      <div className="bg-[#020B18] border border-[#C5A059]/30 rounded-xl p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2 border-b border-white/10 pb-2">
+                          <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#C5A059]">
+                            Panel B: New Account Submission
+                          </p>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {claim.claimType} ({claim.searchMethod})
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <CadetThumb
+                            photoUrl={claimantPhoto}
+                            name={claim.submittedFullName}
+                            sizeClass="w-16 h-16 rounded-xl"
+                          />
+                          <div className="min-w-0 space-y-0.5">
+                            <p className="text-[10px] uppercase text-slate-400 font-bold">
+                              {claim.verificationDetails.submittedPhotoUrl
+                                ? "Submitted Verification Photo"
+                                : "Current Account Avatar"}
+                            </p>
+                            <p className="font-bold text-white text-sm truncate">
+                              {claim.submittedFullName}
+                            </p>
+                            <p className="font-mono text-[11px] text-sky-300 truncate">
+                              Permanent ID: {snap?.permanentUserId || claim.submittedPermanentUserId || claim.submittedUserId}
+                            </p>
+                          </div>
+                        </div>
+
                         <div className="grid grid-cols-2 gap-2 text-[11px]">
-                          <div>
-                            <span className="text-slate-500">Claim Type:</span>{" "}
-                            <span className="text-slate-200 font-semibold">{claim.claimType}</span>
-                          </div>
-                          <div>
-                            <span className="text-slate-500">Search Method:</span>{" "}
-                            <span className="text-slate-200 font-semibold">{claim.searchMethod}</span>
-                          </div>
-                          <div>
-                            <span className="text-slate-500">Father&apos;s Name:</span>{" "}
-                            <span className="text-white font-semibold">
-                              {claim.verificationDetails.fatherName || "—"}
+                          <div className="col-span-2">
+                            <span className="text-slate-500">Registered Account Email:</span>{" "}
+                            <span className="text-white font-mono break-all">
+                              {snap?.email || claim.registeredEmail || "Not Provided"}
                             </span>
                           </div>
                           <div>
-                            <span className="text-slate-500">Mother&apos;s Name:</span>{" "}
-                            <span className="text-white font-semibold">
-                              {claim.verificationDetails.motherName || "—"}
+                            <span className="text-slate-500">Account Created:</span>{" "}
+                            <span className="text-slate-200">
+                              {snap?.createdAt
+                                ? new Date(snap.createdAt).toLocaleDateString()
+                                : "Not Provided"}
                             </span>
                           </div>
                           <div>
-                            <span className="text-slate-500">DOB:</span>{" "}
-                            <span className="text-white font-semibold">
-                              {claim.verificationDetails.dateOfBirth || "—"}
+                            <span className="text-slate-500">Claim Submitted:</span>{" "}
+                            <span className="text-slate-200">
+                              {new Date(claim.submittedAt).toLocaleString()}
                             </span>
                           </div>
                           <div>
-                            <span className="text-slate-500">Batch / Ex No.:</span>{" "}
+                            <span className="text-slate-500">Submitted Father:</span>{" "}
+                            <span className="text-white font-semibold">
+                              {claim.verificationDetails.fatherName || NOT_PROVIDED_BADGE}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Submitted Mother:</span>{" "}
+                            <span className="text-white font-semibold">
+                              {claim.verificationDetails.motherName || NOT_PROVIDED_BADGE}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Submitted DOB:</span>{" "}
+                            <span className="text-white font-semibold">
+                              {claim.verificationDetails.dateOfBirth || NOT_PROVIDED_BADGE}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-slate-500">Submitted Batch / Ex:</span>{" "}
                             <span className="text-white font-semibold">
                               {claim.verificationDetails.batch || "—"}{" "}
                               {claim.verificationDetails.exCadetNumber
@@ -1182,11 +1537,11 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                             </span>
                           </div>
                           <div className="col-span-2">
-                            <span className="text-slate-500">Phone Hint / Note:</span>{" "}
+                            <span className="text-slate-500">Phone Hint / Verification Note:</span>{" "}
                             <span className="text-slate-200">
                               {[claim.verificationDetails.mobileHint, claim.verificationDetails.verificationNote]
                                 .filter(Boolean)
-                                .join(" — ") || "—"}
+                                .join(" — ") || NOT_PROVIDED_BADGE}
                             </span>
                           </div>
                           {claim.verificationDetails.additionalInfoResponse && (
@@ -1197,63 +1552,44 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                           )}
                         </div>
                       </div>
-
-                      <div className="bg-[#020B18] border border-white/10 rounded-xl p-4 space-y-2">
-                        <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
-                          Central Database Historical Record
-                        </p>
-                        {hist ? (
-                          <div className="grid grid-cols-2 gap-2 text-[11px]">
-                            <div>
-                              <span className="text-slate-500">Full Name:</span>{" "}
-                              <span className="text-white font-semibold">{hist.fullName}</span>
-                            </div>
-                            <div>
-                              <span className="text-slate-500">Record Claim State:</span>{" "}
-                              <span className="text-[#C5A059] font-bold">{hist.claimStatus}</span>
-                            </div>
-                            <div>
-                              <span className="text-slate-500">Father&apos;s Name:</span>{" "}
-                              <span className="text-white font-semibold">
-                                {hist.fatherName || NOT_PROVIDED_BADGE}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-slate-500">Mother&apos;s Name:</span>{" "}
-                              <span className="text-white font-semibold">
-                                {hist.motherName || NOT_PROVIDED_BADGE}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-slate-500">DOB:</span>{" "}
-                              <span className="text-white font-semibold">
-                                {hist.dateOfBirth || NOT_PROVIDED_BADGE}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-slate-500">Batch / Ex No.:</span>{" "}
-                              <span className="text-white font-semibold">
-                                {hist.batch || "—"} {hist.exCadetNumber ? `(${hist.exCadetNumber})` : ""}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-slate-500">Historical Email:</span>{" "}
-                              <span className="text-slate-200 font-mono">
-                                {hist.emailAddress || NOT_PROVIDED_BADGE}
-                              </span>
-                            </div>
-                            <div>
-                              <span className="text-slate-500">Historical Mobile:</span>{" "}
-                              <span className="text-slate-200 font-mono">
-                                {hist.mobileNumber || NOT_PROVIDED_BADGE}
-                              </span>
-                            </div>
-                          </div>
-                        ) : (
-                          <p className="text-rose-300">Historical record not found.</p>
-                        )}
-                      </div>
                     </div>
+
+                    {/* Initial Active Photo Selection if Claimant Uploaded a Photo */}
+                    {!isFinalApproved && claim.verificationDetails.submittedPhotoUrl && histOriginalPhoto && (
+                      <div className="bg-[#020B18] border border-sky-500/25 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <span className="text-[11px] font-bold text-sky-200">
+                          Initial Active Photograph Upon Approval (Original DB photo always stays archived):
+                        </span>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setClaimPhotoChoices((p) => ({ ...p, [claim.id]: "historical" }))
+                            }
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                              photoChoice === "historical"
+                                ? "bg-emerald-600 text-white border-emerald-500"
+                                : "bg-[#061830] text-slate-300 border-white/15"
+                            }`}
+                          >
+                            Keep Historical DB Photo (Recommended)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setClaimPhotoChoices((p) => ({ ...p, [claim.id]: "submitted" }))
+                            }
+                            className={`px-3 py-1.5 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                              photoChoice === "submitted"
+                                ? "bg-[#C5A059] text-[#002147] border-[#C5A059]"
+                                : "bg-[#061830] text-slate-300 border-white/15"
+                            }`}
+                          >
+                            Use Claimant&apos;s Submitted Photo
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* Admin Controls */}
                     {!isFinalApproved ? (
@@ -1274,7 +1610,7 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                             onChange={(e) =>
                               setInfoPromptDrafts((p) => ({ ...p, [claim.id]: e.target.value }))
                             }
-                            placeholder="Message for 'Request Additional Info' (e.g. Confirm Father's name or Camp year)..."
+                            placeholder="Message for 'Request Additional Information'..."
                             className="px-3 py-2 rounded-xl bg-[#061830] border border-white/15 text-white placeholder-slate-500 outline-none focus:border-sky-400"
                           />
                         </div>
@@ -1286,7 +1622,7 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                             className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
                             {isBusy ? <Loader2 size={14} className="animate-spin" /> : <UserCheck size={14} />}
-                            Approve &amp; Link 1-to-1
+                            Approve &amp; Link Account
                           </button>
                           <button
                             type="button"
@@ -1294,7 +1630,7 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                             onClick={() => void handleReviewClaim(claim, "request_info")}
                             className="px-4 py-2 rounded-xl bg-sky-600/25 hover:bg-sky-600/40 text-sky-200 border border-sky-500/35 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
-                            <MessageSquarePlus size={14} /> Request Additional Info
+                            <MessageSquarePlus size={14} /> Request Additional Information
                           </button>
                           <button
                             type="button"
@@ -1302,7 +1638,7 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                             onClick={() => void handleReviewClaim(claim, "manual_verification")}
                             className="px-4 py-2 rounded-xl bg-purple-600/25 hover:bg-purple-600/40 text-purple-200 border border-purple-500/35 font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                           >
-                            <Clock size={14} /> Mark Manual Verification
+                            <Clock size={14} /> Manual Verification
                           </button>
                           <button
                             type="button"
@@ -1317,7 +1653,8 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                     ) : (
                       <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-emerald-200 flex flex-wrap items-center justify-between gap-2">
                         <span className="flex items-center gap-1.5 font-bold">
-                          <CheckCircle2 size={15} /> Approved by {claim.reviewedByName || "Admin"} on{" "}
+                          <CheckCircle2 size={15} /> Approved &amp; Linked 1-to-1 by{" "}
+                          {claim.reviewedByName || "Admin"} on{" "}
                           {claim.reviewedAt ? new Date(claim.reviewedAt).toLocaleString() : "—"}
                         </span>
                         {claim.adminNotes && <span>Note: {claim.adminNotes}</span>}
@@ -1328,6 +1665,218 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
               })}
             </div>
           )}
+        </div>
+      )}
+
+      {/* TAB 2B: PHOTO HISTORY & MODERATION */}
+      {activeTab === "photo-history" && (
+        <div className="space-y-4">
+          {photoHistorySummary && (
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              <div className="bg-[#061830] border border-white/10 rounded-xl p-3.5">
+                <p className="text-[10px] font-bold uppercase text-slate-400">Total Archive Versions</p>
+                <p className="text-xl font-black text-white mt-1 tabular-nums">
+                  {photoHistorySummary.total}
+                </p>
+              </div>
+              <div className="bg-[#061830] border border-emerald-500/20 rounded-xl p-3.5">
+                <p className="text-[10px] font-bold uppercase text-emerald-300">Original DB Photos</p>
+                <p className="text-xl font-black text-emerald-400 mt-1 tabular-nums">
+                  {photoHistorySummary.originalCount}
+                </p>
+              </div>
+              <div className="bg-[#061830] border border-sky-500/20 rounded-xl p-3.5">
+                <p className="text-[10px] font-bold uppercase text-sky-300">User Replacements</p>
+                <p className="text-xl font-black text-sky-300 mt-1 tabular-nums">
+                  {photoHistorySummary.userUploadedCount}
+                </p>
+              </div>
+              <div className="bg-[#061830] border border-amber-500/20 rounded-xl p-3.5">
+                <p className="text-[10px] font-bold uppercase text-amber-300">Pending Review</p>
+                <p className="text-xl font-black text-amber-400 mt-1 tabular-nums">
+                  {photoHistorySummary.pendingCount}
+                </p>
+              </div>
+              <div className="bg-[#061830] border border-purple-500/20 rounded-xl p-3.5">
+                <p className="text-[10px] font-bold uppercase text-purple-300">Restored Events</p>
+                <p className="text-xl font-black text-purple-300 mt-1 tabular-nums">
+                  {photoHistorySummary.restoredCount}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* Filter Bar */}
+          <div className="bg-[#061830] border border-white/10 rounded-2xl p-4 grid grid-cols-1 md:grid-cols-12 gap-3 text-xs">
+            <div className="md:col-span-6 relative">
+              <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
+              <input
+                type="text"
+                value={photoSearchQuery}
+                onChange={(e) => setPhotoSearchQuery(e.target.value)}
+                placeholder="Search by Cadet No, Name, File Name, or User ID..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-white placeholder-slate-500 outline-none focus:border-[#C5A059]"
+              />
+            </div>
+            <select
+              value={photoTypeFilter}
+              onChange={(e) => setPhotoTypeFilter(e.target.value)}
+              className="md:col-span-3 px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-slate-200 outline-none focus:border-[#C5A059]"
+            >
+              <option value="">All Photo Types</option>
+              <option value="ORIGINAL">ORIGINAL (Historical)</option>
+              <option value="USER_UPLOADED">USER_UPLOADED (Replacement)</option>
+            </select>
+            <select
+              value={photoStatusFilter}
+              onChange={(e) => setPhotoStatusFilter(e.target.value)}
+              className="md:col-span-3 px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-slate-200 outline-none focus:border-[#C5A059]"
+            >
+              <option value="">All Approval States</option>
+              <option value="APPROVED">Approved</option>
+              <option value="PENDING">Pending Review</option>
+              <option value="REJECTED">Rejected</option>
+              <option value="RESTORED">Restored</option>
+            </select>
+          </div>
+
+          {/* Photo History Archive List */}
+          <div className="space-y-3">
+            {photoHistoryEntries.length === 0 ? (
+              <div className="bg-[#061830] border border-white/10 rounded-2xl p-12 text-center text-xs text-slate-400">
+                No photograph archive entries match the active filters.
+              </div>
+            ) : (
+              photoHistoryEntries.map((entry) => {
+                const isBusy = processingPhotoId === entry.id;
+                const isActiveNow =
+                  Boolean(entry.photoUrl) && entry.photoUrl === entry.currentActivePhotoUrl;
+                return (
+                  <div
+                    key={entry.id}
+                    className="bg-[#061830] border border-white/10 rounded-2xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center gap-4">
+                      {/* Visual Comparison Strip */}
+                      <div className="flex items-center gap-2">
+                        <div className="text-center space-y-1">
+                          <CadetThumb
+                            photoUrl={entry.originalPhotoUrl}
+                            name={entry.cadetName}
+                            sizeClass="w-12 h-12 rounded-xl"
+                          />
+                          <p className="text-[9px] text-slate-400 uppercase font-bold">Original DB</p>
+                        </div>
+                        {entry.previousPhotoUrl && (
+                          <div className="text-center space-y-1">
+                            <CadetThumb
+                              photoUrl={entry.previousPhotoUrl}
+                              name="Previous"
+                              sizeClass="w-12 h-12 rounded-xl opacity-80"
+                            />
+                            <p className="text-[9px] text-slate-400 uppercase font-bold">Previous</p>
+                          </div>
+                        )}
+                        <div className="text-center space-y-1">
+                          <CadetThumb
+                            photoUrl={entry.photoUrl}
+                            name={entry.cadetName}
+                            sizeClass="w-14 h-14 rounded-xl ring-2 ring-[#C5A059]/60"
+                          />
+                          <p className="text-[9px] text-[#C5A059] uppercase font-bold">
+                            v{entry.versionNumber}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1 min-w-[240px]">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-white text-sm">{entry.cadetName}</span>
+                          <span className="font-mono text-[#C5A059] font-bold">
+                            Cadet {entry.cadetNumber}
+                          </span>
+                          <span
+                            className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${claimBadgeClass(
+                              entry.approvalStatus
+                            )}`}
+                          >
+                            {entry.approvalStatus}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-white/5 border border-white/10 font-mono text-[10px] text-slate-300">
+                            {entry.photoType}
+                          </span>
+                          {isActiveNow && (
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold">
+                              ACTIVE NOW
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-300 font-mono">
+                          By {entry.uploadedByName || entry.uploadedBy} ({entry.uploadedBy}) ·{" "}
+                          {new Date(entry.uploadedAt).toLocaleString()}
+                        </p>
+                        <p className="text-[11px] text-slate-400 font-mono">
+                          File: {entry.fileName || "Archived URL"} · {entry.imageType || "image"}
+                          {entry.fileSize ? ` · ${Math.round(entry.fileSize / 1024)} KB` : ""}
+                        </p>
+                        {entry.reviewNote && (
+                          <p className="text-[11px] text-sky-300">Review Note: {entry.reviewNote}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void openInspectModal(entry.cadetRecordId)}
+                        className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 border border-white/10 font-bold inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <Eye size={13} className="text-[#C5A059]" /> Dossier
+                      </button>
+
+                      {entry.photoType !== "ORIGINAL" && entry.approvalStatus !== "APPROVED" && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewPhoto(entry.id, "approve")}
+                          className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          {isBusy ? (
+                            <Loader2 size={13} className="animate-spin" />
+                          ) : (
+                            <CheckCircle2 size={13} />
+                          )}
+                          Approve
+                        </button>
+                      )}
+
+                      {entry.photoType !== "ORIGINAL" && entry.approvalStatus !== "REJECTED" && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewPhoto(entry.id, "reject")}
+                          className="px-3 py-1.5 rounded-xl bg-rose-600/25 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/35 font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <XCircle size={13} /> Reject
+                        </button>
+                      )}
+
+                      {!isActiveNow && entry.approvalStatus !== "REJECTED" && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleReviewPhoto(entry.id, "restore")}
+                          className="px-3 py-1.5 rounded-xl bg-[#C5A059] hover:bg-[#d5b16a] text-[#002147] font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                        >
+                          <RotateCcw size={13} /> Restore This Photo
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
         </div>
       )}
 
@@ -1623,11 +2172,256 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                     </div>
                   )}
 
+                  {/* Photograph Comparison: Original DB Photo vs Current Active Photo */}
+                  <div className="bg-[#020B18] p-4 rounded-xl border border-white/10 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-bold text-[#C5A059] flex items-center gap-1.5">
+                        <Camera size={14} /> Original vs. Current Active Photograph
+                      </p>
+                      {(() => {
+                        const originalEntry = (inspectDetail.photoHistory || []).find(
+                          (p) => p.photoType === "ORIGINAL"
+                        );
+                        const origUrl =
+                          inspectDetail.record.originalPhotoUrl ||
+                          inspectDetail.record.profilePhotoUrl ||
+                          "";
+                        const curUrl = inspectDetail.record.currentPhotoUrl || origUrl;
+                        if (originalEntry && origUrl && curUrl !== origUrl) {
+                          return (
+                            <button
+                              type="button"
+                              disabled={processingPhotoId === originalEntry.id}
+                              onClick={() => void handleReviewPhoto(originalEntry.id, "restore")}
+                              className="px-3 py-1 rounded-lg bg-[#C5A059] hover:bg-[#d5b16a] text-[#002147] text-[11px] font-extrabold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                            >
+                              <RotateCcw size={12} /> Restore Original Photo
+                            </button>
+                          );
+                        }
+                        return null;
+                      })()}
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <div className="p-3 rounded-xl bg-[#061830] border border-emerald-500/20 flex items-center gap-3">
+                        <CadetThumb
+                          photoUrl={
+                            inspectDetail.record.originalPhotoUrl ||
+                            inspectDetail.record.profilePhotoUrl
+                          }
+                          name={inspectDetail.record.fullName}
+                          sizeClass="w-16 h-16 rounded-xl"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold uppercase text-emerald-300">
+                            Original Historical Photo
+                          </p>
+                          <p className="text-[11px] text-slate-400 break-all mt-0.5">
+                            {inspectDetail.record.originalPhotoUrl ||
+                              inspectDetail.record.profilePhotoUrl ||
+                              "Not Provided"}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-[#061830] border border-[#C5A059]/25 flex items-center gap-3">
+                        <CadetThumb
+                          photoUrl={
+                            inspectDetail.record.currentPhotoUrl ||
+                            inspectDetail.record.originalPhotoUrl ||
+                            inspectDetail.record.profilePhotoUrl
+                          }
+                          name={inspectDetail.record.fullName}
+                          sizeClass="w-16 h-16 rounded-xl"
+                        />
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold uppercase text-[#C5A059]">
+                            Current Active Photo (v{inspectDetail.record.photoVersion || 1})
+                          </p>
+                          <p className="text-[11px] text-slate-300">
+                            Status: {inspectDetail.record.photoApprovalStatus || "APPROVED"}
+                          </p>
+                          {inspectDetail.record.photoUpdatedAt && (
+                            <p className="text-[10px] text-slate-500">
+                              Updated: {new Date(inspectDetail.record.photoUpdatedAt).toLocaleString()}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Original Historical Profile vs Linked User Account Comparison */}
+                  {(inspectDetail.profileLink ||
+                    inspectDetail.linkedUser ||
+                    inspectDetail.linkedUserProfile ||
+                    inspectDetail.linkedCadetProfile) && (
+                    <div className="bg-[#020B18] p-4 rounded-xl border border-sky-500/25 space-y-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-bold text-sky-300 flex items-center gap-1.5">
+                          <UserCheck size={14} /> Linked 1-to-1 Account vs. Original Historical Record
+                        </p>
+                        {inspectDetail.profileLink && (
+                          <span className="font-mono text-[10px] text-slate-400">
+                            Link: {inspectDetail.profileLink.id} ·{" "}
+                            {inspectDetail.profileLink.permanentUserId}
+                          </span>
+                        )}
+                      </div>
+                      <div className="grid sm:grid-cols-2 gap-3 text-[11px]">
+                        <div className="bg-[#061830] p-3 rounded-lg border border-white/10 space-y-1">
+                          <p className="font-bold text-emerald-300 uppercase text-[10px]">
+                            Original Historical Record
+                          </p>
+                          <p>Name: {inspectDetail.record.fullName}</p>
+                          <p>Email: {inspectDetail.record.emailAddress || "Not Provided"}</p>
+                          <p>Mobile: {inspectDetail.record.mobileNumber || "Not Provided"}</p>
+                          <p>DOB: {inspectDetail.record.dateOfBirth || "Not Provided"}</p>
+                          <p>Blood: {inspectDetail.record.bloodGroup || "Not Provided"}</p>
+                          <p>Institution: {inspectDetail.record.institution || "Not Provided"}</p>
+                        </div>
+                        <div className="bg-[#061830] p-3 rounded-lg border border-[#C5A059]/25 space-y-1">
+                          <p className="font-bold text-[#C5A059] uppercase text-[10px]">
+                            Current Linked User &amp; Profile
+                          </p>
+                          <p>
+                            Name:{" "}
+                            {inspectDetail.linkedCadetProfile?.fullNameEnglish ||
+                              inspectDetail.linkedUserProfile?.fullNameEnglish ||
+                              inspectDetail.linkedUser?.displayName ||
+                              "Not Provided"}
+                          </p>
+                          <p className="font-mono break-all">
+                            Email:{" "}
+                            {inspectDetail.linkedUser?.email ||
+                              inspectDetail.linkedUserProfile?.email ||
+                              "Not Provided"}
+                          </p>
+                          <p>
+                            Mobile:{" "}
+                            {inspectDetail.linkedCadetProfile?.phone ||
+                              inspectDetail.linkedUserProfile?.phone ||
+                              "Not Provided"}
+                          </p>
+                          <p>
+                            DOB:{" "}
+                            {inspectDetail.linkedCadetProfile?.dob ||
+                              inspectDetail.linkedUserProfile?.dob ||
+                              "Not Provided"}
+                          </p>
+                          <p>
+                            Blood:{" "}
+                            {inspectDetail.linkedCadetProfile?.bloodGroup ||
+                              inspectDetail.linkedUserProfile?.bloodGroup ||
+                              "Not Provided"}
+                          </p>
+                          <p>
+                            Institution:{" "}
+                            {inspectDetail.linkedCadetProfile?.institution ||
+                              inspectDetail.linkedUserProfile?.institution ||
+                              "Not Provided"}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Per-Cadet Photograph Change History */}
+                  {inspectDetail.photoHistory && inspectDetail.photoHistory.length > 0 && (
+                    <div className="bg-[#020B18] p-4 rounded-xl border border-white/10 space-y-2.5">
+                      <p className="font-bold text-[#C5A059] flex items-center gap-1.5">
+                        <Camera size={14} /> Photograph Change Archive ({inspectDetail.photoHistory.length})
+                      </p>
+                      <div className="space-y-2 max-h-64 overflow-y-auto">
+                        {inspectDetail.photoHistory.map((ph) => {
+                          const isBusy = processingPhotoId === ph.id;
+                          const isCurrent =
+                            ph.photoUrl ===
+                            (inspectDetail.record.currentPhotoUrl ||
+                              inspectDetail.record.originalPhotoUrl ||
+                              inspectDetail.record.profilePhotoUrl);
+                          return (
+                            <div
+                              key={ph.id}
+                              className="p-2.5 rounded-lg bg-[#061830] border border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+                            >
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <CadetThumb
+                                  photoUrl={ph.photoUrl}
+                                  name={`v${ph.versionNumber}`}
+                                  sizeClass="w-10 h-10 rounded-lg"
+                                />
+                                <div className="min-w-0">
+                                  <p className="font-bold text-white flex flex-wrap items-center gap-1.5">
+                                    <span>
+                                      v{ph.versionNumber} · {ph.photoType}
+                                    </span>
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded border text-[9px] uppercase ${claimBadgeClass(
+                                        ph.approvalStatus
+                                      )}`}
+                                    >
+                                      {ph.approvalStatus}
+                                    </span>
+                                    {isCurrent && (
+                                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 text-[9px]">
+                                        ACTIVE
+                                      </span>
+                                    )}
+                                  </p>
+                                  <p className="text-slate-400 font-mono truncate">
+                                    {ph.uploadedByName || ph.uploadedBy} ·{" "}
+                                    {new Date(ph.uploadedAt).toLocaleString()}
+                                  </p>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {ph.photoType !== "ORIGINAL" && ph.approvalStatus !== "APPROVED" && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleReviewPhoto(ph.id, "approve")}
+                                    className="px-2.5 py-1 rounded bg-emerald-600 text-white font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    Approve
+                                  </button>
+                                )}
+                                {ph.photoType !== "ORIGINAL" && ph.approvalStatus !== "REJECTED" && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleReviewPhoto(ph.id, "reject")}
+                                    className="px-2.5 py-1 rounded bg-rose-600/40 text-rose-200 font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    Reject
+                                  </button>
+                                )}
+                                {!isCurrent && ph.approvalStatus !== "REJECTED" && (
+                                  <button
+                                    type="button"
+                                    disabled={isBusy}
+                                    onClick={() => void handleReviewPhoto(ph.id, "restore")}
+                                    className="px-2.5 py-1 rounded bg-[#C5A059] text-[#002147] font-bold cursor-pointer disabled:opacity-50"
+                                  >
+                                    Restore
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
                   {/* Main Details */}
                   <div className="grid sm:grid-cols-3 gap-3 bg-[#020B18] p-4 rounded-xl border border-white/10">
                     <div className="sm:col-span-3 flex flex-wrap items-center gap-4 pb-3 border-b border-white/10">
                       <CadetThumb
-                        photoUrl={inspectDetail.record.profilePhotoUrl}
+                        photoUrl={
+                          inspectDetail.record.currentPhotoUrl ||
+                          inspectDetail.record.originalPhotoUrl ||
+                          inspectDetail.record.profilePhotoUrl
+                        }
                         name={inspectDetail.record.fullName}
                         sizeClass="w-20 h-20 rounded-xl"
                       />

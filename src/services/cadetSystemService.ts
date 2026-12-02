@@ -11,7 +11,8 @@ import {
   where,
 } from "../firebase";
 import { apiFetch } from "../lib/api";
-import { derivePermanentUserId, getServerAuthHeaders, getSession } from "../lib/auth";
+import { derivePermanentUserId, getServerAuthHeaders, getSession, setSession } from "../lib/auth";
+import type { CadetPhotoHistoryEntry, CentralCadetRecord } from "../types/centralCadet";
 import {
   AdminAuditLogRecord,
   CadetAchievementRecord,
@@ -392,15 +393,45 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
       fallbackUser.displayName,
   };
 
+  const resolvedCadetPhoto =
+    mergedCadet?.currentPhotoUrl ||
+    mergedCadet?.photoUrl ||
+    serverBundle?.historicalRecord?.currentPhotoUrl ||
+    serverBundle?.historicalRecord?.originalPhotoUrl ||
+    serverBundle?.historicalRecord?.profilePhotoUrl ||
+    mergedPersonal.photoURL ||
+    fallbackUser.photoURL ||
+    "";
+
+  const hydratedCadet = mergedCadet
+    ? {
+        ...mergedCadet,
+        photoUrl: resolvedCadetPhoto,
+        currentPhotoUrl: mergedCadet.currentPhotoUrl || resolvedCadetPhoto,
+        originalPhotoUrl:
+          mergedCadet.originalPhotoUrl ||
+          serverBundle?.historicalRecord?.originalPhotoUrl ||
+          serverBundle?.historicalRecord?.profilePhotoUrl ||
+          "",
+      }
+    : null;
+
   return {
     user: {
       ...fallbackUser,
-      cadetStatus: mergedCadet?.cadetStatus || fallbackUser.cadetStatus,
-      cadetProfileId: mergedCadet?.id || fallbackUser.cadetProfileId,
-      cadetNumber: mergedCadet?.cadetNumber || fallbackUser.cadetNumber,
+      photoURL: resolvedCadetPhoto || fallbackUser.photoURL || "",
+      cadetStatus: hydratedCadet?.cadetStatus || fallbackUser.cadetStatus,
+      cadetProfileId: hydratedCadet?.id || fallbackUser.cadetProfileId,
+      cadetNumber: hydratedCadet?.cadetNumber || fallbackUser.cadetNumber,
     },
-    userProfile: mergedPersonal,
-    cadetProfile: mergedCadet,
+    userProfile: {
+      ...mergedPersonal,
+      photoURL: resolvedCadetPhoto || mergedPersonal.photoURL || "",
+    },
+    cadetProfile: hydratedCadet,
+    historicalRecord: serverBundle?.historicalRecord || null,
+    profileLink: serverBundle?.profileLink || null,
+    photoHistory: serverBundle?.photoHistory || [],
     serviceRecords: mergeArraysById(fsService, serverBundle?.serviceRecords || []).sort((a, b) =>
       String(b.effectiveDate || "").localeCompare(String(a.effectiveDate || ""))
     ),
@@ -416,6 +447,77 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
     documents: mergeArraysById(fsDocuments, serverBundle?.documents || []),
     activities: mergeArraysById(fsActivities, serverBundle?.activities || []),
   };
+}
+
+export async function uploadCadetProfilePhoto(
+  userId: string,
+  payload: { fileName: string; mimeType: string; dataBase64: string }
+): Promise<{
+  photoUrl: string;
+  storageReference: string;
+  photoEntry: CadetPhotoHistoryEntry;
+  historicalRecord?: CentralCadetRecord | null;
+  cadetProfile?: CadetProfileRecord | null;
+  photoHistory?: CadetPhotoHistoryEntry[];
+}> {
+  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
+  const res = await apiFetch(`/api/cadet-system/profile/${encodeURIComponent(userId)}/photo`, {
+    method: "POST",
+    headers,
+    credentials: "include",
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.photoUrl) {
+    throw new Error(data?.error || "Failed to update profile photograph.");
+  }
+
+  // Sync active session photo for immediate navigation & UI refresh
+  const currentSess = getSession();
+  if (currentSess && (currentSess.uid === userId || currentSess.id === userId)) {
+    setSession({
+      ...currentSess,
+      photoURL: data.photoUrl,
+    });
+  }
+
+  // Mirror updates into Firestore if client has live Firebase Auth
+  if (hasLiveFirebaseUser()) {
+    const nowIso = new Date().toISOString();
+    await Promise.all([
+      updateDoc(doc(db, "users", userId), {
+        photoURL: data.photoUrl,
+        updatedAt: nowIso,
+      }).catch(() => {}),
+      setDoc(
+        doc(db, "user_profiles", userId),
+        {
+          uid: userId,
+          photoURL: data.photoUrl,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      ).catch(() => {}),
+      data.cadetProfile
+        ? setDoc(doc(db, "cadet_profiles", userId), data.cadetProfile, { merge: true }).catch(() => {})
+        : Promise.resolve(),
+      data.historicalRecord?.internalRecordId
+        ? setDoc(
+            doc(db, "central_cadet_records", data.historicalRecord.internalRecordId),
+            data.historicalRecord,
+            { merge: true }
+          ).catch(() => {})
+        : Promise.resolve(),
+      data.photoEntry?.id
+        ? setDoc(doc(db, "cadet_photo_history", data.photoEntry.id), data.photoEntry, {
+            merge: true,
+          }).catch(() => {})
+        : Promise.resolve(),
+      data.cadetProfile ? syncPublicCadetProjectionToFirestore(data.cadetProfile) : Promise.resolve(),
+    ]);
+  }
+
+  return data;
 }
 
 export async function savePersonalProfile(

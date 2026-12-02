@@ -214,16 +214,28 @@ export function Navbar() {
 
             <PWAInstallButton compact />
 
-            {authLinks.map((link) => (
-              <Link
-                key={link.path}
-                to={link.path}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-100 hover:text-[#C5A059] hover:bg-white/5 text-xs font-semibold transition-colors"
-              >
-                <link.icon size={14} className="text-[#C5A059]" />
-                <span>{link.name}</span>
-              </Link>
-            ))}
+            {authLinks.map((link) => {
+              const isDash = isAuthenticated && user && link.path === getDefaultLandingRoute(user.role);
+              return (
+                <Link
+                  key={link.path}
+                  to={link.path}
+                  className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-100 hover:text-[#C5A059] hover:bg-white/5 text-xs font-semibold transition-colors"
+                >
+                  {isDash && user.photoURL ? (
+                    <img
+                      src={resolveMediaUrl(user.photoURL)}
+                      alt={user.name}
+                      className="w-5 h-5 rounded-full object-cover border border-[#C5A059]/60"
+                      referrerPolicy="no-referrer"
+                    />
+                  ) : (
+                    <link.icon size={14} className="text-[#C5A059]" />
+                  )}
+                  <span>{link.name}</span>
+                </Link>
+              );
+            })}
 
             <button
               id="navbar-circular-btn"

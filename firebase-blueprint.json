@@ -416,9 +416,62 @@
         "claimedByUserId": { "type": "string", "maxLength": 128 },
         "dataSource": { "type": "string", "maxLength": 64 },
         "importBatchId": { "type": "string", "maxLength": 80 },
+        "profilePhotoUrl": { "type": "string", "maxLength": 500000 },
+        "originalPhotoUrl": { "type": "string", "maxLength": 500000 },
+        "originalPhotoRef": { "type": "string", "maxLength": 500 },
+        "currentPhotoUrl": { "type": "string", "maxLength": 500000 },
+        "currentPhotoRef": { "type": "string", "maxLength": 500 },
+        "photoVersion": { "type": "integer" },
+        "photoUpdatedAt": { "type": "string", "format": "date-time" },
+        "photoUpdatedByUserId": { "type": "string", "maxLength": 128 },
+        "photoApprovalStatus": { "type": "string", "enum": ["APPROVED", "PENDING", "REJECTED", "RESTORED"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["internalRecordId", "cadetNumber", "fullName", "claimStatus"]
+    },
+    "cadet_profile_link": {
+      "title": "Cadet Profile Link (1-to-1)",
+      "description": "Strict 1-to-1 authoritative link between a Firebase User ID, Permanent User ID, Central Cadet Record, and Official BNCC Cadet Profile.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "permanentUserId": { "type": "string", "maxLength": 64 },
+        "cadetRecordId": { "type": "string", "maxLength": 128 },
+        "cadetProfileId": { "type": "string", "maxLength": 128 },
+        "cadetNumber": { "type": "string", "maxLength": 64 },
+        "linkedAt": { "type": "string", "format": "date-time" },
+        "linkedBy": { "type": "string", "maxLength": 128 },
+        "linkedByName": { "type": "string", "maxLength": 160 },
+        "claimRequestId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] }
+      },
+      "required": ["userId", "permanentUserId", "cadetRecordId", "cadetProfileId", "cadetNumber", "status"]
+    },
+    "cadet_photo_history": {
+      "title": "Cadet Photograph Archive Version",
+      "description": "Append-only versioned archive of original historical photographs, user replacements, and restored active photos.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "cadetRecordId": { "type": "string", "maxLength": 128 },
+        "cadetNumber": { "type": "string", "maxLength": 64 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "previousPhotoUrl": { "type": "string", "maxLength": 500000 },
+        "previousPhotoRef": { "type": "string", "maxLength": 500 },
+        "photoUrl": { "type": "string", "maxLength": 500000 },
+        "storageReference": { "type": "string", "maxLength": 500 },
+        "photoType": { "type": "string", "enum": ["ORIGINAL", "USER_UPLOADED"] },
+        "uploadedAt": { "type": "string", "format": "date-time" },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "uploadedByName": { "type": "string", "maxLength": 160 },
+        "fileName": { "type": "string", "maxLength": 256 },
+        "fileSize": { "type": "integer" },
+        "imageType": { "type": "string", "maxLength": 64 },
+        "approvalStatus": { "type": "string", "enum": ["APPROVED", "PENDING", "REJECTED", "RESTORED"] },
+        "versionNumber": { "type": "integer" }
+      },
+      "required": ["cadetRecordId", "cadetNumber", "userId", "photoUrl", "photoType", "approvalStatus", "versionNumber"]
     },
     "cadet_claim_request": {
       "title": "Cadet Claim Request",
@@ -437,6 +490,71 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["cadetRecordId", "cadetNumber", "submittedUserId", "submittedFullName", "status"]
+    },
+    "ansar_vdp_question": {
+      "title": "Ansar & VDP Question Bank Item",
+      "description": "Admin-managed MCQ item for Ansar & VDP Upazila Instructor Preliminary preparation.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "enum": ["বাংলা", "English", "গণিত", "সাধারণ জ্ঞান", "বাংলাদেশ বিষয়াবলি", "আন্তর্জাতিক বিষয়াবলি", "ICT", "আনসার ও ভিডিপি বিষয়াবলি", "মানসিক দক্ষতা"] },
+        "topic": { "type": "string", "maxLength": 180 },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "question": { "type": "string", "maxLength": 2000 },
+        "correctAnswer": { "type": "string", "enum": ["A", "B", "C", "D"] },
+        "explanation": { "type": "string", "maxLength": 2000 },
+        "verified": { "type": "boolean" },
+        "source": { "type": "string", "enum": ["manual", "csv", "json", "gemini_ai", "curated_seed"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["subject", "difficulty", "question", "correctAnswer", "verified"]
+    },
+    "ansar_vdp_test": {
+      "title": "Ansar & VDP Model Test (Sanitized Public Shell)",
+      "description": "Published or draft Ansar & VDP model test metadata and sanitized question stems without answer keys or explanations.",
+      "type": "object",
+      "properties": {
+        "testId": { "type": "string", "maxLength": 64 },
+        "title": { "type": "string", "maxLength": 220 },
+        "questionCount": { "type": "integer" },
+        "durationMinutes": { "type": "integer" },
+        "difficulty": { "type": "string", "enum": ["easy", "medium", "hard", "mixed"] },
+        "subjects": { "type": "array" },
+        "randomizeQuestions": { "type": "boolean" },
+        "randomizeOptions": { "type": "boolean" },
+        "isEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["testId", "title", "questionCount", "durationMinutes", "isEnabled"]
+    },
+    "ansar_vdp_test_key": {
+      "title": "Ansar & VDP Model Test Answer Key",
+      "description": "Admin-only answer key and explanation vault per Ansar & VDP model test.",
+      "type": "object",
+      "properties": {
+        "testId": { "type": "string", "maxLength": 64 },
+        "sealedPayload": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["testId"]
+    },
+    "ansar_vdp_attempt": {
+      "title": "Ansar & VDP Candidate Attempt Summary",
+      "description": "Server-graded candidate attempt summary for Ansar & VDP public model tests.",
+      "type": "object",
+      "properties": {
+        "attemptId": { "type": "string", "maxLength": 128 },
+        "testId": { "type": "string", "maxLength": 64 },
+        "candidateName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["in_progress", "submitted", "auto_submitted"] },
+        "obtainedMarks": { "type": "number" },
+        "totalQuestions": { "type": "integer" },
+        "percentage": { "type": "number" },
+        "timeTakenSeconds": { "type": "integer" },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["attemptId", "testId", "candidateName", "status"]
     },
     "generic_admin_record": {
       "title": "Admin Managed Record",
@@ -494,6 +612,10 @@
     "/exam_activity_logs/{logId}": { "schema": "generic_admin_record", "description": "Exam audit logs" },
     "/answer_script_audit_logs/{logId}": { "schema": "generic_admin_record", "description": "Grading script audit logs" },
     "/leaderboard/{entryId}": { "schema": "generic_admin_record", "description": "Exam leaderboard rankings" },
+    "/ansarVdpQuestionBank/{questionId}": { "schema": "ansar_vdp_question", "description": "Admin-only Ansar & VDP MCQ question bank including answers & explanations" },
+    "/ansarVdpTests/{testId}": { "schema": "ansar_vdp_test", "description": "Ansar & VDP Model Tests (publicly readable only when isEnabled == true; answer keys strictly forbidden)" },
+    "/ansarVdpTestKeys/{testId}": { "schema": "ansar_vdp_test_key", "description": "Admin-only Ansar & VDP answer keys and explanations per model test" },
+    "/ansarVdpAttempts/{attemptId}": { "schema": "ansar_vdp_attempt", "description": "Server-graded Ansar & VDP candidate attempt analytics" },
     "/cms_content/{id}": { "schema": "cms_document", "description": "Universal editable CMS strings" },
     "/cms_sections/{id}": { "schema": "cms_document", "description": "Page section visibility and ordering" },
     "/cms_cadets/{id}": { "schema": "cms_document", "description": "Public cadet directory showcase" },
@@ -510,6 +632,8 @@
     "/cadet_claim_requests/{claimId}": { "schema": "cadet_claim_request", "description": "Account claim and identity verification requests submitted by existing/former cadets" },
     "/cadet_import_logs/{logId}": { "schema": "generic_admin_record", "description": "Import audit logs and conflict summaries for Central Cadet Database" },
     "/cadet_record_history/{historyId}": { "schema": "generic_admin_record", "description": "Immutable record change provenance and audit history" },
+    "/cadet_profile_links/{linkId}": { "schema": "cadet_profile_link", "description": "Strict 1-to-1 account-to-cadet linkage records" },
+    "/cadet_photo_history/{photoId}": { "schema": "cadet_photo_history", "description": "Immutable versioned archive of original and user-uploaded cadet photographs" },
     "/test/{id}": { "schema": "generic_admin_record", "description": "Firestore connectivity check document" }
   }
 }

@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   User,
@@ -20,8 +20,9 @@ import {
   X,
 } from "lucide-react";
 import { DynamicProfileBundle, UserPersonalProfile } from "../../types/cadetProfile";
-import { savePersonalProfile } from "../../services/cadetSystemService";
+import { savePersonalProfile, uploadCadetProfilePhoto } from "../../services/cadetSystemService";
 import { resolveMediaUrl, appRouteUrl } from "../../lib/api";
+import { ProfilePhotoCropModal } from "./ProfilePhotoCropModal";
 
 interface StandardUserProfileViewProps {
   bundle: DynamicProfileBundle;
@@ -40,6 +41,11 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [form, setForm] = useState<UserPersonalProfile>({ ...userProfile });
+  const [showPhotoModal, setShowPhotoModal] = useState(false);
+
+  useEffect(() => {
+    setForm({ ...userProfile });
+  }, [userProfile]);
 
   const profilePath = user.profileUrl || `/profile/${user.uid}`;
   const fullProfileUrl =
@@ -69,24 +75,16 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
     }
   };
 
-  const handlePhotoChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (!["image/jpeg", "image/png", "image/webp"].includes(file.type)) {
-      setFeedback({ type: "error", text: "Only JPG, PNG, or WEBP photos are supported." });
-      return;
-    }
-    if (file.size > 300 * 1024) {
-      setFeedback({ type: "error", text: "Profile photograph must be 300 KB or smaller." });
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
-        setForm((prev) => ({ ...prev, photoURL: reader.result as string }));
-      }
-    };
-    reader.readAsDataURL(file);
+  const handleSaveCroppedPhoto = async (payload: {
+    fileName: string;
+    mimeType: string;
+    dataBase64: string;
+  }) => {
+    const res = await uploadCadetProfilePhoto(user.uid, payload);
+    const updatedProfile = { ...form, photoURL: res.photoUrl };
+    setForm(updatedProfile);
+    onUpdated(updatedProfile);
+    setFeedback({ type: "success", text: "Profile photograph updated and synced cleanly." });
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -114,27 +112,27 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
       <section className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
         <div className="bg-[#002147] px-6 py-6 text-white flex flex-col md:flex-row md:items-center justify-between gap-5">
           <div className="flex items-center gap-4 min-w-0">
-            <div className="relative w-20 h-20 rounded-2xl bg-white/10 border-2 border-[#C5A059] overflow-hidden shrink-0 flex items-center justify-center">
-              {avatarSrc ? (
-                <img
-                  src={avatarSrc}
-                  alt={form.fullNameEnglish}
-                  className="w-full h-full object-cover"
-                  referrerPolicy="no-referrer"
-                />
-              ) : (
-                <User size={34} className="text-[#C5A059]" />
-              )}
-              {editing && (
-                <label className="absolute inset-0 bg-black/60 flex items-center justify-center cursor-pointer opacity-0 hover:opacity-100 transition-opacity">
-                  <Camera size={18} className="text-white" />
-                  <input
-                    type="file"
-                    accept="image/jpeg,image/png,image/webp"
-                    onChange={handlePhotoChange}
-                    className="sr-only"
+            <div className="flex flex-col items-center gap-1.5 shrink-0">
+              <div className="relative w-20 h-20 rounded-2xl bg-white/10 border-2 border-[#C5A059] overflow-hidden flex items-center justify-center">
+                {avatarSrc ? (
+                  <img
+                    src={avatarSrc}
+                    alt={form.fullNameEnglish}
+                    className="w-full h-full object-cover"
+                    referrerPolicy="no-referrer"
                   />
-                </label>
+                ) : (
+                  <User size={34} className="text-[#C5A059]" />
+                )}
+              </div>
+              {canEdit && (
+                <button
+                  type="button"
+                  onClick={() => setShowPhotoModal(true)}
+                  className="px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 border border-white/20 text-[10px] font-bold text-[#f2d085] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                >
+                  <Camera size={10} /> Change Profile Photo
+                </button>
               )}
             </div>
 
@@ -449,21 +447,21 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
                 <span>Personal & Contact Information</span>
               </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                <InfoRow label="Permanent User ID" value={user.permanentUserId} mono />
-                <InfoRow label="Date of Birth" value={form.dob || "Not provided"} />
-                <InfoRow label="Gender" value={form.gender || "Not provided"} />
-                <InfoRow label="Blood Group" value={form.bloodGroup || "Not provided"} />
-                <InfoRow label="Email" value={form.email || user.email || "Not provided"} icon={<Mail size={13} />} />
-                <InfoRow label="Phone" value={form.phone || "Not provided"} icon={<Phone size={13} />} />
+                <InfoRow label="Permanent User ID" value={user.permanentUserId || "Not Provided"} mono />
+                <InfoRow label="Date of Birth" value={form.dob || "Not Provided"} />
+                <InfoRow label="Gender" value={form.gender || "Not Provided"} />
+                <InfoRow label="Blood Group" value={form.bloodGroup || "Not Provided"} />
+                <InfoRow label="Email" value={form.email || user.email || "Not Provided"} icon={<Mail size={13} />} />
+                <InfoRow label="Phone" value={form.phone || "Not Provided"} icon={<Phone size={13} />} />
                 <InfoRow
                   label="Emergency Contact"
                   value={
                     form.emergencyContactPhone
                       ? `${form.emergencyContactName || "Guardian"} · ${form.emergencyContactPhone}`
-                      : "Not provided"
+                      : "Not Provided"
                   }
                 />
-                <InfoRow label="Present Address" value={form.presentAddress || "Not provided"} icon={<MapPin size={13} />} />
+                <InfoRow label="Present Address" value={form.presentAddress || "Not Provided"} icon={<MapPin size={13} />} />
               </div>
             </section>
 
@@ -473,12 +471,12 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
                 <span>Education & Skills</span>
               </h2>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                <InfoRow label="Current Institution" value={form.institution || "Not provided"} />
-                <InfoRow label="Qualification" value={form.educationalQualification || "Not provided"} />
-                <InfoRow label="Department" value={form.department || "Not provided"} />
-                <InfoRow label="Academic Session" value={form.academicSession || "Not provided"} />
-                <InfoRow label="Leadership" value={form.skills?.leadership || "Not specified"} />
-                <InfoRow label="Computer & Technical" value={form.skills?.computer || "Not specified"} />
+                <InfoRow label="Current Institution" value={form.institution || "Not Provided"} />
+                <InfoRow label="Qualification" value={form.educationalQualification || "Not Provided"} />
+                <InfoRow label="Department" value={form.department || "Not Provided"} />
+                <InfoRow label="Academic Session" value={form.academicSession || "Not Provided"} />
+                <InfoRow label="Leadership" value={form.skills?.leadership || "Not Provided"} />
+                <InfoRow label="Computer & Technical" value={form.skills?.computer || "Not Provided"} />
               </div>
             </section>
           </div>
@@ -546,6 +544,15 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
           </div>
         </div>
       )}
+
+      <ProfilePhotoCropModal
+        open={showPhotoModal}
+        subjectName={form.fullNameEnglish || user.displayName || "Portal Member"}
+        title="Update Profile Photograph"
+        currentPhotoUrl={avatarSrc}
+        onClose={() => setShowPhotoModal(false)}
+        onSaveCroppedPhoto={handleSaveCroppedPhoto}
+      />
     </div>
   );
 };

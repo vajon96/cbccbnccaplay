@@ -16,6 +16,7 @@ import { RankingTable } from "../components/exam/RankingTable";
 import { ExamSettingsComponent } from "../components/exam/ExamSettingsComponent";
 import { AnswerScriptsList } from "../components/exam/AnswerScriptsList";
 import { AnswerScriptViewer } from "../components/exam/AnswerScriptViewer";
+import { AnsarVdpAdminWorkspace } from "../components/exam/ansarVdp/AnsarVdpAdminWorkspace";
 
 export function ExamAdminDashboard() {
   const { user: authUser, loading: authLoading } = useAuth();
@@ -23,7 +24,7 @@ export function ExamAdminDashboard() {
   const navigate = useNavigate();
 
   const [activeTab, setActiveTab] = useState<
-    "overview" | "question_bank" | "exams" | "answer_scripts" | "results" | "ranking" | "settings"
+    "overview" | "question_bank" | "exams" | "ansar_vdp" | "answer_scripts" | "results" | "ranking" | "settings"
   >("overview");
 
   const [selectedExamForResults, setSelectedExamForResults] = useState<string>("ALL");
@@ -91,6 +92,18 @@ export function ExamAdminDashboard() {
             </button>
 
             <button
+              onClick={() => { setActiveTab("ansar_vdp"); setSelectedAttemptId(null); }}
+              className={`px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 shrink-0 cursor-pointer whitespace-nowrap ${
+                activeTab === "ansar_vdp"
+                  ? "bg-amber-500 text-slate-950 font-black shadow-md shadow-amber-500/20"
+                  : "text-slate-400 hover:text-white hover:bg-white/5"
+              }`}
+            >
+              <Shield size={16} />
+              Ansar &amp; VDP Tests
+            </button>
+
+            <button
               onClick={() => setActiveTab("answer_scripts")}
               className={`px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-wider transition-all flex items-center gap-2 shrink-0 cursor-pointer ${
                 activeTab === "answer_scripts"
@@ -155,6 +168,7 @@ export function ExamAdminDashboard() {
             }}
           />
         )}
+        {activeTab === "ansar_vdp" && <AnsarVdpAdminWorkspace />}
         {activeTab === "answer_scripts" && (
           selectedAttemptId ? (
             <AnswerScriptViewer

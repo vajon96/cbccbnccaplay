@@ -118,7 +118,7 @@ export function CadetVerifyPage() {
               Verify BNCC Cadet Credential
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl">
-              Enter an Official Cadet Number (e.g., <span className="font-mono text-[#C5A059]">BNCC-CBCC-2026-001</span>) or Public Verification ID to confirm institutional status. Private personal details are strictly protected.
+              Enter an Official Cadet Number (e.g., <span className="font-mono text-[#C5A059]">23154352</span>) or Public Verification ID to confirm institutional status. Private personal details are strictly protected.
             </p>
           </div>
 
@@ -132,7 +132,7 @@ export function CadetVerifyPage() {
                 type="text"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Enter Cadet Number or Verification ID (e.g., BNCC-VRF-...)"
+                placeholder="Enter Cadet Number or Verification ID (e.g., 23154352 or BNCC-VRF-...)"
                 className="w-full min-h-[48px] bg-white text-slate-900 rounded-xl pl-11 pr-4 text-sm font-mono font-bold outline-none focus:ring-2 focus:ring-[#C5A059]"
               />
             </div>
@@ -221,6 +221,7 @@ export function CadetVerifyPage() {
                     <img
                       src={resolveMediaUrl(cadet.photoUrl)}
                       alt={cadet.fullNameEnglish}
+                      referrerPolicy="no-referrer"
                       className="w-full h-full object-cover"
                     />
                   ) : (
@@ -289,8 +290,8 @@ export function CadetVerifyPage() {
                     <div className="text-xs text-slate-600 flex items-center gap-1.5">
                       <Calendar size={13} className="text-[#C5A059]" />
                       <span>
-                        Joined: <strong className="text-slate-900">{cadet.joiningDate}</strong>
-                        {cadet.endDate ? ` · Completed: ${cadet.endDate}` : ""}
+                        Batch / Joined: <strong className="text-slate-900">{cadet.joiningDate || "Historical Record"}</strong>
+                        {cadet.endDate ? ` · Status: ${cadet.endDate}` : ""}
                       </span>
                     </div>
 

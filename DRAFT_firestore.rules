@@ -207,7 +207,10 @@ service cloud.firestore {
         && data.claimStatus in ['UNCLAIMED', 'PENDING_CLAIM', 'CLAIMED']
         && (!('exCadetNumber' in data) || (data.exCadetNumber is string && data.exCadetNumber.size() <= 64))
         && (!('profilePhotoUrl' in data) || (data.profilePhotoUrl is string && data.profilePhotoUrl.size() <= 500000))
-        && data.size() <= 60;
+        && (!('originalPhotoUrl' in data) || (data.originalPhotoUrl is string && data.originalPhotoUrl.size() <= 500000))
+        && (!('currentPhotoUrl' in data) || (data.currentPhotoUrl is string && data.currentPhotoUrl.size() <= 500000))
+        && (!('photoApprovalStatus' in data) || data.photoApprovalStatus in ['APPROVED', 'PENDING', 'REJECTED', 'RESTORED'])
+        && data.size() <= 75;
     }
 
     function isValidCadetClaimRequest(data) {
@@ -219,7 +222,65 @@ service cloud.firestore {
         && data.status in ['PENDING_VERIFICATION', 'ADDITIONAL_INFO_REQUESTED', 'MANUAL_VERIFICATION', 'APPROVED', 'REJECTED']
         && (!('registeredEmail' in data) || (data.registeredEmail is string && data.registeredEmail.size() <= 160))
         && (!('adminNotes' in data) || (data.adminNotes is string && data.adminNotes.size() <= 1000))
-        && data.size() <= 35;
+        && data.size() <= 40;
+    }
+
+    function isValidCadetProfileLink(data) {
+      return data.keys().hasAll(['userId', 'permanentUserId', 'cadetRecordId', 'cadetProfileId', 'cadetNumber', 'status'])
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.permanentUserId is string && data.permanentUserId.size() > 0 && data.permanentUserId.size() <= 64
+        && data.cadetRecordId is string && data.cadetRecordId.size() > 0 && data.cadetRecordId.size() <= 128
+        && data.cadetProfileId is string && data.cadetProfileId.size() > 0 && data.cadetProfileId.size() <= 128
+        && data.cadetNumber is string && data.cadetNumber.size() > 0 && data.cadetNumber.size() <= 64
+        && data.status in ['ACTIVE', 'REVOKED']
+        && data.size() <= 20;
+    }
+
+    function isValidCadetPhotoHistory(data) {
+      return data.keys().hasAll(['cadetRecordId', 'cadetNumber', 'userId', 'photoUrl', 'photoType', 'approvalStatus', 'versionNumber'])
+        && data.cadetRecordId is string && data.cadetRecordId.size() <= 128
+        && data.cadetNumber is string && data.cadetNumber.size() <= 64
+        && data.userId is string && data.userId.size() <= 128
+        && data.photoUrl is string && data.photoUrl.size() > 0 && data.photoUrl.size() <= 500000
+        && data.photoType in ['ORIGINAL', 'USER_UPLOADED']
+        && data.approvalStatus in ['APPROVED', 'PENDING', 'REJECTED', 'RESTORED']
+        && data.versionNumber is int && data.versionNumber >= 1
+        && (!('previousPhotoUrl' in data) || (data.previousPhotoUrl is string && data.previousPhotoUrl.size() <= 500000))
+        && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 256))
+        && data.size() <= 25;
+    }
+
+    function isValidAnsarVdpQuestion(data) {
+      return data.keys().hasAll(['subject', 'difficulty', 'question', 'correctAnswer', 'verified'])
+        && data.subject in ['বাংলা', 'English', 'গণিত', 'সাধারণ জ্ঞান', 'বাংলাদেশ বিষয়াবলি', 'আন্তর্জাতিক বিষয়াবলি', 'ICT', 'আনসার ও ভিডিপি বিষয়াবলি', 'মানসিক দক্ষতা']
+        && data.difficulty in ['easy', 'medium', 'hard']
+        && data.question is string && data.question.size() > 0 && data.question.size() <= 2000
+        && data.correctAnswer in ['A', 'B', 'C', 'D']
+        && data.verified is bool
+        && data.size() <= 25;
+    }
+
+    function isValidAnsarVdpTest(data) {
+      return data.keys().hasAll(['testId', 'title', 'questionCount', 'durationMinutes', 'isEnabled'])
+        && data.testId is string && data.testId.size() > 0 && data.testId.size() <= 64
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 220
+        && data.questionCount is int && data.questionCount > 0 && data.questionCount <= 200
+        && data.durationMinutes is int && data.durationMinutes > 0 && data.durationMinutes <= 300
+        && data.isEnabled is bool
+        && !('correctAnswer' in data)
+        && !('answerKey' in data)
+        && !('answerKeys' in data)
+        && !('sealedPayload' in data)
+        && data.size() <= 30;
+    }
+
+    function isValidAnsarVdpAttempt(data) {
+      return data.keys().hasAll(['attemptId', 'testId', 'candidateName', 'status'])
+        && data.attemptId is string && data.attemptId.size() > 0 && data.attemptId.size() <= 128
+        && data.testId is string && data.testId.size() > 0 && data.testId.size() <= 64
+        && data.candidateName is string && data.candidateName.size() > 0 && data.candidateName.size() <= 160
+        && data.status in ['in_progress', 'submitted', 'auto_submitted']
+        && data.size() <= 30;
     }
 
     // 0. Firebase Auth UID-Linked User Profiles & RBAC Directory
@@ -770,7 +831,21 @@ service cloud.firestore {
     match /cadet_profiles/{userId} {
       allow get: if isValidId(userId) && (isModerator() || (isAuthenticatedUser() && userId == request.auth.uid));
       allow list: if isModerator() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
-      allow create, update: if isValidId(userId) && isAdmin() && isValidCadetProfile(incoming());
+      allow create: if isValidId(userId) && isAdmin() && isValidCadetProfile(incoming());
+      allow update: if isValidId(userId) && isValidCadetProfile(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && userId == request.auth.uid
+          && incoming().userId == existing().userId
+          && incoming().permanentUserId == existing().permanentUserId
+          && incoming().cadetNumber == existing().cadetNumber
+          && incoming().cadetStatus == existing().cadetStatus
+          && (!('originalPhotoUrl' in existing()) || incoming().originalPhotoUrl == existing().originalPhotoUrl)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'photoUrl', 'currentPhotoUrl', 'currentPhotoRef', 'photoUploadedAt',
+            'photoUploadedByUserId', 'photoVersion', 'photoApprovalStatus', 'updatedAt'
+          ]))
+      );
       allow delete: if isValidId(userId) && isSuperAdmin();
     }
 
@@ -874,7 +949,23 @@ service cloud.firestore {
       allow list: if isAdmin() || (
         isAuthenticatedUser() && resource.data.claimStatus == 'CLAIMED' && resource.data.claimedByUserId == request.auth.uid
       );
-      allow create, update: if isValidId(recordId) && isAdmin() && isValidCentralCadetRecord(incoming());
+      allow create: if isValidId(recordId) && isAdmin() && isValidCentralCadetRecord(incoming());
+      allow update: if isValidId(recordId) && isValidCentralCadetRecord(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && existing().claimStatus == 'CLAIMED'
+          && existing().claimedByUserId == request.auth.uid
+          && incoming().internalRecordId == existing().internalRecordId
+          && incoming().cadetNumber == existing().cadetNumber
+          && incoming().claimStatus == existing().claimStatus
+          && incoming().claimedByUserId == existing().claimedByUserId
+          && incoming().profilePhotoUrl == existing().profilePhotoUrl
+          && (!('originalPhotoUrl' in existing()) || incoming().originalPhotoUrl == existing().originalPhotoUrl)
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'currentPhotoUrl', 'currentPhotoRef', 'photoVersion', 'photoUpdatedAt',
+            'photoUpdatedByUserId', 'photoApprovalStatus', 'updatedAt'
+          ]))
+      );
       allow delete: if isValidId(recordId) && isSuperAdmin();
     }
 
@@ -916,6 +1007,60 @@ service cloud.firestore {
       allow get, list: if isAdmin();
       allow create: if isValidId(historyId) && isAdmin() && incoming().size() <= 35;
       allow update, delete: if isValidId(historyId) && isSuperAdmin();
+    }
+
+    match /cadet_profile_links/{linkId} {
+      allow get: if isValidId(linkId) && (
+        isAdmin() ||
+        (isAuthenticatedUser() && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create, update: if isValidId(linkId) && isAdmin() && isValidCadetProfileLink(incoming());
+      allow delete: if isValidId(linkId) && isSuperAdmin();
+    }
+
+    match /cadet_photo_history/{photoId} {
+      allow get: if isValidId(photoId) && (
+        isAdmin() ||
+        (isAuthenticatedUser() && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(photoId) && isValidCadetPhotoHistory(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && incoming().userId == request.auth.uid
+          && incoming().uploadedBy == request.auth.uid
+          && incoming().photoType == 'USER_UPLOADED'
+          && incoming().approvalStatus in ['APPROVED', 'PENDING'])
+      );
+      allow update: if isValidId(photoId) && isAdmin() && isValidCadetPhotoHistory(incoming());
+      allow delete: if isValidId(photoId) && isSuperAdmin();
+    }
+
+    // 15. Ansar & VDP Instructor Model Test Subsystem
+    match /ansarVdpQuestionBank/{questionId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(questionId) && isAdmin() && isValidAnsarVdpQuestion(incoming());
+      allow delete: if isValidId(questionId) && isAdmin();
+    }
+
+    match /ansarVdpTests/{testId} {
+      allow get: if isValidId(testId) && (isAdmin() || existing().isEnabled == true);
+      allow list: if isAdmin() || resource.data.isEnabled == true;
+      allow create, update: if isValidId(testId) && isAdmin() && isValidAnsarVdpTest(incoming());
+      allow delete: if isValidId(testId) && isAdmin();
+    }
+
+    match /ansarVdpTestKeys/{testId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(testId) && isAdmin() && incoming().size() <= 20;
+      allow delete: if isValidId(testId) && isAdmin();
+    }
+
+    match /ansarVdpAttempts/{attemptId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(attemptId) && isAdmin() && isValidAnsarVdpAttempt(incoming());
+      allow delete: if isValidId(attemptId) && isSuperAdmin();
     }
   }
 }

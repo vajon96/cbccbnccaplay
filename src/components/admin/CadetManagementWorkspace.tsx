@@ -758,6 +758,7 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                             <img
                               src={resolveMediaUrl(u.photoURL)}
                               alt={u.displayName}
+                              referrerPolicy="no-referrer"
                               className="w-full h-full object-cover"
                             />
                           ) : (
@@ -807,6 +808,7 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                         <img
                           src={resolveMediaUrl(selectedUser.photoURL)}
                           alt={selectedUser.displayName}
+                          referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
                       ) : (

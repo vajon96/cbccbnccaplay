@@ -34,6 +34,7 @@ export interface AuthUser {
   email?: string | null;
   emailVerified?: boolean;
   name: string;
+  photoURL?: string;
   role: UserRole;
   username?: string;
   registrationNumber?: string;

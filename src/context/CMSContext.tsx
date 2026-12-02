@@ -138,7 +138,12 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       (snap) => {
         if (snap.exists()) {
           const remote = snap.data() as Partial<CMSSiteSettings>;
-          setSettings((prev) => ({ ...DEFAULT_CMS_SETTINGS, ...prev, ...remote }));
+          setSettings((prev) => {
+            const prevTs = Date.parse(String(prev?.lastUpdated || "")) || 0;
+            const remoteTs = Date.parse(String(remote?.lastUpdated || "")) || 0;
+            if (prevTs > remoteTs) return prev;
+            return { ...DEFAULT_CMS_SETTINGS, ...prev, ...remote };
+          });
         }
       },
       () => {
