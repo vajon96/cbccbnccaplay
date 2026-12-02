@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -9,6 +9,7 @@ import {
   Copy,
   FileText,
   Loader2,
+  RotateCcw,
   Search,
   Share2,
   ShieldCheck,
@@ -32,24 +33,22 @@ export function AnsarVdpHub() {
   const [search, setSearch] = useState("");
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      setLoading(true);
-      setError(null);
-      try {
-        const list = await fetchPublicAnsarVdpTests();
-        if (active) setTests(list);
-      } catch (err: any) {
-        if (active) setError(err?.message || "মডেল টেস্ট তালিকা লোড করা যায়নি।");
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => {
-      active = false;
-    };
+  const loadTests = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const list = await fetchPublicAnsarVdpTests();
+      setTests(list);
+    } catch (err: any) {
+      setError(err?.message || "মডেল টেস্ট তালিকা লোড করা যায়নি।");
+    } finally {
+      setLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    void loadTests();
+  }, [loadTests]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -151,8 +150,15 @@ export function AnsarVdpHub() {
               </p>
             </div>
           ) : error ? (
-            <div className="bg-rose-500/15 border border-rose-500/35 rounded-2xl p-6 text-sm font-bold text-rose-200">
-              {error}
+            <div className="bg-rose-500/15 border border-rose-500/35 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <p className="text-sm font-bold text-rose-200">{error}</p>
+              <button
+                type="button"
+                onClick={() => void loadTests()}
+                className="px-4 py-2 rounded-xl bg-[#C5A059] hover:bg-[#b59048] text-[#00152e] font-black text-xs uppercase tracking-wider inline-flex items-center gap-2 shrink-0 cursor-pointer"
+              >
+                <RotateCcw size={14} /> পুনরায় চেষ্টা করুন
+              </button>
             </div>
           ) : filtered.length === 0 ? (
             <div className="bg-[#061830] border border-white/10 rounded-2xl p-10 text-center space-y-2">

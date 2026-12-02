@@ -1,4 +1,15 @@
-import { auth, db, deleteDoc, doc, setDoc } from "../firebase";
+import {
+  auth,
+  collection,
+  db,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  setDoc,
+  where,
+} from "../firebase";
 import { apiFetch } from "../lib/api";
 import { getServerAuthHeaders } from "../lib/auth";
 import {
@@ -106,7 +117,13 @@ export async function fetchAnsarVdpAdminOverview(): Promise<AnsarVdpAdminOvervie
   if (!res.ok) {
     throw new Error(data?.error || "Failed to load Ansar & VDP admin overview");
   }
-  return data as AnsarVdpAdminOverview;
+  const overview = data as AnsarVdpAdminOverview;
+  if (auth.currentUser && Array.isArray(overview.tests)) {
+    for (const test of overview.tests.slice(0, 20)) {
+      void mirrorTestToFirestore(test);
+    }
+  }
+  return overview;
 }
 
 export async function createAnsarVdpQuestion(payload: {
@@ -282,13 +299,100 @@ export async function deleteAnsarVdpModelTest(testId: string): Promise<void> {
 // PUBLIC CANDIDATE API HELPERS (No BNCC Login Required)
 // =========================================================================
 
-export async function fetchPublicAnsarVdpTests(): Promise<AnsarVdpPublicTestMeta[]> {
-  const res = await apiFetch("/api/ansar-vdp/public/tests");
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data?.error || "Could not load Ansar & VDP tests");
+async function fetchPublicJsonWithRetry(
+  path: string,
+  init: RequestInit = {},
+  attempts = 3
+): Promise<{ res: Response; data: any; isJson: boolean }> {
+  let lastError: unknown = null;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const res = await apiFetch(path, {
+        ...init,
+        cache: "no-store",
+      });
+      const contentType = String(res.headers.get("content-type") || "").toLowerCase();
+      const rawText = await res.text();
+      let parsed: any = null;
+      let isJson = false;
+      if (rawText.trim().startsWith("{") || rawText.trim().startsWith("[") || contentType.includes("application/json")) {
+        try {
+          parsed = JSON.parse(rawText);
+          isJson = true;
+        } catch {
+          parsed = null;
+          isJson = false;
+        }
+      }
+
+      const shouldRetry =
+        i < attempts - 1 &&
+        (res.status >= 500 || res.status === 429 || !isJson);
+      if (!shouldRetry) {
+        return { res, data: parsed ?? {}, isJson };
+      }
+    } catch (err) {
+      lastError = err;
+      if (i === attempts - 1) {
+        throw err;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 450 * (i + 1)));
   }
-  return Array.isArray(data?.tests) ? data.tests : [];
+  throw lastError instanceof Error ? lastError : new Error("Network error while loading Ansar & VDP tests");
+}
+
+function normalizeFirestoreTestMeta(raw: Record<string, any>, fallbackId: string): AnsarVdpPublicTestMeta {
+  return {
+    testId: String(raw?.testId || fallbackId),
+    title: String(raw?.title || `মডেল টেস্ট ${fallbackId}`),
+    subtitle: typeof raw?.subtitle === "string" ? raw.subtitle : "Preliminary Model Test",
+    description:
+      typeof raw?.description === "string"
+        ? raw.description
+        : "অনলাইনে অনুশীলনমূলক MCQ পরীক্ষায় অংশগ্রহণ করুন।",
+    questionCount: Number(raw?.questionCount) || 20,
+    durationMinutes: Number(raw?.durationMinutes) || 20,
+    difficulty: (raw?.difficulty as AnsarVdpPublicTestMeta["difficulty"]) || "mixed",
+    subjects: Array.isArray(raw?.subjects) ? raw.subjects : [...ANSAR_VDP_SUBJECTS],
+    randomizeQuestions: raw?.randomizeQuestions !== false,
+    randomizeOptions: raw?.randomizeOptions !== false,
+    isEnabled: raw?.isEnabled !== false,
+    createdAt: String(raw?.createdAt || new Date().toISOString()),
+  };
+}
+
+export async function fetchPublicAnsarVdpTests(): Promise<AnsarVdpPublicTestMeta[]> {
+  let apiFailureMsg = "";
+  try {
+    const { res, data, isJson } = await fetchPublicJsonWithRetry("/api/ansar-vdp/public/tests");
+    if (res.ok && isJson && Array.isArray(data?.tests)) {
+      return data.tests as AnsarVdpPublicTestMeta[];
+    }
+    apiFailureMsg = typeof data?.error === "string" ? data.error : "";
+  } catch (err: any) {
+    apiFailureMsg = err?.message || "";
+  }
+
+  // Fallback to Firestore ansarVdpTests when the Express endpoint is unreachable or non-JSON
+  try {
+    const snap = await getDocs(
+      query(collection(db, "ansarVdpTests"), where("isEnabled", "==", true))
+    );
+    const firestoreTests = snap.docs
+      .map((d) => normalizeFirestoreTestMeta(d.data() as Record<string, any>, d.id))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    if (firestoreTests.length > 0) {
+      return firestoreTests;
+    }
+  } catch {
+    // Fall through to error handling below
+  }
+
+  throw new Error(
+    apiFailureMsg ||
+      "মডেল টেস্ট তালিকা লোড করা যায়নি। অনুগ্রহ করে কিছুক্ষণ পর পুনরায় চেষ্টা করুন (Could not load Ansar & VDP tests)।"
+  );
 }
 
 export async function fetchPublicAnsarVdpTestMeta(
@@ -297,15 +401,44 @@ export async function fetchPublicAnsarVdpTestMeta(
 ): Promise<AnsarVdpPublicTestMeta> {
   const querySuffix = preview ? "?preview=1" : "";
   const headers = preview ? await getServerAuthHeaders() : undefined;
-  const res = await apiFetch(
-    `/api/ansar-vdp/public/tests/${encodeURIComponent(testId)}${querySuffix}`,
-    headers ? { headers } : {}
-  );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.test) {
-    throw new Error(data?.error || "Model test not found or unavailable");
+  let apiFailureMsg = "";
+
+  try {
+    const { res, data, isJson } = await fetchPublicJsonWithRetry(
+      `/api/ansar-vdp/public/tests/${encodeURIComponent(testId)}${querySuffix}`,
+      headers ? { headers } : {}
+    );
+    if (res.ok && isJson && data?.test) {
+      return data.test as AnsarVdpPublicTestMeta;
+    }
+    apiFailureMsg = typeof data?.error === "string" ? data.error : "";
+    if (res.status === 403 || res.status === 404) {
+      if (isJson && apiFailureMsg) {
+        throw new Error(apiFailureMsg);
+      }
+    }
+  } catch (err: any) {
+    if (err instanceof Error && err.message === apiFailureMsg && apiFailureMsg) {
+      throw err;
+    }
+    apiFailureMsg = err?.message || apiFailureMsg;
   }
-  return data.test as AnsarVdpPublicTestMeta;
+
+  if (!preview) {
+    try {
+      const snap = await getDoc(doc(db, "ansarVdpTests", testId));
+      if (snap.exists()) {
+        const meta = normalizeFirestoreTestMeta(snap.data() as Record<string, any>, snap.id);
+        if (meta.isEnabled) {
+          return meta;
+        }
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  throw new Error(apiFailureMsg || "Model test not found or unavailable");
 }
 
 export async function startPublicAnsarVdpAttempt(

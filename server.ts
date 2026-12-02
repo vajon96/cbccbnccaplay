@@ -270,9 +270,22 @@ function isOriginAllowed(req: express.Request, origin: string): boolean {
 
 app.use("/api", (req, res, next) => {
   const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
+  const isPublicReadOnlyGet =
+    (req.method === "GET" || req.method === "HEAD") &&
+    (req.path.startsWith("/ansar-vdp/public/") ||
+      req.path.startsWith("/public/") ||
+      req.path === "/health" ||
+      req.path === "/cms/state");
+
   if (origin) {
     res.setHeader("Vary", "Origin");
     if (!isOriginAllowed(req, origin)) {
+      if (isPublicReadOnlyGet) {
+        res.setHeader("Access-Control-Allow-Origin", origin);
+        res.setHeader("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+        res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Requested-With, x-attempt-token");
+        return next();
+      }
       if (req.method === "OPTIONS") {
         return res.status(403).json({ error: "Origin not allowed by CORS policy" });
       }
@@ -281,7 +294,7 @@ app.use("/api", (req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, x-attempt-token");
     res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
     res.setHeader("Access-Control-Max-Age", "86400");
   }

@@ -94,57 +94,52 @@ export function AnsarVdpTestRunner() {
   answersRef.current = answers;
   const submittingRef = useRef(false);
 
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      if (!testId) {
-        setError("Invalid Test ID");
-        setLoading(false);
-        return;
-      }
-      setLoading(true);
-      setError(null);
-      try {
-        const meta = await fetchPublicAnsarVdpTestMeta(testId, isPreview);
-        if (!active) return;
-        setTestMeta(meta);
+  const loadTestMeta = useCallback(async () => {
+    if (!testId) {
+      setError("Invalid Test ID");
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      const meta = await fetchPublicAnsarVdpTestMeta(testId, isPreview);
+      setTestMeta(meta);
 
-        // Resume active/completed attempt from localStorage if present
-        const savedRaw = localStorage.getItem(storageKey);
-        if (savedRaw) {
-          try {
-            const parsed = JSON.parse(savedRaw);
-            if (parsed?.attemptId && parsed?.attemptToken) {
-              const resumed = await resumePublicAnsarVdpAttempt(
-                parsed.attemptId,
-                parsed.attemptToken
-              );
-              if (!active) return;
-              setCandidateName(resumed.candidateName);
-              setAttemptId(resumed.attemptId);
-              setAttemptToken(resumed.attemptToken);
-              setQuestions(resumed.questions || []);
-              setAnswers(resumed.answers || {});
-              setRemainingSeconds(resumed.remainingSeconds || 0);
-              if (resumed.result && resumed.status !== "in_progress") {
-                setResult(resumed.result);
-              }
+      // Resume active/completed attempt from localStorage if present
+      const savedRaw = localStorage.getItem(storageKey);
+      if (savedRaw) {
+        try {
+          const parsed = JSON.parse(savedRaw);
+          if (parsed?.attemptId && parsed?.attemptToken) {
+            const resumed = await resumePublicAnsarVdpAttempt(
+              parsed.attemptId,
+              parsed.attemptToken
+            );
+            setCandidateName(resumed.candidateName);
+            setAttemptId(resumed.attemptId);
+            setAttemptToken(resumed.attemptToken);
+            setQuestions(resumed.questions || []);
+            setAnswers(resumed.answers || {});
+            setRemainingSeconds(resumed.remainingSeconds || 0);
+            if (resumed.result && resumed.status !== "in_progress") {
+              setResult(resumed.result);
             }
-          } catch {
-            localStorage.removeItem(storageKey);
           }
+        } catch {
+          localStorage.removeItem(storageKey);
         }
-      } catch (err: any) {
-        if (active) setError(err?.message || "মডেল টেস্টটি লোড করা যায়নি।");
-      } finally {
-        if (active) setLoading(false);
       }
-    })();
-
-    return () => {
-      active = false;
-    };
+    } catch (err: any) {
+      setError(err?.message || "মডেল টেস্টটি লোড করা যায়নি।");
+    } finally {
+      setLoading(false);
+    }
   }, [testId, isPreview, storageKey]);
+
+  useEffect(() => {
+    void loadTestMeta();
+  }, [loadTestMeta]);
 
   const handleSubmit = useCallback(
     async (isAutoSubmit = false) => {
@@ -300,12 +295,21 @@ export function AnsarVdpTestRunner() {
             <AlertTriangle size={28} />
           </div>
           <h1 className="text-xl font-extrabold text-white">{error}</h1>
-          <Link
-            to="/exam/ansar-vdp"
-            className="px-6 py-3 rounded-xl bg-[#C5A059] text-[#00152e] font-black text-xs uppercase tracking-wider inline-flex items-center gap-2"
-          >
-            <ArrowLeft size={15} /> মডেল টেস্ট তালিকায় ফিরে যান
-          </Link>
+          <div className="flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => void loadTestMeta()}
+              className="px-5 py-3 rounded-xl bg-white/10 hover:bg-white/15 text-white font-black text-xs uppercase tracking-wider inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RotateCcw size={15} /> পুনরায় চেষ্টা করুন
+            </button>
+            <Link
+              to="/exam/ansar-vdp"
+              className="px-6 py-3 rounded-xl bg-[#C5A059] text-[#00152e] font-black text-xs uppercase tracking-wider inline-flex items-center gap-2"
+            >
+              <ArrowLeft size={15} /> মডেল টেস্ট তালিকায় ফিরে যান
+            </Link>
+          </div>
         </main>
       </div>
     );
