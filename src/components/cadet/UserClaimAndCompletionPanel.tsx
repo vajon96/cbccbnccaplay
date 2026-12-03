@@ -13,11 +13,17 @@ import {
   Sparkles,
 } from "lucide-react";
 import {
+  checkExistingAccountCentralMatch,
   getMyClaimStatus,
   respondToClaimInfoRequest,
   submitClaimedProfileCompletionUpdates,
 } from "../../services/centralCadetService";
-import { CadetClaimRequest, CentralCadetRecord } from "../../types/centralCadet";
+import {
+  CadetClaimRequest,
+  CentralCadetRecord,
+  ExistingAccountMatchResponse,
+  MaskedCadetSearchResult,
+} from "../../types/centralCadet";
 import { CadetClaimWorkflow } from "../auth/CadetClaimWorkflow";
 
 interface UserClaimAndCompletionPanelProps {
@@ -43,6 +49,8 @@ export function UserClaimAndCompletionPanel({
   const [claims, setClaims] = useState<CadetClaimRequest[]>([]);
   const [claimedRecord, setClaimedRecord] = useState<CentralCadetRecord | null>(null);
   const [showClaimFinder, setShowClaimFinder] = useState(false);
+  const [existingMatchResult, setExistingMatchResult] = useState<ExistingAccountMatchResponse | null>(null);
+  const [preselectedMatch, setPreselectedMatch] = useState<MaskedCadetSearchResult | null>(null);
 
   // Additional info response state
   const [activeRespondClaimId, setActiveRespondClaimId] = useState<string | null>(null);
@@ -71,6 +79,7 @@ export function UserClaimAndCompletionPanel({
       setClaims(data.claims);
       setClaimedRecord(data.claimedRecord);
       if (data.claimedRecord) {
+        setExistingMatchResult(null);
         const rec = data.claimedRecord;
         const approved = rec.userSubmittedUpdates?.approved || {};
         const pending = rec.userSubmittedUpdates?.pending || {};
@@ -84,13 +93,25 @@ export function UserClaimAndCompletionPanel({
           departmentOrGroup: pending.departmentOrGroup || approved.departmentOrGroup || rec.departmentOrGroup || "",
           fullAddress: pending.fullAddress || approved.fullAddress || rec.fullAddress || "",
         });
+      } else if (
+        !data.claims.some((c) =>
+          ["PENDING_VERIFICATION", "ADDITIONAL_INFO_REQUESTED", "MANUAL_VERIFICATION"].includes(c.status)
+        )
+      ) {
+        const matchData = await checkExistingAccountCentralMatch({
+          displayName: userDisplayName,
+          email: userEmail || "",
+        }).catch(() => null);
+        setExistingMatchResult(matchData);
+      } else {
+        setExistingMatchResult(null);
       }
     } catch {
       // Ignore quietly when unauthenticated
     } finally {
       setLoading(false);
     }
-  }, [userEmail]);
+  }, [userDisplayName, userEmail]);
 
   useEffect(() => {
     void loadClaimState();
@@ -166,7 +187,11 @@ export function UserClaimAndCompletionPanel({
                   </span>
                 </h2>
                 <p className="text-[11px] text-slate-300 font-mono">
-                  Record ID: {rec.internalRecordId} · Cadet No: {rec.cadetNumber} · Source: {rec.dataSource} ({rec.importBatchId})
+                  Record ID: {rec.internalRecordId} · Official Cadet No: {rec.officialCadetNumber || rec.cadetNumber} (READ ONLY)
+                  {rec.linkedProfileCadetNumber &&
+                    rec.linkedProfileCadetNumber !== (rec.officialCadetNumber || rec.cadetNumber) &&
+                    ` · Current Profile No: ${rec.linkedProfileCadetNumber}`}{" "}
+                  · Source: {rec.dataSource} ({rec.importBatchId})
                 </p>
               </div>
             </div>
@@ -505,6 +530,81 @@ export function UserClaimAndCompletionPanel({
         </div>
       )}
 
+      {/* Existing Account Automatic Match Suggestions (Masked, Never Auto-Linked) */}
+      {showFinder &&
+        existingMatchResult &&
+        existingMatchResult.matches.length > 0 &&
+        !claims.some((c) => ["PENDING_VERIFICATION", "ADDITIONAL_INFO_REQUESTED", "MANUAL_VERIFICATION"].includes(c.status)) && (
+          <div className="bg-white rounded-2xl border border-[#C5A059]/60 shadow-sm p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-[#002147] flex items-center gap-2">
+                  <Sparkles size={16} className="text-[#C5A059]" />
+                  <span>Possible Historical Cadet Match Found for Your Account</span>
+                </h3>
+                <p className="text-xs text-slate-600 mt-0.5">
+                  We matched your account name/email against unclaimed Central Cadet Database records. For security, no record is ever auto-linked or reveals private data until you verify your identity and an Administrator approves.
+                </p>
+              </div>
+              <span className="px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-[10px] font-bold uppercase text-amber-900">
+                Requires Identity Verification
+              </span>
+            </div>
+
+            {existingMatchResult.ambiguousMultiple && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-950 flex items-start gap-2">
+                <AlertTriangle size={15} className="text-amber-700 shrink-0 mt-0.5" />
+                <span>
+                  Multiple historical cadet records share a similar name. Select the matching batch/cadet number below and submit additional verification details for manual Admin approval.
+                </span>
+              </div>
+            )}
+
+            <div className="grid sm:grid-cols-2 gap-3">
+              {existingMatchResult.matches.map((m) => (
+                <div
+                  key={m.internalRecordId}
+                  className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col justify-between gap-2.5 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-[#002147]">{m.fullName}</span>
+                      <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700 font-mono text-[10px]">
+                        {m.claimStatus}
+                      </span>
+                    </div>
+                    <p className="font-mono font-bold text-[#002147]">
+                      Cadet No: {m.cadetNumber}
+                      {m.exCadetNumber ? ` · Ex: ${m.exCadetNumber}` : ""}
+                    </p>
+                    <p className="text-[11px] text-slate-600">
+                      {[m.batch, m.wing, m.rank, m.currentOrFormerStatus].filter(Boolean).join(" · ") || "Central Archive Record"}
+                    </p>
+                    {m.maskedEmailHint && (
+                      <p className="text-[10px] font-mono text-slate-500">
+                        Email Hint: {m.maskedEmailHint}
+                      </p>
+                    )}
+                    <p className="text-[10px] font-semibold text-emerald-700">
+                      Match Basis: {m.matchReason}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPreselectedMatch(m);
+                      setShowClaimFinder(true);
+                    }}
+                    className="w-full py-2 rounded-lg bg-[#002147] hover:bg-[#003366] text-white font-bold text-[11px] cursor-pointer"
+                  >
+                    Verify &amp; Claim This Record
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
       {/* Allow Standard Users who haven't claimed yet (or rejected) to search & claim */}
       {showFinder &&
         !claims.some((c) => ["PENDING_VERIFICATION", "ADDITIONAL_INFO_REQUESTED", "MANUAL_VERIFICATION"].includes(c.status)) && (
@@ -521,7 +621,12 @@ export function UserClaimAndCompletionPanel({
             </div>
             <button
               type="button"
-              onClick={() => setShowClaimFinder((v) => !v)}
+              onClick={() => {
+                setShowClaimFinder((v) => {
+                  if (v) setPreselectedMatch(null);
+                  return !v;
+                });
+              }}
               className="px-4 py-2.5 rounded-xl bg-[#002147] hover:bg-[#003366] text-white text-xs font-bold flex items-center gap-2 cursor-pointer"
             >
               <Search size={14} className="text-[#C5A059]" />
@@ -535,8 +640,10 @@ export function UserClaimAndCompletionPanel({
               isAuthenticated={true}
               userDisplayName={userDisplayName}
               userEmail={userEmail}
+              initialSelectedRecord={preselectedMatch}
               onClaimSubmitted={() => {
                 setShowClaimFinder(false);
+                setPreselectedMatch(null);
                 void loadClaimState();
               }}
             />

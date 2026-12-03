@@ -195,6 +195,32 @@ export const SECURITY_TESTS: SecurityTestCase[] = [
     payload: { cadetRecordId: 'REC-1', cadetNumber: '23154352', userId: 'cadet_A', photoUrl: '/api/media/file/a.jpg', photoType: 'ORIGINAL', approvalStatus: 'APPROVED', versionNumber: 1 },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 'SEC-22',
+    title: 'Non-admin Cadet attempting to modify currentProfileCadetNumber or officialCadetNumber',
+    collection: 'cadet_profiles',
+    operation: 'update',
+    actor: 'cadet_A',
+    payload: { currentProfileCadetNumber: '25154352', officialCadetNumber: '99999999' },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    id: 'SEC-23',
+    title: 'Non-admin attempting to forge cadet_profile_number_history audit record',
+    collection: 'cadet_profile_number_history',
+    operation: 'create',
+    actor: 'cadet_A',
+    payload: {
+      userId: 'cadet_A',
+      officialCadetNumber: '23154352',
+      previousProfileCadetNumber: '23154352',
+      newProfileCadetNumber: '25154352',
+      changeReason: 'Self change',
+      changedBy: 'cadet_A',
+      changedAt: '2026-12-03T00:00:00Z',
+    },
+    expected: 'PERMISSION_DENIED',
+  },
 ];
 
 

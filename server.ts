@@ -4821,6 +4821,7 @@ interface CadetSystemStore {
   achievements: any[];
   documents: any[];
   activities: any[];
+  numberHistory: any[];
   orgConfig: {
     id: string;
     wings: string[];
@@ -4901,6 +4902,7 @@ function emptyCadetSystemStore(): CadetSystemStore {
     achievements: [],
     documents: [],
     activities: [],
+    numberHistory: [],
     orgConfig: defaultCadetOrgConfig(),
     auditLogs: [],
   };
@@ -4925,6 +4927,7 @@ function readCadetSystemStore(): CadetSystemStore {
       achievements: Array.isArray(parsed.achievements) ? parsed.achievements : [],
       documents: Array.isArray(parsed.documents) ? parsed.documents : [],
       activities: Array.isArray(parsed.activities) ? parsed.activities : [],
+      numberHistory: Array.isArray(parsed.numberHistory) ? parsed.numberHistory : [],
       orgConfig:
         parsed.orgConfig && typeof parsed.orgConfig === "object"
           ? { ...defaultCadetOrgConfig(), ...parsed.orgConfig }
@@ -4976,11 +4979,15 @@ function makeCadetSystemAuditEntry(params: {
 function buildPublicCadetProjection(cadet: any) {
   if (!cadet) return null;
   const approvedPhoto = Boolean(cadet.publicPhotoApproved) ? cadet.photoUrl || "" : "";
+  const activeNo = cadet.currentProfileCadetNumber || cadet.cadetNumber;
+  const officialNo = cadet.officialCadetNumber || cadet.cadetNumber;
   return {
-    id: cadet.publicVerificationId || cadet.cadetNumber,
+    id: cadet.publicVerificationId || activeNo,
     cadetProfileId: cadet.id || cadet.userId,
-    publicVerificationId: cadet.publicVerificationId || cadet.cadetNumber,
-    cadetNumber: cadet.cadetNumber,
+    publicVerificationId: cadet.publicVerificationId || `BNCC-VRF-${activeNo}`,
+    cadetNumber: activeNo,
+    officialCadetNumber: officialNo,
+    currentProfileCadetNumber: activeNo,
     fullNameEnglish: cadet.fullNameEnglish,
     fullNameBangla: cadet.fullNameBangla || "",
     photoUrl: approvedPhoto,
@@ -5135,7 +5142,15 @@ app.get("/api/cadet-system/users", requireAuth(FULL_ADMIN_ROLES), (_req, res) =>
   const userMap = new Map<string, any>();
 
   for (const u of store.users) {
-    if (u?.uid) userMap.set(u.uid, { ...u });
+    if (u?.uid) {
+      const linkedCadet = store.cadetProfiles.find((c) => c.userId === u.uid);
+      userMap.set(u.uid, {
+        ...u,
+        cadetNumber: linkedCadet?.currentProfileCadetNumber || linkedCadet?.cadetNumber || u.cadetNumber || "",
+        officialCadetNumber: linkedCadet?.officialCadetNumber || u.officialCadetNumber || linkedCadet?.cadetNumber || "",
+        currentProfileCadetNumber: linkedCadet?.currentProfileCadetNumber || linkedCadet?.cadetNumber || u.currentProfileCadetNumber || "",
+      });
+    }
   }
 
   // Merge any applicant-backed users so admins can search and designate from one unified list
@@ -5159,7 +5174,9 @@ app.get("/api/cadet-system/users", requireAuth(FULL_ADMIN_ROLES), (_req, res) =>
         prev?.cadetStatus ||
         (String(appRecord.status || "").toLowerCase() === "approved" ? "Pending Cadet Verification" : "Applicant"),
       cadetProfileId: linkedCadet?.id || prev?.cadetProfileId || "",
-      cadetNumber: linkedCadet?.cadetNumber || prev?.cadetNumber || "",
+      cadetNumber: linkedCadet?.currentProfileCadetNumber || linkedCadet?.cadetNumber || prev?.cadetNumber || "",
+      officialCadetNumber: linkedCadet?.officialCadetNumber || prev?.officialCadetNumber || linkedCadet?.cadetNumber || "",
+      currentProfileCadetNumber: linkedCadet?.currentProfileCadetNumber || linkedCadet?.cadetNumber || prev?.currentProfileCadetNumber || "",
       applicantId: appRecord.id,
       registrationNumber: appRecord.registrationNumber || appRecord.id,
       institution: appRecord.collegeName || prev?.institution || "Cox's Bazar City College",
@@ -5335,9 +5352,18 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
       activePhotoUrl ||
       "";
     const resolvedOrig = cadetProfile.originalPhotoUrl || historicalPhoto || "";
+    const resolvedOfficialNo =
+      cadetProfile.officialCadetNumber ||
+      historicalRecord?.officialCadetNumber ||
+      historicalRecord?.cadetNumber ||
+      cadetProfile.cadetNumber;
+    const resolvedCurrentNo = cadetProfile.currentProfileCadetNumber || cadetProfile.cadetNumber;
     cadetProfile = {
       ...cadetProfile,
       centralRecordId: cadetProfile.centralRecordId || historicalRecord?.internalRecordId,
+      officialCadetNumber: resolvedOfficialNo,
+      currentProfileCadetNumber: resolvedCurrentNo,
+      cadetNumber: resolvedCurrentNo,
       photoUrl: resolvedPhoto,
       currentPhotoUrl: cadetProfile.currentPhotoUrl || resolvedPhoto,
       originalPhotoUrl: resolvedOrig,
@@ -5368,6 +5394,13 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
   const achievements = store.achievements.filter((r) => r.userId === userId);
   const documents = store.documents.filter((r) => r.userId === userId);
   const activities = store.activities.filter((r) => r.userId === userId);
+  const numberHistory = (Array.isArray(store.numberHistory) ? store.numberHistory : [])
+    .filter(
+      (nh) =>
+        nh.userId === userId ||
+        (historicalRecord && nh.centralRecordId === historicalRecord.internalRecordId)
+    )
+    .sort((a, b) => String(b.changedAt || "").localeCompare(String(a.changedAt || "")));
 
   return res.json({
     bundle: {
@@ -5376,7 +5409,18 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
         photoURL: finalPhoto,
         cadetStatus: cadetProfile?.cadetStatus || userRec.cadetStatus || "Standard User",
         cadetProfileId: cadetProfile?.id || userRec.cadetProfileId || "",
-        cadetNumber: cadetProfile?.cadetNumber || userRec.cadetNumber || "",
+        cadetNumber: cadetProfile?.currentProfileCadetNumber || cadetProfile?.cadetNumber || userRec.cadetNumber || "",
+        officialCadetNumber:
+          cadetProfile?.officialCadetNumber ||
+          historicalRecord?.officialCadetNumber ||
+          historicalRecord?.cadetNumber ||
+          userRec.officialCadetNumber ||
+          "",
+        currentProfileCadetNumber:
+          cadetProfile?.currentProfileCadetNumber ||
+          cadetProfile?.cadetNumber ||
+          userRec.currentProfileCadetNumber ||
+          "",
       },
       userProfile: {
         ...personal,
@@ -5386,6 +5430,7 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
       historicalRecord,
       profileLink: centralLinked.profileLink,
       photoHistory: centralLinked.photoHistory,
+      numberHistory,
       serviceRecords,
       rankHistory,
       trainingRecords,
@@ -5411,6 +5456,17 @@ app.patch("/api/cadet-system/profile/:userId/personal", requireAuth(), (req, res
   }
 
   const body = req.body || {};
+  if (
+    !isStaff &&
+    (body.cadetNumber !== undefined ||
+      body.officialCadetNumber !== undefined ||
+      body.currentProfileCadetNumber !== undefined ||
+      body.publicVerificationId !== undefined)
+  ) {
+    return res.status(403).json({
+      error: "Unauthorized: Only authorized administrators may modify Official or Current Profile Cadet Numbers.",
+    });
+  }
   const store = readCadetSystemStore();
   const idx = store.userProfiles.findIndex((p) => p.uid === userId);
   const existing = idx >= 0 ? store.userProfiles[idx] : null;
@@ -5607,6 +5663,8 @@ app.post("/api/cadet-system/admin/designate-cadet", requireAuth(FULL_ADMIN_ROLES
     permanentUserId: permId,
     applicantId: safeCleanText(body.applicantId || existingUser?.applicantId || matchedApp?.id || "", 64),
     cadetNumber,
+    officialCadetNumber: cadetNumber,
+    currentProfileCadetNumber: cadetNumber,
     publicVerificationId,
     fullNameEnglish,
     fullNameBangla,
@@ -5800,6 +5858,170 @@ app.patch("/api/cadet-system/admin/cadet/:userId/status", requireAuth(FULL_ADMIN
 
   writeCadetSystemStore(store);
   return res.json({ success: true, cadetProfile: updated });
+});
+
+app.get("/api/cadet-system/cadet/:userId/number-history", requireAuth(), (req, res) => {
+  const session = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const isStaff = FULL_ADMIN_ROLES.includes(session.role) || QR_INSPECTOR_ROLES.includes(session.role);
+  const isSelf = session.uid === userId || session.id === userId;
+  if (!isStaff && !isSelf) {
+    return res.status(403).json({ error: "Access denied" });
+  }
+  const store = readCadetSystemStore();
+  const entries = (Array.isArray(store.numberHistory) ? store.numberHistory : [])
+    .filter((nh) => nh.userId === userId)
+    .sort((a, b) => String(b.changedAt || "").localeCompare(String(a.changedAt || "")));
+  return res.json({ entries });
+});
+
+app.patch("/api/cadet-system/admin/cadet/:userId/cadet-number", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(req.params.userId, 128);
+  const newCadetNumber = safeCleanText(req.body?.newCadetNumber || "", 64).trim();
+  const changeReason = safeCleanText(req.body?.changeReason || "", 400).trim();
+
+  if (!newCadetNumber || newCadetNumber.length < 2) {
+    return res.status(400).json({ error: "Valid new Profile Cadet Number is required." });
+  }
+  if (!changeReason || changeReason.length < 3) {
+    return res.status(400).json({ error: "Change Reason is required for Cadet Number updates." });
+  }
+
+  const store = readCadetSystemStore();
+  const cIdx = store.cadetProfiles.findIndex((c) => c.userId === userId);
+  if (cIdx < 0) {
+    return res.status(404).json({ error: "Cadet profile not found for this user." });
+  }
+
+  const prev = store.cadetProfiles[cIdx];
+  const officialNo = String(prev.officialCadetNumber || prev.cadetNumber).trim();
+  const prevCurrentNo = String(prev.currentProfileCadetNumber || prev.cadetNumber).trim();
+  const candidateUpper = newCadetNumber.toUpperCase();
+
+  if (candidateUpper === prevCurrentNo.toUpperCase()) {
+    return res.status(400).json({ error: "New Cadet Number matches the existing Current Profile Cadet Number." });
+  }
+
+  // Enforce global uniqueness across all OTHER cadets' active and official numbers
+  const profileConflict = store.cadetProfiles.find((c) => {
+    if (c.userId === userId) return false;
+    return (
+      String(c.cadetNumber || "").trim().toUpperCase() === candidateUpper ||
+      String(c.currentProfileCadetNumber || "").trim().toUpperCase() === candidateUpper ||
+      String(c.officialCadetNumber || "").trim().toUpperCase() === candidateUpper
+    );
+  });
+  if (profileConflict) {
+    return res.status(409).json({
+      error: `Cadet Number "${newCadetNumber}" is already assigned to ${profileConflict.fullNameEnglish} (${profileConflict.permanentUserId}).`,
+    });
+  }
+  if (centralCadetApi?.hasActiveNumberConflict?.(candidateUpper, userId)) {
+    return res.status(409).json({
+      error: `Cadet Number "${newCadetNumber}" belongs to another record in the Central Cadet Database.`,
+    });
+  }
+
+  const nowIso = new Date().toISOString();
+  const actorName = actor.name || actor.email || "Administrator";
+  const actorUid = actor.uid || actor.id;
+  const newVerificationId = `BNCC-VRF-${newCadetNumber.replace(/[^A-Z0-9-]/gi, "").toUpperCase()}`;
+
+  const updated = {
+    ...prev,
+    officialCadetNumber: officialNo,
+    previousProfileCadetNumber: prevCurrentNo,
+    currentProfileCadetNumber: newCadetNumber,
+    cadetNumber: newCadetNumber,
+    publicVerificationId: newVerificationId,
+    cadetNumberChangeReason: changeReason,
+    cadetNumberChangedBy: actorName,
+    cadetNumberChangedAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.cadetProfiles[cIdx] = updated;
+
+  const uIdx = store.users.findIndex((u) => u.uid === userId);
+  if (uIdx >= 0) {
+    store.users[uIdx] = {
+      ...store.users[uIdx],
+      cadetNumber: newCadetNumber,
+      officialCadetNumber: officialNo,
+      currentProfileCadetNumber: newCadetNumber,
+      updatedAt: nowIso,
+    };
+  }
+
+  const numberEntry = {
+    id: `cnh_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    permanentUserId: prev.permanentUserId || makePermanentUserId(userId),
+    centralRecordId: prev.centralRecordId || "",
+    officialCadetNumber: officialNo,
+    previousProfileCadetNumber: prevCurrentNo,
+    newProfileCadetNumber: newCadetNumber,
+    changeReason,
+    changedBy: actorName,
+    changedByUid: actorUid,
+    changedAt: nowIso,
+  };
+  if (!Array.isArray(store.numberHistory)) store.numberHistory = [];
+  store.numberHistory.unshift(numberEntry);
+
+  store.serviceRecords.unshift({
+    id: `srv_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+    userId,
+    cadetProfileId: userId,
+    eventType: "CADET_NUMBER_ASSIGNED",
+    title: `Profile Cadet Number Updated: ${prevCurrentNo} -> ${newCadetNumber}`,
+    description: `Official Historical Cadet No. (${officialNo}) preserved read-only. Reason: ${changeReason}`,
+    effectiveDate: nowIso.slice(0, 10),
+    recordedByUid: actorUid,
+    recordedByName: actorName,
+    createdAt: nowIso,
+  });
+
+  store.auditLogs.unshift(
+    makeCadetSystemAuditEntry({
+      actor,
+      action: "CADET_NUMBER_UPDATED",
+      targetUserId: userId,
+      targetCadetNumber: newCadetNumber,
+      details: `Updated active Profile Cadet No. ${prevCurrentNo} -> ${newCadetNumber} (Historical Official No. ${officialNo} untouched). Reason: ${changeReason}`,
+      beforeState: { officialCadetNumber: officialNo, currentProfileCadetNumber: prevCurrentNo },
+      afterState: { officialCadetNumber: officialNo, currentProfileCadetNumber: newCadetNumber },
+    })
+  );
+
+  writeCadetSystemStore(store);
+
+  const syncedCentralRecord =
+    centralCadetApi?.syncProfileCadetNumberChange?.({
+      userId,
+      centralRecordId: prev.centralRecordId,
+      officialCadetNumber: officialNo,
+      previousProfileCadetNumber: prevCurrentNo,
+      newProfileCadetNumber: newCadetNumber,
+      changeReason,
+      actorUid,
+      actorName,
+    }) || null;
+
+  return res.json({
+    success: true,
+    cadetProfile: updated,
+    numberEntry,
+    centralRecord: syncedCentralRecord,
+    publicVerification: buildPublicCadetProjection(updated),
+    officialProjection: buildPublicCadetProjection({
+      ...updated,
+      publicVerificationId: `BNCC-VRF-${officialNo.replace(/[^A-Z0-9-]/gi, "").toUpperCase()}`,
+    }),
+  });
 });
 
 app.post("/api/cadet-system/admin/cadet/:userId/promote", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
@@ -6310,13 +6532,33 @@ app.get("/api/public/cadets/verify", rateLimit(5 * 60 * 1000, 90), (req, res) =>
   }
   const normalized = q.toUpperCase();
   const store = readCadetSystemStore();
-  const match = store.cadetProfiles.find(
-    (c) =>
+  let match = store.cadetProfiles.find((c) => {
+    const offNo = String(c.officialCadetNumber || "").trim().toUpperCase();
+    const curNo = String(c.currentProfileCadetNumber || c.cadetNumber || "").trim().toUpperCase();
+    const prevNo = String(c.previousProfileCadetNumber || "").trim().toUpperCase();
+    return (
       String(c.cadetNumber || "").trim().toUpperCase() === normalized ||
+      (curNo && curNo === normalized) ||
+      (offNo && offNo === normalized) ||
+      (prevNo && prevNo === normalized) ||
       String(c.publicVerificationId || "").trim().toUpperCase() === normalized ||
+      (offNo && `BNCC-VRF-${offNo}` === normalized) ||
+      (curNo && `BNCC-VRF-${curNo}` === normalized) ||
       String(c.id || "").trim().toUpperCase() === normalized ||
       String(c.permanentUserId || "").trim().toUpperCase() === normalized
-  );
+    );
+  });
+  if (!match && Array.isArray(store.numberHistory)) {
+    const histMatch = store.numberHistory.find(
+      (nh) =>
+        String(nh.officialCadetNumber || "").trim().toUpperCase() === normalized ||
+        String(nh.previousProfileCadetNumber || "").trim().toUpperCase() === normalized ||
+        String(nh.newProfileCadetNumber || "").trim().toUpperCase() === normalized
+    );
+    if (histMatch) {
+      match = store.cadetProfiles.find((c) => c.userId === histMatch.userId);
+    }
+  }
   if (match) {
     return res.json({
       found: true,

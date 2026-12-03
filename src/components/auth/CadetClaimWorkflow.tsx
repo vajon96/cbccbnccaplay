@@ -1,4 +1,4 @@
-import { useState, FormEvent } from "react";
+import { useState, useEffect, FormEvent } from "react";
 import {
   Search,
   ShieldCheck,
@@ -31,6 +31,7 @@ interface CadetClaimWorkflowProps {
   userDisplayName?: string;
   userEmail?: string | null;
   lang?: "bn" | "en";
+  initialSelectedRecord?: MaskedCadetSearchResult | null;
   onRequireAuthFirst?: (selectedRecord: MaskedCadetSearchResult, verification: ClaimVerificationDetails) => void;
   onClaimSubmitted?: (claim: CadetClaimRequest) => void;
 }
@@ -41,6 +42,7 @@ export function CadetClaimWorkflow({
   userDisplayName = "",
   userEmail = "",
   lang = "bn",
+  initialSelectedRecord = null,
   onRequireAuthFirst,
   onClaimSubmitted,
 }: CadetClaimWorkflowProps) {
@@ -49,9 +51,20 @@ export function CadetClaimWorkflow({
   const [batchFilter, setBatchFilter] = useState("");
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState("");
-  const [results, setResults] = useState<MaskedCadetSearchResult[] | null>(null);
+  const [results, setResults] = useState<MaskedCadetSearchResult[] | null>(
+    initialSelectedRecord ? [initialSelectedRecord] : null
+  );
   const [ambiguousMultiple, setAmbiguousMultiple] = useState(false);
-  const [selectedRecord, setSelectedRecord] = useState<MaskedCadetSearchResult | null>(null);
+  const [selectedRecord, setSelectedRecord] = useState<MaskedCadetSearchResult | null>(
+    initialSelectedRecord
+  );
+
+  useEffect(() => {
+    if (initialSelectedRecord) {
+      setSelectedRecord(initialSelectedRecord);
+      setResults([initialSelectedRecord]);
+    }
+  }, [initialSelectedRecord]);
 
   // Verification details submitted by claimant
   const [submittedFullName, setSubmittedFullName] = useState(userDisplayName || "");

@@ -14,6 +14,7 @@ import {
 import {
   CadetClaimRequest,
   CadetImportLog,
+  CadetNumberHistoryEntry,
   CadetPhotoHistoryEntry,
   CadetProfileLink,
   CadetRecordHistoryEntry,
@@ -226,6 +227,9 @@ function buildOverviewStats(store: CentralCadetStore): CentralCadetOverviewStats
     duplicateAlertCount: store.records.filter((r) => (r.duplicateFlags || []).length > 0).length,
     recordsWithMissingFields: store.records.filter((r) => (r.missingFields || []).length > 0)
       .length,
+    photoReplacementAlerts: store.photoHistory.filter(
+      (p) => p.photoType === "USER_UPLOADED" && !p.reviewedAt
+    ).length,
     batches,
   };
 }
@@ -300,9 +304,15 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       const r = store.records[i];
       const orig = getOriginalPhotoUrl(r);
       const curr = String(r.currentPhotoUrl || orig || "").trim();
-      if ((orig && !r.originalPhotoUrl) || (curr && !r.currentPhotoUrl)) {
+      const origNo = String(r.officialCadetNumber || r.cadetNumber || "").trim();
+      if (
+        (orig && !r.originalPhotoUrl) ||
+        (curr && !r.currentPhotoUrl) ||
+        (origNo && !r.officialCadetNumber)
+      ) {
         store.records[i] = {
           ...r,
+          officialCadetNumber: origNo || r.cadetNumber,
           originalPhotoUrl: orig || undefined,
           originalPhotoRef: r.originalPhotoRef || (orig ? "historical_import_url" : undefined),
           currentPhotoUrl: curr || undefined,
@@ -462,6 +472,8 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       }
 
       const cNo = cleanRawCell(rec.cadetNumber).toUpperCase();
+      const offNo = cleanRawCell(rec.officialCadetNumber).toUpperCase();
+      const linkedNo = cleanRawCell(rec.linkedProfileCadetNumber).toUpperCase();
       const exNo = cleanRawCell(rec.exCadetNumber).toUpperCase();
       const nameNorm = normalizeLookupToken(rec.fullName);
       const altNorm = normalizeLookupToken(rec.alternativeName);
@@ -472,10 +484,20 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       let requiresManualReview = false;
 
       if (searchBy === "cadet_number" || searchBy === "auto") {
-        if (cNo && cNo === qUpper) {
+        if (
+          (cNo && cNo === qUpper) ||
+          (offNo && offNo === qUpper) ||
+          (linkedNo && linkedNo === qUpper)
+        ) {
           baseScore = 100;
-          matchReason = "Exact Cadet Number match";
-        } else if (searchBy === "cadet_number" && cNo && cNo.includes(qUpper)) {
+          matchReason =
+            linkedNo && linkedNo === qUpper && linkedNo !== cNo
+              ? "Current Profile Cadet Number match"
+              : "Exact Cadet Number match";
+        } else if (
+          searchBy === "cadet_number" &&
+          ((cNo && cNo.includes(qUpper)) || (linkedNo && linkedNo.includes(qUpper)))
+        ) {
           baseScore = 70;
           matchReason = "Partial Cadet Number match";
           requiresManualReview = true;
@@ -533,6 +555,156 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       results,
       totalMatches: scored.length,
       ambiguousMultiple,
+    });
+  });
+
+  // Check existing authenticated user account against unclaimed Central Cadet Database records (Masked Non-PII, Never Auto-Links)
+  app.get("/api/central-cadets/existing-account-match", requireAuth(), (req, res) => {
+    const session = (req as any).serverUser;
+    const uid = safeCleanText(session.uid || session.id, 128);
+    if (!uid) {
+      return res.status(401).json({ error: "Authentication required" });
+    }
+    const store = readCentralStore();
+    const sysStore = readCadetSystemStore();
+
+    const alreadyLinkedRec = store.records.find(
+      (r) => r.claimStatus === "CLAIMED" && r.claimedByUserId === uid
+    );
+    const alreadyLinkedProfile = sysStore.cadetProfiles.find((cp: any) => cp.userId === uid);
+    if (alreadyLinkedRec || alreadyLinkedProfile) {
+      return res.json({
+        alreadyLinked: true,
+        hasPendingClaim: false,
+        matches: [],
+        ambiguousMultiple: false,
+        matchBasis: "already_linked",
+      });
+    }
+
+    const activePendingClaim = store.claims.find(
+      (c) =>
+        c.submittedUserId === uid &&
+        ["PENDING_VERIFICATION", "ADDITIONAL_INFO_REQUESTED", "MANUAL_VERIFICATION"].includes(c.status)
+    );
+    if (activePendingClaim) {
+      return res.json({
+        alreadyLinked: false,
+        hasPendingClaim: true,
+        matches: [],
+        ambiguousMultiple: false,
+        matchBasis: "pending_claim",
+      });
+    }
+
+    const userRec = sysStore.users.find((u: any) => u.uid === uid);
+    const personal = sysStore.userProfiles.find((p: any) => p.uid === uid);
+
+    const candidateEmail = safeCleanText(session.email || userRec?.email || personal?.email || "", 160)
+      .trim()
+      .toLowerCase();
+    const candidateNames = Array.from(
+      new Set(
+        [
+          session.name,
+          userRec?.displayName,
+          personal?.fullNameEnglish,
+          personal?.fullNameBangla,
+        ]
+          .map((n) => normalizeLookupToken(n || ""))
+          .filter((n) => n.length >= 3)
+      )
+    );
+    const candidateBatch = normalizeLookupToken(personal?.academicSession || "");
+
+    if (!candidateEmail && candidateNames.length === 0) {
+      return res.json({
+        alreadyLinked: false,
+        hasPendingClaim: false,
+        matches: [],
+        ambiguousMultiple: false,
+        matchBasis: "insufficient_identity_signals",
+      });
+    }
+
+    const scored: Array<{ score: number; preview: MaskedCadetSearchResult }> = [];
+    for (const rec of store.records) {
+      if (rec.claimStatus === "CLAIMED") continue;
+
+      const recEmails = Array.from(
+        new Set(
+          [rec.emailAddress, ...(Array.isArray(rec.allEmails) ? rec.allEmails : [])]
+            .map((e) => String(e || "").trim().toLowerCase())
+            .filter(Boolean)
+        )
+      );
+      const emailMatched = Boolean(candidateEmail && recEmails.includes(candidateEmail));
+
+      const recNames = [rec.fullName, rec.alternativeName, rec.banglaName]
+        .map((n) => normalizeLookupToken(n || ""))
+        .filter(Boolean);
+
+      let nameScore = 0;
+      for (const cn of candidateNames) {
+        if (recNames.some((rn) => rn === cn)) {
+          nameScore = Math.max(nameScore, 82);
+        } else {
+          const cTokens = cn.split(/\s+/).filter((t) => t.length >= 2);
+          if (
+            cTokens.length >= 2 &&
+            recNames.some((rn) => cTokens.every((t) => rn.includes(t)))
+          ) {
+            nameScore = Math.max(nameScore, 64);
+          }
+        }
+      }
+
+      if (!emailMatched && nameScore === 0) continue;
+
+      let totalScore = emailMatched ? Math.max(96, nameScore + 12) : nameScore;
+      const batchMatched = Boolean(
+        candidateBatch &&
+          rec.batch &&
+          normalizeLookupToken(rec.batch).includes(candidateBatch)
+      );
+      if (batchMatched) totalScore += 6;
+
+      const reasonParts: string[] = [];
+      if (emailMatched) reasonParts.push("Registered email match");
+      if (nameScore >= 82) reasonParts.push("Exact name match");
+      else if (nameScore > 0) reasonParts.push("Similar name match");
+      if (batchMatched) reasonParts.push("Batch match");
+
+      scored.push({
+        score: totalScore,
+        preview: buildMaskedPreview(
+          rec,
+          reasonParts.join(" + ") || "Historical record candidate",
+          emailMatched ? "partial" : "none",
+          true // Always require verification + admin approval — never auto-link
+        ),
+      });
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    const matches = scored.slice(0, 8).map((s) => s.preview);
+    const ambiguousMultiple = matches.length > 1;
+    if (ambiguousMultiple) {
+      matches.forEach((m) => {
+        m.requiresManualReview = true;
+      });
+    }
+
+    return res.json({
+      alreadyLinked: false,
+      hasPendingClaim: false,
+      matches,
+      ambiguousMultiple,
+      matchBasis: ambiguousMultiple
+        ? "Multiple historical records match this name or details — additional identity verification required."
+        : matches.length === 1
+        ? "Potential historical cadet record located — verify identity to request Admin linking."
+        : "no_unclaimed_match",
     });
   });
 
@@ -886,6 +1058,17 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     }
 
     const body = req.body || {};
+    if (
+      !fullAdminRoles.includes(session.role) &&
+      (body.cadetNumber !== undefined ||
+        body.officialCadetNumber !== undefined ||
+        body.currentProfileCadetNumber !== undefined ||
+        body.publicVerificationId !== undefined)
+    ) {
+      return res.status(403).json({
+        error: "Unauthorized: Only authorized administrators may modify Official or Profile Cadet Numbers.",
+      });
+    }
     const updates: Record<string, string> = {};
     const allowedKeys = [
       "emailAddress",
@@ -1024,12 +1207,26 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     const missingOnly = req.query?.missingOnly === "true";
     const duplicatesOnly = req.query?.duplicatesOnly === "true";
 
+    const sysStore = readCadetSystemStore();
     const filtered = store.records.filter((r) => {
       if (q) {
+        const userHistNums = Array.isArray(sysStore.numberHistory)
+          ? sysStore.numberHistory
+              .filter(
+                (nh: any) =>
+                  nh.centralRecordId === r.internalRecordId ||
+                  (r.claimedByUserId && nh.userId === r.claimedByUserId)
+              )
+              .map((nh: any) => `${nh.officialCadetNumber} ${nh.previousProfileCadetNumber} ${nh.newProfileCadetNumber}`)
+              .join(" ")
+          : "";
         const hay = [
           r.internalRecordId,
           r.cadetNumber,
+          r.officialCadetNumber,
+          r.linkedProfileCadetNumber,
           r.exCadetNumber,
+          userHistNums,
           r.fullName,
           r.alternativeName,
           r.banglaName,
@@ -1448,6 +1645,16 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     const linkedCadetProfile = linkedUid
       ? sysStore.cadetProfiles.find((cp: any) => cp.userId === linkedUid) || null
       : null;
+    const numberHistory: CadetNumberHistoryEntry[] = (
+      Array.isArray(sysStore.numberHistory) ? sysStore.numberHistory : []
+    )
+      .filter(
+        (nh: CadetNumberHistoryEntry) =>
+          nh.centralRecordId === recordId || (linkedUid && nh.userId === linkedUid)
+      )
+      .sort((a: CadetNumberHistoryEntry, b: CadetNumberHistoryEntry) =>
+        String(b.changedAt || "").localeCompare(String(a.changedAt || ""))
+      );
 
     return res.json({
       record,
@@ -1455,6 +1662,7 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       history,
       profileLink,
       photoHistory,
+      numberHistory,
       linkedUser,
       linkedUserProfile,
       linkedCadetProfile,
@@ -2043,8 +2251,13 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           });
         }
 
+        const officialCadetNumber = String(record.officialCadetNumber || record.cadetNumber).trim();
+        const activeProfileNumber = String(record.linkedProfileCadetNumber || officialCadetNumber).trim();
+
         store.records[recIdx] = {
           ...record,
+          officialCadetNumber,
+          linkedProfileCadetNumber: activeProfileNumber,
           claimStatus: "CLAIMED",
           claimedByUserId: targetUid,
           claimedByPermanentUserId: permanentUserId,
@@ -2069,7 +2282,8 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           permanentUserId,
           cadetRecordId: record.internalRecordId,
           cadetProfileId: targetUid,
-          cadetNumber: record.cadetNumber,
+          cadetNumber: activeProfileNumber,
+          officialCadetNumber,
           linkedAt: nowIso,
           linkedBy: actorUid,
           linkedByName: actorName,
@@ -2090,7 +2304,7 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           actorUid,
           actorName,
           source: "admin_claim_approval",
-          details: `Approved claim ${claim.id}: linked Central Cadet ${record.cadetNumber} to User ${permanentUserId} (${claim.registeredEmail || targetUid}).`,
+          details: `Approved claim ${claim.id}: linked Central Cadet ${officialCadetNumber} to User ${permanentUserId} (${claim.registeredEmail || targetUid}).`,
           timestamp: nowIso,
         });
 
@@ -2101,7 +2315,7 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           : /air/i.test(record.wing)
           ? "Air"
           : "Army";
-        const publicVerificationId = `BNCC-VRF-${record.cadetNumber.replace(/[^A-Z0-9-]/g, "")}`;
+        const publicVerificationId = `BNCC-VRF-${activeProfileNumber.replace(/[^A-Z0-9-]/g, "")}`;
         const existingProfileIdx = sysStore.cadetProfiles.findIndex((cp: any) => cp.userId === targetUid);
 
         const linkedCadetProfile = {
@@ -2109,7 +2323,9 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           userId: targetUid,
           permanentUserId,
           centralRecordId: record.internalRecordId,
-          cadetNumber: record.cadetNumber,
+          cadetNumber: activeProfileNumber,
+          officialCadetNumber,
+          currentProfileCadetNumber: activeProfileNumber,
           publicVerificationId,
           fullNameEnglish: record.fullName,
           fullNameBangla: record.banglaName || "",
@@ -2174,7 +2390,9 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           isActive: true,
           cadetStatus: mappedCadetStatus,
           cadetProfileId: targetUid,
-          cadetNumber: record.cadetNumber,
+          cadetNumber: activeProfileNumber,
+          officialCadetNumber,
+          currentProfileCadetNumber: activeProfileNumber,
           profileUrl: `/profile/${targetUid}`,
           updatedAt: nowIso,
         };
@@ -2453,6 +2671,119 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     }
   );
 
+  // Admin Disconnect / Unlink a wrongly linked account from a Central Cadet Record
+  app.post(
+    "/api/admin/central-cadets/:recordId/disconnect",
+    requireAuth(fullAdminRoles),
+    (req, res) => {
+      if (!verifySameOriginMutation(req)) {
+        return res.status(403).json({ error: "Cross-origin request rejected" });
+      }
+      const actor = (req as any).serverUser;
+      const recordId = safeCleanText(req.params.recordId, 128);
+      const reason = safeCleanText(req.body?.reason || "", 400);
+      if (!reason || reason.length < 3) {
+        return res.status(400).json({ error: "Please provide a clear reason for disconnecting this linked account." });
+      }
+
+      const store = readCentralStore();
+      const recIdx = store.records.findIndex((r) => r.internalRecordId === recordId);
+      if (recIdx < 0) {
+        return res.status(404).json({ error: "Central Cadet record not found." });
+      }
+      const record = store.records[recIdx];
+      const activeLink = store.profileLinks.find(
+        (l) => l.cadetRecordId === recordId && l.status === "ACTIVE"
+      );
+      const linkedUid = record.claimedByUserId || activeLink?.userId || "";
+      if (!linkedUid && record.claimStatus !== "CLAIMED") {
+        return res.status(400).json({ error: "This Central Cadet record is not currently linked to any user account." });
+      }
+
+      const nowIso = new Date().toISOString();
+      const actorUid = actor.uid || actor.id;
+      const actorName = actor.name || actor.email || "Administrator";
+
+      store.profileLinks = store.profileLinks.map((l) =>
+        (l.cadetRecordId === recordId || (linkedUid && l.userId === linkedUid)) && l.status === "ACTIVE"
+          ? {
+              ...l,
+              status: "REVOKED",
+              unlinkedAt: nowIso,
+              unlinkedBy: actorName,
+              unlinkReason: reason,
+            }
+          : l
+      );
+
+      store.records[recIdx] = {
+        ...record,
+        claimStatus: "UNCLAIMED",
+        claimedByUserId: null,
+        claimedByPermanentUserId: null,
+        linkedCadetProfileId: null,
+        linkedProfileCadetNumber: undefined,
+        claimedAt: null,
+        claimApprovedBy: null,
+        claimApprovedByName: null,
+        updatedAt: nowIso,
+      };
+
+      store.history.unshift({
+        id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+        cadetRecordId: recordId,
+        cadetNumber: record.officialCadetNumber || record.cadetNumber,
+        action: "ACCOUNT_UNLINKED",
+        actorUid,
+        actorName,
+        source: "admin_disconnect",
+        details: `Disconnected linked account (${linkedUid}) from historical record ${record.officialCadetNumber || record.cadetNumber}. Reason: ${reason}`,
+        timestamp: nowIso,
+      });
+
+      const sysStore = readCadetSystemStore();
+      if (linkedUid) {
+        sysStore.cadetProfiles = sysStore.cadetProfiles.filter(
+          (cp: any) => !(cp.userId === linkedUid && (!cp.centralRecordId || cp.centralRecordId === recordId))
+        );
+        const uIdx = sysStore.users.findIndex((u: any) => u.uid === linkedUid);
+        if (uIdx >= 0) {
+          const prevRole = sysStore.users[uIdx].role;
+          const preserveStaff = ["super_admin", "admin", "moderator", "sub_admin"].includes(prevRole);
+          sysStore.users[uIdx] = {
+            ...sysStore.users[uIdx],
+            role: preserveStaff ? prevRole : "user",
+            cadetStatus: "Standard User",
+            cadetProfileId: "",
+            cadetNumber: "",
+            officialCadetNumber: "",
+            currentProfileCadetNumber: "",
+            updatedAt: nowIso,
+          };
+        }
+      }
+
+      sysStore.auditLogs.unshift(
+        makeCadetSystemAuditEntry({
+          actor,
+          action: "CADET_ACCOUNT_UNLINKED",
+          targetUserId: linkedUid || undefined,
+          targetCadetNumber: record.officialCadetNumber || record.cadetNumber,
+          details: `Disconnected user ${linkedUid} from historical record ${record.officialCadetNumber || record.cadetNumber}: ${reason}`,
+        })
+      );
+
+      writeCentralStore(store);
+      writeCadetSystemStore(sysStore);
+
+      return res.json({
+        success: true,
+        record: store.records[recIdx],
+        unlinkedUserId: linkedUid,
+      });
+    }
+  );
+
   return {
     getLinkedCentralDataForUser(userId: string) {
       const store = readCentralStore();
@@ -2638,6 +2969,17 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         });
       }
 
+      sysStore.activities.unshift({
+        id: `act_pht_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+        userId: targetUserId,
+        cadetProfileId: targetUserId,
+        activityType: "service_event",
+        title: `Profile Photo Replaced (${subjectCadetNumber})`,
+        details: `${actorName} uploaded a replacement profile photo (v${newPhotoEntry.versionNumber}: ${fileName}). Historical archive photo preserved intact.`,
+        status: "logged",
+        createdAt: nowIso,
+      });
+
       sysStore.auditLogs.unshift(
         makeCadetSystemAuditEntry({
           actor: { uid: actorUid, id: actorUid, name: actorName, role: actorRole },
@@ -2660,6 +3002,78 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           .sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0)),
       };
     },
+    syncProfileCadetNumberChange(params: {
+      userId: string;
+      centralRecordId?: string;
+      officialCadetNumber: string;
+      previousProfileCadetNumber: string;
+      newProfileCadetNumber: string;
+      changeReason: string;
+      actorUid: string;
+      actorName: string;
+    }) {
+      const store = readCentralStore();
+      const nowIso = new Date().toISOString();
+      const recIdx = store.records.findIndex(
+        (r) =>
+          (params.centralRecordId && r.internalRecordId === params.centralRecordId) ||
+          (r.claimStatus === "CLAIMED" && r.claimedByUserId === params.userId)
+      );
+      if (recIdx >= 0) {
+        const rec = store.records[recIdx];
+        const origNo = rec.officialCadetNumber || rec.cadetNumber;
+        // CRITICAL: Never overwrite historical rec.cadetNumber or rec.officialCadetNumber!
+        store.records[recIdx] = {
+          ...rec,
+          officialCadetNumber: origNo,
+          linkedProfileCadetNumber: params.newProfileCadetNumber,
+          updatedAt: nowIso,
+        };
+        store.history.unshift({
+          id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          cadetRecordId: rec.internalRecordId,
+          cadetNumber: origNo,
+          action: "CADET_NUMBER_CHANGED",
+          actorUid: params.actorUid,
+          actorName: params.actorName,
+          source: "admin_cadet_number_update",
+          details: `Updated active Profile Cadet No. ${params.previousProfileCadetNumber} -> ${params.newProfileCadetNumber} (Historical Official No. ${origNo} preserved). Reason: ${params.changeReason}`,
+          changedFields: {
+            linkedProfileCadetNumber: {
+              before: params.previousProfileCadetNumber,
+              after: params.newProfileCadetNumber,
+            },
+          },
+          timestamp: nowIso,
+        });
+      }
+      store.profileLinks = store.profileLinks.map((l) =>
+        l.status === "ACTIVE" &&
+        (l.userId === params.userId || (params.centralRecordId && l.cadetRecordId === params.centralRecordId))
+          ? {
+              ...l,
+              cadetNumber: params.newProfileCadetNumber,
+              officialCadetNumber: l.officialCadetNumber || params.officialCadetNumber,
+            }
+          : l
+      );
+      writeCentralStore(store);
+      return recIdx >= 0 ? store.records[recIdx] : null;
+    },
+    hasActiveNumberConflict(candidateUpper: string, excludeUserId: string) {
+      const store = readCentralStore();
+      return store.records.some((r) => {
+        if (r.claimedByUserId && r.claimedByUserId === excludeUserId) return false;
+        const cNo = cleanRawCell(r.cadetNumber).toUpperCase();
+        const offNo = cleanRawCell(r.officialCadetNumber).toUpperCase();
+        const linkedNo = cleanRawCell(r.linkedProfileCadetNumber).toUpperCase();
+        return (
+          cNo === candidateUpper ||
+          (offNo && offNo === candidateUpper) ||
+          (linkedNo && linkedNo === candidateUpper)
+        );
+      });
+    },
     lookupPublicVerification: (queryRaw: string) => {
       const normalized = safeCleanText(queryRaw, 128).trim().toUpperCase();
       if (!normalized) return null;
@@ -2667,19 +3081,27 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       const rec = store.records.find(
         (r) =>
           String(r.cadetNumber || "").trim().toUpperCase() === normalized ||
+          String(r.officialCadetNumber || "").trim().toUpperCase() === normalized ||
+          String(r.linkedProfileCadetNumber || "").trim().toUpperCase() === normalized ||
           String(r.exCadetNumber || "").trim().toUpperCase() === normalized ||
           String(r.internalRecordId || "").trim().toUpperCase() === normalized ||
-          `BNCC-VRF-${String(r.cadetNumber || "").trim().toUpperCase()}` === normalized
+          `BNCC-VRF-${String(r.cadetNumber || "").trim().toUpperCase()}` === normalized ||
+          (r.linkedProfileCadetNumber &&
+            `BNCC-VRF-${String(r.linkedProfileCadetNumber).trim().toUpperCase()}` === normalized)
       );
       if (!rec) return null;
+      const origNo = rec.officialCadetNumber || rec.cadetNumber;
+      const currentNo = rec.linkedProfileCadetNumber || rec.cadetNumber;
       const origPhoto = getOriginalPhotoUrl(rec);
       const activePhoto =
         rec.photoApprovalStatus === "REJECTED" ? origPhoto : rec.currentPhotoUrl || origPhoto;
       return {
         id: rec.internalRecordId,
         cadetProfileId: rec.linkedCadetProfileId || rec.internalRecordId,
-        publicVerificationId: `BNCC-VRF-${rec.cadetNumber}`,
-        cadetNumber: rec.cadetNumber,
+        publicVerificationId: `BNCC-VRF-${currentNo}`,
+        cadetNumber: currentNo,
+        officialCadetNumber: origNo,
+        currentProfileCadetNumber: currentNo,
         fullNameEnglish: rec.fullName,
         fullNameBangla: rec.banglaName || "",
         photoUrl: activePhoto || "",

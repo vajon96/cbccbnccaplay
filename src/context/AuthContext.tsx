@@ -24,7 +24,7 @@ import {
   hasPermission,
   PermissionKey,
 } from "../lib/rbac";
-import { apiFetch } from "../lib/api";
+import { apiFetch, isJsonResponse } from "../lib/api";
 
 interface AuthContextValue {
   user: AuthUser | null;
@@ -72,7 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       const headers = await getServerAuthHeaders();
       const res = await apiFetch("/api/auth/session", { credentials: "include", headers });
-      if (res.ok) {
+      if (res.ok && isJsonResponse(res)) {
         const data = await res.json();
         if (data?.authenticated && data.user) {
           if (data.token) {
@@ -124,7 +124,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             credentials: "include",
             body: JSON.stringify({ idToken }),
           });
-          if (fbRes.ok) {
+          if (fbRes.ok && isJsonResponse(fbRes)) {
             const fbData = await fbRes.json();
             if (fbData?.token) setServerAuthToken(fbData.token);
             if (fbData?.user) {

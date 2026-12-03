@@ -11,6 +11,7 @@ import { auth, db, doc, getDoc, setDoc, collection, Timestamp } from "../firebas
 import { getSession } from "../lib/auth";
 import { isAdminRole } from "../lib/rbac";
 import { apiFetch, resolveMediaUrl } from "../lib/api";
+import { verifyPublicCadet } from "../services/cadetSystemService";
 
 export function PublicQrScan() {
   const [loading, setLoading] = useState(false);
@@ -247,8 +248,35 @@ export function PublicQrScan() {
 
               setCadetData(publicProfile);
             } else {
-              setError("ক্যাডেট তথ্য পাওয়া যায়নি! সঠিক কিউআর কোড স্ক্যান করুন।");
-              setTimeout(() => setError(null), 4000);
+              const verifiedCadet = await verifyPublicCadet(cadetId);
+              if (verifiedCadet) {
+                const isRevoked =
+                  verifiedCadet.verificationStatus === "Revoked" ||
+                  verifiedCadet.cadetStatus === "Suspended" ||
+                  verifiedCadet.cadetStatus === "Inactive";
+                const approvedStatus =
+                  !isRevoked &&
+                  verifiedCadet.verificationStatus === "Verified" &&
+                  (verifiedCadet.cadetStatus === "Active Cadet" || verifiedCadet.cadetStatus === "Ex-Cadet");
+
+                setCadetData({
+                  id: verifiedCadet.cadetNumber || cadetId,
+                  fullNameEnglish: verifiedCadet.fullNameEnglish,
+                  fullNameBangla: verifiedCadet.fullNameBangla || "",
+                  academicYear: verifiedCadet.joiningDate || "N/A",
+                  studyStatus: `${verifiedCadet.currentRank}${verifiedCadet.cadetStatus ? ` · ${verifiedCadet.cadetStatus}` : ""}`,
+                  photo: verifiedCadet.publicPhotoApproved ? verifiedCadet.photoUrl : "",
+                  status: isRevoked ? "Revoked" : verifiedCadet.cadetStatus,
+                  collegeName: verifiedCadet.institution || "কক্সবাজার সিটি কলেজ (Cox's Bazar City College)",
+                  platoonName: verifiedCadet.platoon || "কক্সবাজার সিটি কলেজ বিএনসিসি মিশ্র প্লাটুন (Cox's Bazar City College BNCC Platoon)",
+                  isValidCadet: approvedStatus,
+                  isRevoked,
+                  qrRevokedReason: "",
+                });
+              } else {
+                setError("ক্যাডেট তথ্য পাওয়া যায়নি! সঠিক কিউআর কোড স্ক্যান করুন।");
+                setTimeout(() => setError(null), 4000);
+              }
             }
           } catch (err) {
             console.error("Public lookup error:", err);
@@ -748,8 +776,36 @@ export function PublicQrScan() {
                           setCadetData(publicProfile);
                           targetField.value = "";
                         } else {
-                          setError("ক্যাডেট তথ্য পাওয়া যায়নি! সঠিক কিউআর বা আইডি ভেরিফাই করুন।");
-                          setTimeout(() => setError(null), 4000);
+                          const verifiedCadet = await verifyPublicCadet(cleanInputId);
+                          if (verifiedCadet) {
+                            const isRevoked =
+                              verifiedCadet.verificationStatus === "Revoked" ||
+                              verifiedCadet.cadetStatus === "Suspended" ||
+                              verifiedCadet.cadetStatus === "Inactive";
+                            const approvedStatus =
+                              !isRevoked &&
+                              verifiedCadet.verificationStatus === "Verified" &&
+                              (verifiedCadet.cadetStatus === "Active Cadet" || verifiedCadet.cadetStatus === "Ex-Cadet");
+
+                            setCadetData({
+                              id: verifiedCadet.cadetNumber || cleanInputId,
+                              fullNameEnglish: verifiedCadet.fullNameEnglish,
+                              fullNameBangla: verifiedCadet.fullNameBangla || "",
+                              academicYear: verifiedCadet.joiningDate || "N/A",
+                              studyStatus: `${verifiedCadet.currentRank}${verifiedCadet.cadetStatus ? ` · ${verifiedCadet.cadetStatus}` : ""}`,
+                              photo: verifiedCadet.publicPhotoApproved ? verifiedCadet.photoUrl : "",
+                              status: isRevoked ? "Revoked" : verifiedCadet.cadetStatus,
+                              collegeName: verifiedCadet.institution || "কক্সবাজার সিটি কলেজ (Cox's Bazar City College)",
+                              platoonName: verifiedCadet.platoon || "কক্সবাজার সিটি কলেজ বিএনসিসি মিশ্র প্লাটুন (Cox's Bazar City College BNCC Platoon)",
+                              isValidCadet: approvedStatus,
+                              isRevoked,
+                              qrRevokedReason: "",
+                            });
+                            targetField.value = "";
+                          } else {
+                            setError("ক্যাডেট তথ্য পাওয়া যায়নি! সঠিক কিউআর বা আইডি ভেরিফাই করুন।");
+                            setTimeout(() => setError(null), 4000);
+                          }
                         }
                       } catch (err) {
                         console.error("Public manual lookup error:", err);

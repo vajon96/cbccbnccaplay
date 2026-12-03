@@ -164,6 +164,9 @@ service cloud.firestore {
         && data.institution is string && data.institution.size() > 0 && data.institution.size() <= 180
         && data.currentRank is string && data.currentRank.size() > 0 && data.currentRank.size() <= 80
         && data.cadetStatus in ['Standard User', 'Applicant', 'Pending Cadet Verification', 'Active Cadet', 'Ex-Cadet', 'Suspended', 'Inactive']
+        && (!('officialCadetNumber' in data) || (data.officialCadetNumber is string && data.officialCadetNumber.size() <= 64))
+        && (!('currentProfileCadetNumber' in data) || (data.currentProfileCadetNumber is string && data.currentProfileCadetNumber.size() <= 64))
+        && (!('previousProfileCadetNumber' in data) || (data.previousProfileCadetNumber is string && data.previousProfileCadetNumber.size() <= 64))
         && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500000));
     }
 
@@ -171,6 +174,9 @@ service cloud.firestore {
       return data.keys().hasAll(['cadetProfileId', 'cadetNumber', 'fullNameEnglish', 'cadetStatus', 'verificationStatus'])
         && data.cadetProfileId is string && data.cadetProfileId.size() > 0 && data.cadetProfileId.size() <= 128
         && data.cadetNumber is string && data.cadetNumber.size() > 0 && data.cadetNumber.size() <= 64
+        && (!('officialCadetNumber' in data) || (data.officialCadetNumber is string && data.officialCadetNumber.size() <= 64))
+        && (!('currentProfileCadetNumber' in data) || (data.currentProfileCadetNumber is string && data.currentProfileCadetNumber.size() <= 64))
+        && (!('previousProfileCadetNumber' in data) || (data.previousProfileCadetNumber is string && data.previousProfileCadetNumber.size() <= 64))
         && data.fullNameEnglish is string && data.fullNameEnglish.size() > 0 && data.fullNameEnglish.size() <= 160
         && data.cadetStatus in ['Standard User', 'Applicant', 'Pending Cadet Verification', 'Active Cadet', 'Ex-Cadet', 'Suspended', 'Inactive']
         && data.verificationStatus in ['Verified', 'Pending', 'Revoked']
@@ -206,11 +212,13 @@ service cloud.firestore {
         && data.fullName is string && data.fullName.size() > 0 && data.fullName.size() <= 200
         && data.claimStatus in ['UNCLAIMED', 'PENDING_CLAIM', 'CLAIMED']
         && (!('exCadetNumber' in data) || (data.exCadetNumber is string && data.exCadetNumber.size() <= 64))
+        && (!('officialCadetNumber' in data) || (data.officialCadetNumber is string && data.officialCadetNumber.size() <= 64))
+        && (!('linkedProfileCadetNumber' in data) || (data.linkedProfileCadetNumber is string && data.linkedProfileCadetNumber.size() <= 64))
         && (!('profilePhotoUrl' in data) || (data.profilePhotoUrl is string && data.profilePhotoUrl.size() <= 500000))
         && (!('originalPhotoUrl' in data) || (data.originalPhotoUrl is string && data.originalPhotoUrl.size() <= 500000))
         && (!('currentPhotoUrl' in data) || (data.currentPhotoUrl is string && data.currentPhotoUrl.size() <= 500000))
         && (!('photoApprovalStatus' in data) || data.photoApprovalStatus in ['APPROVED', 'PENDING', 'REJECTED', 'RESTORED'])
-        && data.size() <= 75;
+        && data.size() <= 85;
     }
 
     function isValidCadetClaimRequest(data) {
@@ -232,8 +240,9 @@ service cloud.firestore {
         && data.cadetRecordId is string && data.cadetRecordId.size() > 0 && data.cadetRecordId.size() <= 128
         && data.cadetProfileId is string && data.cadetProfileId.size() > 0 && data.cadetProfileId.size() <= 128
         && data.cadetNumber is string && data.cadetNumber.size() > 0 && data.cadetNumber.size() <= 64
+        && (!('officialCadetNumber' in data) || (data.officialCadetNumber is string && data.officialCadetNumber.size() <= 64))
         && data.status in ['ACTIVE', 'REVOKED']
-        && data.size() <= 20;
+        && data.size() <= 25;
     }
 
     function isValidCadetPhotoHistory(data) {
@@ -248,6 +257,26 @@ service cloud.firestore {
         && (!('previousPhotoUrl' in data) || (data.previousPhotoUrl is string && data.previousPhotoUrl.size() <= 500000))
         && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 256))
         && data.size() <= 25;
+    }
+
+    function isValidCadetProfileNumberHistory(data) {
+      return data.keys().hasAll([
+          'userId',
+          'officialCadetNumber',
+          'previousProfileCadetNumber',
+          'newProfileCadetNumber',
+          'changeReason',
+          'changedBy',
+          'changedAt'
+        ])
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.officialCadetNumber is string && data.officialCadetNumber.size() > 0 && data.officialCadetNumber.size() <= 64
+        && data.previousProfileCadetNumber is string && data.previousProfileCadetNumber.size() > 0 && data.previousProfileCadetNumber.size() <= 64
+        && data.newProfileCadetNumber is string && data.newProfileCadetNumber.size() > 0 && data.newProfileCadetNumber.size() <= 64
+        && data.changeReason is string && data.changeReason.size() > 0 && data.changeReason.size() <= 500
+        && data.changedBy is string && data.changedBy.size() > 0 && data.changedBy.size() <= 160
+        && data.changedAt is string && data.changedAt.size() > 0 && data.changedAt.size() <= 64
+        && data.size() <= 20;
     }
 
     function isValidAnsarVdpQuestion(data) {
@@ -296,6 +325,8 @@ service cloud.firestore {
           && incoming().accountStatus == 'Active'
           && (!('cadetStatus' in incoming()) || incoming().cadetStatus == 'Standard User')
           && !('cadetNumber' in incoming())
+          && !('officialCadetNumber' in incoming())
+          && !('currentProfileCadetNumber' in incoming())
           && !('cadetProfileId' in incoming()))
       );
       allow update: if isValidId(uid) && (
@@ -311,6 +342,8 @@ service cloud.firestore {
           && (!('isActive' in existing()) || incoming().isActive == existing().isActive)
           && (!('cadetStatus' in existing()) || incoming().cadetStatus == existing().cadetStatus)
           && (!('cadetNumber' in existing()) || incoming().cadetNumber == existing().cadetNumber)
+          && (!('officialCadetNumber' in existing()) || incoming().officialCadetNumber == existing().officialCadetNumber)
+          && (!('currentProfileCadetNumber' in existing()) || incoming().currentProfileCadetNumber == existing().currentProfileCadetNumber)
           && (!('cadetProfileId' in existing()) || incoming().cadetProfileId == existing().cadetProfileId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'photoURL', 'phone', 'email', 'emailVerified', 'provider',
@@ -840,6 +873,10 @@ service cloud.firestore {
           && incoming().permanentUserId == existing().permanentUserId
           && incoming().cadetNumber == existing().cadetNumber
           && incoming().cadetStatus == existing().cadetStatus
+          && (!('officialCadetNumber' in existing()) || incoming().officialCadetNumber == existing().officialCadetNumber)
+          && (!('currentProfileCadetNumber' in existing()) || incoming().currentProfileCadetNumber == existing().currentProfileCadetNumber)
+          && (!('previousProfileCadetNumber' in existing()) || incoming().previousProfileCadetNumber == existing().previousProfileCadetNumber)
+          && (!('publicVerificationId' in existing()) || incoming().publicVerificationId == existing().publicVerificationId)
           && (!('originalPhotoUrl' in existing()) || incoming().originalPhotoUrl == existing().originalPhotoUrl)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'photoUrl', 'currentPhotoUrl', 'currentPhotoRef', 'photoUploadedAt',
@@ -957,6 +994,8 @@ service cloud.firestore {
           && existing().claimedByUserId == request.auth.uid
           && incoming().internalRecordId == existing().internalRecordId
           && incoming().cadetNumber == existing().cadetNumber
+          && (!('officialCadetNumber' in existing()) || incoming().officialCadetNumber == existing().officialCadetNumber)
+          && (!('linkedProfileCadetNumber' in existing()) || incoming().linkedProfileCadetNumber == existing().linkedProfileCadetNumber)
           && incoming().claimStatus == existing().claimStatus
           && incoming().claimedByUserId == existing().claimedByUserId
           && incoming().profilePhotoUrl == existing().profilePhotoUrl
@@ -1035,6 +1074,16 @@ service cloud.firestore {
       );
       allow update: if isValidId(photoId) && isAdmin() && isValidCadetPhotoHistory(incoming());
       allow delete: if isValidId(photoId) && isSuperAdmin();
+    }
+
+    match /cadet_profile_number_history/{historyId} {
+      allow get: if isValidId(historyId) && (
+        isAdmin() ||
+        (isAuthenticatedUser() && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(historyId) && isAdmin() && isValidCadetProfileNumberHistory(incoming());
+      allow update, delete: if isValidId(historyId) && isSuperAdmin();
     }
 
     // 15. Ansar & VDP Instructor Model Test Subsystem

@@ -25,11 +25,14 @@ import {
   FileText,
   Camera,
   RotateCcw,
+  Lock,
+  Unlink,
 } from "lucide-react";
 import {
   CadetClaimRequest,
   CadetImportConflict,
   CadetImportLog,
+  CadetNumberHistoryEntry,
   CadetPhotoHistoryEntry,
   CadetProfileLink,
   CadetRecordHistoryEntry,
@@ -47,6 +50,7 @@ import {
   CentralCadetApiError,
   adminCommitCentralImport,
   adminCreateCentralCadet,
+  adminDisconnectCentralClaim,
   adminFetchCentralCadetDetail,
   adminFetchCentralCadets,
   adminFetchCentralClaims,
@@ -58,6 +62,7 @@ import {
   adminReviewUserProfileCompletion,
   adminUpdateCentralCadet,
 } from "../../services/centralCadetService";
+import { adminUpdateCadetProfileNumber } from "../../services/cadetSystemService";
 import { resolveMediaUrl } from "../../lib/api";
 
 function CadetThumb({
@@ -225,11 +230,20 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
     history: CadetRecordHistoryEntry[];
     profileLink?: CadetProfileLink | null;
     photoHistory?: CadetPhotoHistoryEntry[];
+    numberHistory?: CadetNumberHistoryEntry[];
     linkedUser?: any;
     linkedUserProfile?: any;
     linkedCadetProfile?: any;
   } | null>(null);
   const [reviewingUserUpdate, setReviewingUserUpdate] = useState(false);
+
+  // Dual Cadet Number & Unlink State in Inspect Modal
+  const [profileNumDraft, setProfileNumDraft] = useState("");
+  const [profileNumReason, setProfileNumReason] = useState("");
+  const [updatingProfileNum, setUpdatingProfileNum] = useState(false);
+  const [confirmUnlink, setConfirmUnlink] = useState(false);
+  const [unlinkReasonDraft, setUnlinkReasonDraft] = useState("");
+  const [disconnectingClaim, setDisconnectingClaim] = useState(false);
 
   // Add / Edit Modal
   const [showRecordModal, setShowRecordModal] = useState(false);
@@ -325,14 +339,78 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
     setInspectingId(recordId);
     setInspectLoading(true);
     setInspectDetail(null);
+    setConfirmUnlink(false);
+    setUnlinkReasonDraft("");
+    setProfileNumReason("");
     try {
       const detail = await adminFetchCentralCadetDetail(recordId);
       setInspectDetail(detail);
+      setProfileNumDraft(
+        detail.linkedCadetProfile?.currentProfileCadetNumber ||
+          detail.record.linkedProfileCadetNumber ||
+          detail.record.cadetNumber ||
+          ""
+      );
     } catch (err: any) {
       onNotify?.("error", err?.message || "Failed to load cadet record dossier.");
       setInspectingId(null);
     } finally {
       setInspectLoading(false);
+    }
+  };
+
+  const handleAdminUpdateProfileNumber = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inspectDetail) return;
+    const targetUid =
+      inspectDetail.linkedCadetProfile?.userId || inspectDetail.record.claimedByUserId;
+    if (!targetUid) {
+      onNotify?.("error", "No linked Cadet User account found for this record.");
+      return;
+    }
+    setUpdatingProfileNum(true);
+    try {
+      const res = await adminUpdateCadetProfileNumber({
+        userId: targetUid,
+        newCadetNumber: profileNumDraft.trim(),
+        changeReason: profileNumReason.trim(),
+      });
+      onNotify?.(
+        "success",
+        `Updated Current Profile Cadet Number to ${res.cadetProfile.currentProfileCadetNumber}. Official Historical Number (${res.cadetProfile.officialCadetNumber}) preserved.`
+      );
+      setProfileNumReason("");
+      await Promise.all([
+        openInspectModal(inspectDetail.record.internalRecordId),
+        loadAllData(),
+      ]);
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Failed to update Current Profile Cadet Number.");
+    } finally {
+      setUpdatingProfileNum(false);
+    }
+  };
+
+  const handleDisconnectLinkedAccount = async () => {
+    if (!inspectDetail) return;
+    const reason = unlinkReasonDraft.trim() || "Admin disconnected linked user account";
+    setDisconnectingClaim(true);
+    try {
+      await adminDisconnectCentralClaim(inspectDetail.record.internalRecordId, reason);
+      onNotify?.(
+        "success",
+        `Disconnected linked account from Official Cadet Record ${inspectDetail.record.officialCadetNumber || inspectDetail.record.cadetNumber}. Record restored to UNCLAIMED.`
+      );
+      setConfirmUnlink(false);
+      setUnlinkReasonDraft("");
+      await Promise.all([
+        openInspectModal(inspectDetail.record.internalRecordId),
+        loadAllData(),
+      ]);
+    } catch (err: any) {
+      onNotify?.("error", err?.message || "Failed to disconnect linked account.");
+    } finally {
+      setDisconnectingClaim(false);
     }
   };
 
@@ -786,6 +864,28 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
         </div>
       </div>
 
+      {/* Photo Replacement Admin Alert Banner */}
+      {((stats?.photoReplacementAlerts || 0) > 0 || (photoHistorySummary?.pendingCount || 0) > 0) && (
+        <div className="bg-amber-950/40 border border-amber-500/35 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5 text-amber-200">
+            <Camera size={16} className="text-amber-400 shrink-0" />
+            <span>
+              <strong>
+                {Math.max(stats?.photoReplacementAlerts || 0, photoHistorySummary?.pendingCount || 0)}
+              </strong>{" "}
+              cadet profile photo replacement(s) submitted by users are flagged for Admin awareness/review (original database photographs remain preserved).
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveTab("photo-history")}
+            className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 font-bold cursor-pointer"
+          >
+            Review Photo Archive
+          </button>
+        </div>
+      )}
+
       {/* Sub-navigation Tabs & Quick Actions */}
       <div className="bg-[#061830] border border-white/10 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
@@ -1101,7 +1201,15 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                     {records.map((rec) => (
                       <tr key={rec.internalRecordId} className="hover:bg-white/[0.03]">
                         <td className="py-3 px-4 align-top">
-                          <p className="font-mono font-bold text-[#C5A059]">{rec.cadetNumber}</p>
+                          <p className="font-mono font-bold text-[#C5A059]">
+                            {rec.officialCadetNumber || rec.cadetNumber}
+                          </p>
+                          {rec.linkedProfileCadetNumber &&
+                            rec.linkedProfileCadetNumber !== (rec.officialCadetNumber || rec.cadetNumber) && (
+                              <p className="font-mono text-[10px] text-emerald-300">
+                                Profile: {rec.linkedProfileCadetNumber}
+                              </p>
+                            )}
                           {rec.exCadetNumber && (
                             <p className="font-mono text-[10px] text-indigo-300">
                               Ex: {rec.exCadetNumber}
@@ -2325,6 +2433,177 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                     </div>
                   )}
 
+                  {/* Dual Cadet Number Governance & Linked Account Disconnect Controls */}
+                  <div className="bg-[#020B18] p-4 rounded-xl border border-[#C5A059]/30 space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-bold text-[#C5A059] flex items-center gap-1.5">
+                        <Lock size={14} /> Dual Cadet Number Governance &amp; Account Link Controls
+                      </p>
+                      <span className="text-[10px] text-slate-400">
+                        Historical Number is immutable; Profile Number updates log full audit history
+                      </span>
+                    </div>
+
+                    <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px]">
+                      <div className="bg-[#061830] p-2.5 rounded-lg border border-amber-500/25">
+                        <p className="text-[9px] font-bold uppercase text-amber-300">
+                          Official Historical Cadet No. (READ ONLY)
+                        </p>
+                        <p className="font-mono font-extrabold text-white mt-0.5">
+                          {inspectDetail.record.officialCadetNumber || inspectDetail.record.cadetNumber}
+                        </p>
+                      </div>
+                      <div className="bg-[#061830] p-2.5 rounded-lg border border-emerald-500/25">
+                        <p className="text-[9px] font-bold uppercase text-emerald-300">
+                          Current Profile Cadet No.
+                        </p>
+                        <p className="font-mono font-extrabold text-white mt-0.5">
+                          {inspectDetail.linkedCadetProfile?.currentProfileCadetNumber ||
+                            inspectDetail.record.linkedProfileCadetNumber ||
+                            inspectDetail.record.cadetNumber}
+                        </p>
+                      </div>
+                      <div className="bg-[#061830] p-2.5 rounded-lg border border-white/10">
+                        <p className="text-[9px] font-bold uppercase text-slate-400">
+                          Previous Profile Cadet No.
+                        </p>
+                        <p className="font-mono text-slate-200 mt-0.5">
+                          {inspectDetail.linkedCadetProfile?.previousProfileCadetNumber ||
+                            inspectDetail.numberHistory?.[0]?.previousProfileCadetNumber ||
+                            "None"}
+                        </p>
+                      </div>
+                      <div className="bg-[#061830] p-2.5 rounded-lg border border-white/10">
+                        <p className="text-[9px] font-bold uppercase text-slate-400">
+                          Last Change Reason / Admin
+                        </p>
+                        <p className="text-slate-200 mt-0.5 truncate">
+                          {inspectDetail.linkedCadetProfile?.cadetNumberChangeReason ||
+                            inspectDetail.numberHistory?.[0]?.changeReason ||
+                            "Original Record"}
+                        </p>
+                      </div>
+                    </div>
+
+                    {(inspectDetail.linkedCadetProfile?.userId || inspectDetail.record.claimedByUserId) && (
+                      <form
+                        onSubmit={handleAdminUpdateProfileNumber}
+                        className="grid sm:grid-cols-12 gap-2.5 items-end pt-1 border-t border-white/10 text-[11px]"
+                      >
+                        <div className="sm:col-span-4">
+                          <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                            New Current Profile Cadet No.
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={profileNumDraft}
+                            onChange={(e) => setProfileNumDraft(e.target.value)}
+                            placeholder="e.g., 25154352"
+                            className="w-full px-3 py-2 rounded-lg bg-[#061830] border border-white/15 text-white font-mono outline-none focus:border-[#C5A059]"
+                          />
+                        </div>
+                        <div className="sm:col-span-5">
+                          <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                            Reason for Cadet Number Change *
+                          </label>
+                          <input
+                            type="text"
+                            required
+                            value={profileNumReason}
+                            onChange={(e) => setProfileNumReason(e.target.value)}
+                            placeholder="e.g., Re-enrolled / corrected active batch number"
+                            className="w-full px-3 py-2 rounded-lg bg-[#061830] border border-white/15 text-white outline-none focus:border-[#C5A059]"
+                          />
+                        </div>
+                        <div className="sm:col-span-3">
+                          <button
+                            type="submit"
+                            disabled={updatingProfileNum}
+                            className="w-full py-2 px-3 rounded-lg bg-[#C5A059] hover:bg-[#d4b068] text-[#002147] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            {updatingProfileNum && <Loader2 size={12} className="animate-spin" />}
+                            <span>Update Profile No.</span>
+                          </button>
+                        </div>
+                      </form>
+                    )}
+
+                    {inspectDetail.numberHistory && inspectDetail.numberHistory.length > 0 && (
+                      <div className="space-y-1.5 pt-2 border-t border-white/10">
+                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                          Cadet Number Change History ({inspectDetail.numberHistory.length})
+                        </p>
+                        <div className="space-y-1 max-h-32 overflow-y-auto text-[11px]">
+                          {inspectDetail.numberHistory.map((nh) => (
+                            <div
+                              key={nh.id}
+                              className="p-2 rounded bg-[#061830] border border-white/5 flex flex-wrap justify-between gap-2"
+                            >
+                              <span>
+                                <strong className="font-mono text-[#C5A059]">
+                                  {nh.previousProfileCadetNumber} → {nh.newProfileCadetNumber}
+                                </strong>{" "}
+                                · {nh.changeReason} (by {nh.changedBy})
+                              </span>
+                              <span className="font-mono text-slate-400">
+                                {new Date(nh.changedAt).toLocaleString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {inspectDetail.record.claimStatus === "CLAIMED" && (
+                      <div className="pt-2 border-t border-rose-500/20 flex flex-wrap items-center justify-between gap-2">
+                        {!confirmUnlink ? (
+                          <>
+                            <span className="text-[11px] text-slate-400">
+                              Linked to UID{" "}
+                              <strong className="font-mono text-slate-200">
+                                {inspectDetail.record.claimedByPermanentUserId ||
+                                  inspectDetail.record.claimedByUserId}
+                              </strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmUnlink(true)}
+                              className="px-3 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600/35 text-rose-200 border border-rose-500/40 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Unlink size={12} /> Disconnect / Unlink Wrong Account
+                            </button>
+                          </>
+                        ) : (
+                          <div className="w-full flex flex-wrap items-center gap-2 text-[11px]">
+                            <input
+                              type="text"
+                              value={unlinkReasonDraft}
+                              onChange={(e) => setUnlinkReasonDraft(e.target.value)}
+                              placeholder="Reason for disconnecting wrongly linked account..."
+                              className="flex-1 min-w-[200px] px-3 py-1.5 rounded-lg bg-[#061830] border border-rose-500/40 text-white outline-none"
+                            />
+                            <button
+                              type="button"
+                              disabled={disconnectingClaim}
+                              onClick={() => void handleDisconnectLinkedAccount()}
+                              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                            >
+                              {disconnectingClaim ? "Disconnecting..." : "Confirm Disconnect"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmUnlink(false)}
+                              className="px-2.5 py-1.5 rounded-lg bg-white/10 text-slate-300 font-bold cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
                   {/* Per-Cadet Photograph Change History */}
                   {inspectDetail.photoHistory && inspectDetail.photoHistory.length > 0 && (
                     <div className="bg-[#020B18] p-4 rounded-xl border border-white/10 space-y-2.5">
@@ -2617,22 +2896,33 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                 { key: "certificateInfo", label: "Certificate Info" },
                 { key: "profilePhotoUrl", label: "Profile Photo URL" },
                 { key: "additionalNotes", label: "Additional Notes" },
-              ].map((field) => (
-                <div key={field.key}>
-                  <label className="block text-[11px] font-bold text-slate-300 mb-1">
-                    {field.label}
-                  </label>
-                  <input
-                    type="text"
-                    required={field.required}
-                    value={recordForm[field.key] || ""}
-                    onChange={(e) =>
-                      setRecordForm((prev) => ({ ...prev, [field.key]: e.target.value }))
-                    }
-                    className="w-full px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-white outline-none focus:border-[#C5A059]"
-                  />
-                </div>
-              ))}
+              ].map((field) => {
+                const isLockedHistoricalId = Boolean(editingRecord && field.key === "cadetNumber");
+                return (
+                  <div key={field.key}>
+                    <label className="block text-[11px] font-bold text-slate-300 mb-1">
+                      {field.label}
+                      {isLockedHistoricalId && (
+                        <span className="ml-1.5 text-[9px] text-amber-300 font-mono">
+                          [READ ONLY HISTORICAL]
+                        </span>
+                      )}
+                    </label>
+                    <input
+                      type="text"
+                      required={field.required}
+                      disabled={isLockedHistoricalId}
+                      value={recordForm[field.key] || ""}
+                      onChange={(e) =>
+                        setRecordForm((prev) => ({ ...prev, [field.key]: e.target.value }))
+                      }
+                      className={`w-full px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-white outline-none focus:border-[#C5A059] ${
+                        isLockedHistoricalId ? "opacity-60 cursor-not-allowed" : ""
+                      }`}
+                    />
+                  </div>
+                );
+              })}
               {editingRecord && (
                 <div className="sm:col-span-2 lg:col-span-3">
                   <label className="block text-[11px] font-bold text-[#C5A059] mb-1">

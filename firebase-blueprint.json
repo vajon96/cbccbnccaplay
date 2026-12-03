@@ -15,6 +15,8 @@
         "cadetStatus": { "type": "string", "enum": ["Standard User", "Applicant", "Pending Cadet Verification", "Active Cadet", "Ex-Cadet", "Suspended", "Inactive"] },
         "cadetProfileId": { "type": "string", "maxLength": 128 },
         "cadetNumber": { "type": "string", "maxLength": 64 },
+        "officialCadetNumber": { "type": "string", "maxLength": 64 },
+        "currentProfileCadetNumber": { "type": "string", "maxLength": 64 },
         "profileUrl": { "type": "string", "maxLength": 200 },
         "applicantId": { "type": "string", "maxLength": 64 },
         "registrationNumber": { "type": "string", "maxLength": 64 },
@@ -69,6 +71,12 @@
         "permanentUserId": { "type": "string", "maxLength": 64 },
         "applicantId": { "type": "string", "maxLength": 64 },
         "cadetNumber": { "type": "string", "maxLength": 64 },
+        "officialCadetNumber": { "type": "string", "maxLength": 64 },
+        "currentProfileCadetNumber": { "type": "string", "maxLength": 64 },
+        "previousProfileCadetNumber": { "type": "string", "maxLength": 64 },
+        "cadetNumberChangeReason": { "type": "string", "maxLength": 500 },
+        "cadetNumberChangedBy": { "type": "string", "maxLength": 160 },
+        "cadetNumberChangedAt": { "type": "string", "maxLength": 64 },
         "publicVerificationId": { "type": "string", "maxLength": 64 },
         "fullNameEnglish": { "type": "string", "maxLength": 160 },
         "fullNameBangla": { "type": "string", "maxLength": 160 },
@@ -102,6 +110,9 @@
         "cadetProfileId": { "type": "string", "maxLength": 128 },
         "publicVerificationId": { "type": "string", "maxLength": 64 },
         "cadetNumber": { "type": "string", "maxLength": 64 },
+        "officialCadetNumber": { "type": "string", "maxLength": 64 },
+        "currentProfileCadetNumber": { "type": "string", "maxLength": 64 },
+        "previousProfileCadetNumber": { "type": "string", "maxLength": 64 },
         "fullNameEnglish": { "type": "string", "maxLength": 160 },
         "fullNameBangla": { "type": "string", "maxLength": 160 },
         "photoUrl": { "type": "string", "maxLength": 500000 },
@@ -407,6 +418,8 @@
       "properties": {
         "internalRecordId": { "type": "string", "maxLength": 128 },
         "cadetNumber": { "type": "string", "maxLength": 64 },
+        "officialCadetNumber": { "type": "string", "maxLength": 64 },
+        "linkedProfileCadetNumber": { "type": "string", "maxLength": 64 },
         "exCadetNumber": { "type": "string", "maxLength": 64 },
         "fullName": { "type": "string", "maxLength": 200 },
         "batch": { "type": "string", "maxLength": 80 },
@@ -440,13 +453,36 @@
         "cadetRecordId": { "type": "string", "maxLength": 128 },
         "cadetProfileId": { "type": "string", "maxLength": 128 },
         "cadetNumber": { "type": "string", "maxLength": 64 },
+        "officialCadetNumber": { "type": "string", "maxLength": 64 },
         "linkedAt": { "type": "string", "format": "date-time" },
         "linkedBy": { "type": "string", "maxLength": 128 },
         "linkedByName": { "type": "string", "maxLength": 160 },
         "claimRequestId": { "type": "string", "maxLength": 128 },
+        "unlinkedAt": { "type": "string", "format": "date-time" },
+        "unlinkedBy": { "type": "string", "maxLength": 128 },
+        "unlinkReason": { "type": "string", "maxLength": 500 },
         "status": { "type": "string", "enum": ["ACTIVE", "REVOKED"] }
       },
       "required": ["userId", "permanentUserId", "cadetRecordId", "cadetProfileId", "cadetNumber", "status"]
+    },
+    "cadet_profile_number_history": {
+      "title": "Cadet Profile Number Change History",
+      "description": "Immutable admin audit log of Current Profile Cadet Number updates while preserving the Official Historical Cadet Number.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "permanentUserId": { "type": "string", "maxLength": 64 },
+        "centralRecordId": { "type": "string", "maxLength": 128 },
+        "officialCadetNumber": { "type": "string", "maxLength": 64 },
+        "previousProfileCadetNumber": { "type": "string", "maxLength": 64 },
+        "newProfileCadetNumber": { "type": "string", "maxLength": 64 },
+        "changeReason": { "type": "string", "maxLength": 500 },
+        "changedBy": { "type": "string", "maxLength": 160 },
+        "changedByUid": { "type": "string", "maxLength": 128 },
+        "changedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "officialCadetNumber", "previousProfileCadetNumber", "newProfileCadetNumber", "changeReason", "changedBy", "changedAt"]
     },
     "cadet_photo_history": {
       "title": "Cadet Photograph Archive Version",
@@ -634,6 +670,7 @@
     "/cadet_record_history/{historyId}": { "schema": "generic_admin_record", "description": "Immutable record change provenance and audit history" },
     "/cadet_profile_links/{linkId}": { "schema": "cadet_profile_link", "description": "Strict 1-to-1 account-to-cadet linkage records" },
     "/cadet_photo_history/{photoId}": { "schema": "cadet_photo_history", "description": "Immutable versioned archive of original and user-uploaded cadet photographs" },
+    "/cadet_profile_number_history/{historyId}": { "schema": "cadet_profile_number_history", "description": "Immutable admin audit trail for Current Profile Cadet Number updates preserving Official Historical Cadet Numbers" },
     "/test/{id}": { "schema": "generic_admin_record", "description": "Firestore connectivity check document" }
   }
 }

@@ -29,6 +29,7 @@ export function CadetVerifyPage() {
   const [searched, setSearched] = useState(Boolean(queryId));
   const [cadet, setCadet] = useState<PublicCadetVerificationRecord | null>(null);
   const [copied, setCopied] = useState(false);
+  const [photoLoadFailed, setPhotoLoadFailed] = useState(false);
 
   useDocumentMeta({
     title: cadet
@@ -43,6 +44,7 @@ export function CadetVerifyPage() {
     if (!clean) return;
     setLoading(true);
     setSearched(true);
+    setPhotoLoadFailed(false);
     try {
       const result = await verifyPublicCadet(clean);
       setCadet(result);
@@ -62,6 +64,10 @@ export function CadetVerifyPage() {
     e.preventDefault();
     const clean = searchInput.trim();
     if (!clean) return;
+    if (clean === queryId) {
+      void runSearch(clean);
+      return;
+    }
     navigate(`/verify-cadet/${encodeURIComponent(clean)}`);
   };
 
@@ -217,18 +223,19 @@ export function CadetVerifyPage() {
             <div className="p-6 sm:p-8 grid grid-cols-1 md:grid-cols-12 gap-6 items-start">
               <div className="md:col-span-4 flex flex-col items-center text-center space-y-4">
                 <div className="w-32 h-36 rounded-2xl overflow-hidden border-2 border-[#C5A059] bg-slate-100 flex items-center justify-center shadow-sm">
-                  {cadet.publicPhotoApproved && cadet.photoUrl ? (
+                  {cadet.publicPhotoApproved && cadet.photoUrl && !photoLoadFailed ? (
                     <img
                       src={resolveMediaUrl(cadet.photoUrl)}
                       alt={cadet.fullNameEnglish}
                       referrerPolicy="no-referrer"
+                      onError={() => setPhotoLoadFailed(true)}
                       className="w-full h-full object-cover"
                     />
                   ) : (
                     <div className="p-3 text-center space-y-1 text-slate-500">
                       <User size={32} className="mx-auto text-slate-400" />
                       <p className="text-[10px] font-semibold">
-                        Photo restricted by privacy policy
+                        {photoLoadFailed ? "Photo unavailable" : "Photo restricted by privacy policy"}
                       </p>
                     </div>
                   )}
@@ -245,8 +252,14 @@ export function CadetVerifyPage() {
               <div className="md:col-span-8 space-y-5">
                 <div>
                   <p className="text-xs font-mono font-bold text-[#C5A059]">
-                    CADET NO: {cadet.cadetNumber}
+                    CURRENT CADET NO: {cadet.currentProfileCadetNumber || cadet.cadetNumber}
                   </p>
+                  {cadet.officialCadetNumber &&
+                    cadet.officialCadetNumber !== (cadet.currentProfileCadetNumber || cadet.cadetNumber) && (
+                      <p className="text-[11px] font-mono font-semibold text-slate-600 mt-0.5">
+                        OFFICIAL HISTORICAL CADET NO: {cadet.officialCadetNumber}
+                      </p>
+                    )}
                   <h2 className="text-2xl font-extrabold text-[#002147] mt-0.5">
                     {cadet.fullNameEnglish}
                   </h2>

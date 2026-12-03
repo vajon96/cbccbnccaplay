@@ -10,9 +10,15 @@ import {
   query,
   where,
 } from "../firebase";
-import { apiFetch } from "../lib/api";
+import { apiFetch, isJsonResponse } from "../lib/api";
 import { derivePermanentUserId, getServerAuthHeaders, getSession, setSession } from "../lib/auth";
-import type { CadetPhotoHistoryEntry, CentralCadetRecord } from "../types/centralCadet";
+import { lookupStaticPublicCadet } from "../data/publicCadetRegistry";
+import type {
+  CadetNumberHistoryEntry,
+  CadetPhotoHistoryEntry,
+  CadetProfileLink,
+  CentralCadetRecord,
+} from "../types/centralCadet";
 import {
   AdminAuditLogRecord,
   CadetAchievementRecord,
@@ -62,7 +68,7 @@ function hasLiveFirebaseUser(): boolean {
 export async function getCadetOrgConfig(): Promise<CadetOrgConfig> {
   try {
     const res = await apiFetch("/api/cadet-system/org-config");
-    if (res.ok) {
+    if (res.ok && isJsonResponse(res)) {
       const data = await res.json();
       if (data?.config) return { ...DEFAULT_CADET_ORG_CONFIG, ...data.config };
     }
@@ -99,7 +105,7 @@ export async function saveCadetOrgConfig(
     body: JSON.stringify(config),
   }).catch(() => null);
 
-  if (res?.ok) {
+  if (res?.ok && isJsonResponse(res)) {
     const data = await res.json().catch(() => null);
     if (data?.config) savedConfig = data.config;
   }
@@ -124,7 +130,7 @@ export async function listRegisteredUsersAndCadets(): Promise<{
       headers,
       credentials: "include",
     });
-    if (res.ok) {
+    if (res.ok && isJsonResponse(res)) {
       const data = await res.json();
       (data?.users || []).forEach((u: any) => {
         if (u?.uid) userMap.set(u.uid, u);
@@ -177,7 +183,9 @@ export async function listRegisteredUsersAndCadets(): Promise<{
             prev?.cadetStatus ||
             "Standard User",
           cadetProfileId: linkedCadet?.id || raw.cadetProfileId || prev?.cadetProfileId || "",
-          cadetNumber: linkedCadet?.cadetNumber || raw.cadetNumber || prev?.cadetNumber || "",
+          cadetNumber: linkedCadet?.currentProfileCadetNumber || linkedCadet?.cadetNumber || raw.cadetNumber || prev?.cadetNumber || "",
+          officialCadetNumber: linkedCadet?.officialCadetNumber || raw.officialCadetNumber || prev?.officialCadetNumber || "",
+          currentProfileCadetNumber: linkedCadet?.currentProfileCadetNumber || linkedCadet?.cadetNumber || raw.currentProfileCadetNumber || prev?.currentProfileCadetNumber || "",
           applicantId: raw.applicantId || prev?.applicantId || "",
           registrationNumber: raw.registrationNumber || prev?.registrationNumber || "",
           profileUrl: raw.profileUrl || `/profile/${uid}`,
@@ -241,7 +249,7 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
       headers,
       credentials: "include",
     });
-    if (res.ok) {
+    if (res.ok && isJsonResponse(res)) {
       const data = await res.json();
       if (data?.bundle) serverBundle = data.bundle as DynamicProfileBundle;
     }
@@ -252,6 +260,10 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
   let fsUser: UserAccountRecord | null = null;
   let fsPersonal: UserPersonalProfile | null = null;
   let fsCadet: CadetProfileRecord | null = null;
+  let fsHistoricalRecord: CentralCadetRecord | null = null;
+  let fsProfileLink: CadetProfileLink | null = null;
+  let fsPhotoHistory: CadetPhotoHistoryEntry[] = [];
+  let fsNumberHistory: CadetNumberHistoryEntry[] = [];
   let fsService: CadetServiceRecord[] = [];
   let fsRank: CadetRankHistoryRecord[] = [];
   let fsTraining: CadetTrainingRecord[] = [];
@@ -268,6 +280,10 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
         profSnap,
         cadetSnap,
         appSnap,
+        centralRecSnap,
+        linkSnap,
+        photoHistSnap,
+        numHistSnap,
         srvSnap,
         rnkSnap,
         trnSnap,
@@ -281,6 +297,16 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
         getDoc(doc(db, "user_profiles", userId)).catch(() => null),
         getDoc(doc(db, "cadet_profiles", userId)).catch(() => null),
         getDocs(query(collection(db, "applicants"), where("ownerUid", "==", userId))).catch(() => null),
+        getDocs(
+          query(
+            collection(db, "central_cadet_records"),
+            where("claimedByUserId", "==", userId),
+            where("claimStatus", "==", "CLAIMED")
+          )
+        ).catch(() => null),
+        getDocs(query(collection(db, "cadet_profile_links"), where("userId", "==", userId))).catch(() => null),
+        getDocs(query(collection(db, "cadet_photo_history"), where("userId", "==", userId))).catch(() => null),
+        getDocs(query(collection(db, "cadet_profile_number_history"), where("userId", "==", userId))).catch(() => null),
         getDocs(query(collection(db, "cadet_service_records"), where("userId", "==", userId))).catch(() => null),
         getDocs(query(collection(db, "cadet_rank_history"), where("userId", "==", userId))).catch(() => null),
         getDocs(query(collection(db, "cadet_training_records"), where("userId", "==", userId))).catch(() => null),
@@ -293,6 +319,19 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
 
       const appData = appSnap && !appSnap.empty ? { id: appSnap.docs[0].id, ...appSnap.docs[0].data() as any } : null;
 
+      if (centralRecSnap && !centralRecSnap.empty) {
+        fsHistoricalRecord = centralRecSnap.docs[0].data() as CentralCadetRecord;
+      }
+      if (linkSnap && !linkSnap.empty) {
+        fsProfileLink = linkSnap.docs[0].data() as CadetProfileLink;
+      }
+      if (photoHistSnap && !photoHistSnap.empty) {
+        fsPhotoHistory = photoHistSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) as CadetPhotoHistoryEntry[];
+      }
+      if (numHistSnap && !numHistSnap.empty) {
+        fsNumberHistory = numHistSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) as CadetNumberHistoryEntry[];
+      }
+
       if (cadetSnap?.exists()) {
         fsCadet = { id: cadetSnap.id, ...(cadetSnap.data() as any) };
       }
@@ -302,17 +341,24 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
           uid: userId,
           permanentUserId: u.permanentUserId || derivePermanentUserId(userId),
           email: u.email || appData?.studentEmail || "",
-          displayName: u.displayName || appData?.fullNameEnglish || "BNCC Member",
-          photoURL: u.photoURL || appData?.photo || "",
-          phone: u.phone || appData?.studentPhone || "",
-          role: fsCadet?.cadetStatus === "Active Cadet" ? "cadet" : u.role || "user",
+          displayName: u.displayName || appData?.fullNameEnglish || fsHistoricalRecord?.fullName || "BNCC Member",
+          photoURL: u.photoURL || appData?.photo || fsHistoricalRecord?.currentPhotoUrl || fsHistoricalRecord?.profilePhotoUrl || "",
+          phone: u.phone || appData?.studentPhone || fsHistoricalRecord?.mobileNumber || "",
+          role:
+            fsCadet?.cadetStatus === "Active Cadet" || fsCadet?.cadetStatus === "Ex-Cadet"
+              ? "cadet"
+              : u.role || "user",
           accountStatus: u.accountStatus || "Active",
           isActive: u.isActive !== false,
-          cadetStatus: fsCadet?.cadetStatus || u.cadetStatus || (appData ? "Applicant" : "Standard User"),
+          cadetStatus:
+            fsCadet?.cadetStatus ||
+            (fsHistoricalRecord ? (fsHistoricalRecord.isFormerCadet ? "Ex-Cadet" : "Active Cadet") : "") ||
+            u.cadetStatus ||
+            (appData ? "Applicant" : "Standard User"),
           cadetProfileId: fsCadet?.id || u.cadetProfileId || "",
-          cadetNumber: fsCadet?.cadetNumber || u.cadetNumber || "",
+          cadetNumber: fsCadet?.cadetNumber || fsHistoricalRecord?.cadetNumber || u.cadetNumber || "",
           applicantId: u.applicantId || appData?.id || "",
-          registrationNumber: u.registrationNumber || appData?.registrationNumber || "",
+          registrationNumber: u.registrationNumber || fsHistoricalRecord?.cadetNumber || appData?.registrationNumber || "",
           profileUrl: u.profileUrl || `/profile/${userId}`,
           provider: u.provider,
           emailVerified: u.emailVerified,
@@ -321,28 +367,28 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
       }
       if (profSnap?.exists()) {
         fsPersonal = profSnap.data() as UserPersonalProfile;
-      } else if (appData || fsUser) {
+      } else if (appData || fsUser || fsHistoricalRecord) {
         fsPersonal = {
           uid: userId,
           permanentUserId: fsUser?.permanentUserId || derivePermanentUserId(userId),
-          fullNameEnglish: fsUser?.displayName || appData?.fullNameEnglish || "BNCC Member",
-          fullNameBangla: appData?.fullNameBangla || "",
-          dob: appData?.dob || "",
-          gender: appData?.gender || "",
-          bloodGroup: appData?.bloodGroup || "",
-          phone: fsUser?.phone || appData?.studentPhone || "",
-          email: fsUser?.email || appData?.studentEmail || "",
+          fullNameEnglish: fsUser?.displayName || fsHistoricalRecord?.fullName || appData?.fullNameEnglish || "BNCC Member",
+          fullNameBangla: appData?.fullNameBangla || fsHistoricalRecord?.banglaName || "",
+          dob: appData?.dob || fsHistoricalRecord?.dateOfBirth || "",
+          gender: appData?.gender || fsHistoricalRecord?.gender || "",
+          bloodGroup: appData?.bloodGroup || fsHistoricalRecord?.bloodGroup || "",
+          phone: fsUser?.phone || appData?.studentPhone || fsHistoricalRecord?.mobileNumber || "",
+          email: fsUser?.email || appData?.studentEmail || fsHistoricalRecord?.emailAddress || "",
           emergencyContactName: appData?.emergencyContactName || "",
-          emergencyContactPhone: appData?.emergencyContactPhone || "",
+          emergencyContactPhone: appData?.emergencyContactPhone || fsHistoricalRecord?.guardianContact || "",
           emergencyContactRelation: appData?.emergencyContactRelation || "",
-          presentAddress: appData?.presentAddress || "",
-          permanentAddress: appData?.permanentAddress || "",
-          institution: appData?.collegeName || "Cox's Bazar City College",
+          presentAddress: appData?.presentAddress || fsHistoricalRecord?.fullAddress || "",
+          permanentAddress: appData?.permanentAddress || fsHistoricalRecord?.fullAddress || "",
+          institution: appData?.collegeName || fsHistoricalRecord?.institution || "Cox's Bazar City College",
           educationalQualification: appData?.studyStatus || "",
-          department: appData?.subject || "",
+          department: appData?.subject || fsHistoricalRecord?.departmentOrGroup || "",
           academicSession: appData?.session || "",
           classRoll: appData?.classRoll || "",
-          photoURL: fsUser?.photoURL || appData?.photo || "",
+          photoURL: fsUser?.photoURL || appData?.photo || fsHistoricalRecord?.currentPhotoUrl || fsHistoricalRecord?.profilePhotoUrl || "",
           skills: { leadership: "", communication: "", computer: "", firstAid: "", other: [] },
         };
       }
@@ -360,22 +406,23 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
     }
   }
 
-  if (!serverBundle && !fsUser && !fsCadet && !fsPersonal) {
+  if (!serverBundle && !fsUser && !fsCadet && !fsPersonal && !fsHistoricalRecord) {
     return null;
   }
 
+  const mergedHistorical = fsHistoricalRecord || serverBundle?.historicalRecord || null;
   const mergedCadet = fsCadet || serverBundle?.cadetProfile || null;
   const fallbackUser: UserAccountRecord = fsUser ||
     serverBundle?.user || {
       uid: userId,
       permanentUserId: derivePermanentUserId(userId),
       email: fsPersonal?.email || "",
-      displayName: fsPersonal?.fullNameEnglish || mergedCadet?.fullNameEnglish || "BNCC Member",
-      role: mergedCadet?.cadetStatus === "Active Cadet" ? "cadet" : "user",
+      displayName: fsPersonal?.fullNameEnglish || mergedCadet?.fullNameEnglish || mergedHistorical?.fullName || "BNCC Member",
+      role: mergedCadet?.cadetStatus === "Active Cadet" || mergedCadet?.cadetStatus === "Ex-Cadet" ? "cadet" : "user",
       accountStatus: "Active",
-      cadetStatus: mergedCadet?.cadetStatus || "Standard User",
+      cadetStatus: mergedCadet?.cadetStatus || (mergedHistorical ? (mergedHistorical.isFormerCadet ? "Ex-Cadet" : "Active Cadet") : "Standard User"),
       cadetProfileId: mergedCadet?.id || "",
-      cadetNumber: mergedCadet?.cadetNumber || "",
+      cadetNumber: mergedCadet?.cadetNumber || mergedHistorical?.cadetNumber || "",
       profileUrl: `/profile/${userId}`,
     };
 
@@ -396,25 +443,44 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
   const resolvedCadetPhoto =
     mergedCadet?.currentPhotoUrl ||
     mergedCadet?.photoUrl ||
-    serverBundle?.historicalRecord?.currentPhotoUrl ||
-    serverBundle?.historicalRecord?.originalPhotoUrl ||
-    serverBundle?.historicalRecord?.profilePhotoUrl ||
+    mergedHistorical?.currentPhotoUrl ||
+    mergedHistorical?.originalPhotoUrl ||
+    mergedHistorical?.profilePhotoUrl ||
     mergedPersonal.photoURL ||
     fallbackUser.photoURL ||
     "";
 
+  const officialNo =
+    mergedCadet?.officialCadetNumber ||
+    mergedHistorical?.officialCadetNumber ||
+    mergedHistorical?.cadetNumber ||
+    mergedCadet?.cadetNumber ||
+    "";
+  const currentNo = mergedCadet?.currentProfileCadetNumber || mergedCadet?.cadetNumber || officialNo;
+
   const hydratedCadet = mergedCadet
     ? {
         ...mergedCadet,
+        officialCadetNumber: officialNo || mergedCadet.cadetNumber,
+        currentProfileCadetNumber: currentNo,
+        cadetNumber: currentNo,
         photoUrl: resolvedCadetPhoto,
         currentPhotoUrl: mergedCadet.currentPhotoUrl || resolvedCadetPhoto,
         originalPhotoUrl:
           mergedCadet.originalPhotoUrl ||
-          serverBundle?.historicalRecord?.originalPhotoUrl ||
-          serverBundle?.historicalRecord?.profilePhotoUrl ||
+          mergedHistorical?.originalPhotoUrl ||
+          mergedHistorical?.profilePhotoUrl ||
           "",
       }
     : null;
+
+  const mergedPhotoHistory = mergeArraysById(fsPhotoHistory, serverBundle?.photoHistory || []).sort(
+    (a, b) => (b.versionNumber || 0) - (a.versionNumber || 0)
+  );
+  const mergedNumberHistory = mergeArraysById(
+    fsNumberHistory,
+    serverBundle?.numberHistory || []
+  ).sort((a, b) => String(b.changedAt || "").localeCompare(String(a.changedAt || "")));
 
   return {
     user: {
@@ -423,15 +489,18 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
       cadetStatus: hydratedCadet?.cadetStatus || fallbackUser.cadetStatus,
       cadetProfileId: hydratedCadet?.id || fallbackUser.cadetProfileId,
       cadetNumber: hydratedCadet?.cadetNumber || fallbackUser.cadetNumber,
+      officialCadetNumber: hydratedCadet?.officialCadetNumber || fallbackUser.officialCadetNumber || "",
+      currentProfileCadetNumber: hydratedCadet?.currentProfileCadetNumber || hydratedCadet?.cadetNumber || "",
     },
     userProfile: {
       ...mergedPersonal,
       photoURL: resolvedCadetPhoto || mergedPersonal.photoURL || "",
     },
     cadetProfile: hydratedCadet,
-    historicalRecord: serverBundle?.historicalRecord || null,
-    profileLink: serverBundle?.profileLink || null,
-    photoHistory: serverBundle?.photoHistory || [],
+    historicalRecord: mergedHistorical,
+    profileLink: fsProfileLink || serverBundle?.profileLink || null,
+    photoHistory: mergedPhotoHistory,
+    numberHistory: mergedNumberHistory,
     serviceRecords: mergeArraysById(fsService, serverBundle?.serviceRecords || []).sort((a, b) =>
       String(b.effectiveDate || "").localeCompare(String(a.effectiveDate || ""))
     ),
@@ -460,16 +529,139 @@ export async function uploadCadetProfilePhoto(
   cadetProfile?: CadetProfileRecord | null;
   photoHistory?: CadetPhotoHistoryEntry[];
 }> {
-  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
-  const res = await apiFetch(`/api/cadet-system/profile/${encodeURIComponent(userId)}/photo`, {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.photoUrl) {
-    throw new Error(data?.error || "Failed to update profile photograph.");
+  let data: any = null;
+  try {
+    const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
+    const res = await apiFetch(`/api/cadet-system/profile/${encodeURIComponent(userId)}/photo`, {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify(payload),
+    });
+    if (isJsonResponse(res)) {
+      const parsed = await res.json().catch(() => ({}));
+      if (!res.ok || !parsed?.photoUrl) {
+        throw new Error(parsed?.error || "Failed to update profile photograph.");
+      }
+      data = parsed;
+    }
+  } catch (err: any) {
+    if (err?.message && !String(err.message).toLowerCase().includes("fetch")) {
+      throw err;
+    }
+  }
+
+  // Firestore-direct fallback when Express backend is absent on static hosting
+  if (!data) {
+    if (!hasLiveFirebaseUser() || !auth.currentUser) {
+      throw new Error("প্রোফাইল ছবি পরিবর্তনের জন্য প্রথমে সাইন-ইন করুন।");
+    }
+    const cleanMime = String(payload.mimeType || "image/jpeg").toLowerCase();
+    if (!["image/jpeg", "image/jpg", "image/png", "image/webp"].includes(cleanMime)) {
+      throw new Error("Only JPG, PNG, and WEBP images are supported.");
+    }
+    const rawBase64 = String(payload.dataBase64 || "").replace(/^data:[^;]+;base64,/, "");
+    const photoUrl = `data:${cleanMime};base64,${rawBase64}`;
+    if (photoUrl.length > 490000) {
+      throw new Error("ছবির সাইজ ৪৫০ KB-এর মধ্যে রাখুন।");
+    }
+
+    const nowIso = new Date().toISOString();
+    const session = getSession();
+    const [cadetSnap, centralSnap, existingHistSnap] = await Promise.all([
+      getDoc(doc(db, "cadet_profiles", userId)).catch(() => null),
+      getDocs(
+        query(
+          collection(db, "central_cadet_records"),
+          where("claimedByUserId", "==", userId),
+          where("claimStatus", "==", "CLAIMED")
+        )
+      ).catch(() => null),
+      getDocs(query(collection(db, "cadet_photo_history"), where("userId", "==", userId))).catch(() => null),
+    ]);
+
+    const existingCadet = cadetSnap?.exists() ? (cadetSnap.data() as CadetProfileRecord) : null;
+    const existingCentral =
+      centralSnap && !centralSnap.empty ? (centralSnap.docs[0].data() as CentralCadetRecord) : null;
+    const existingHist = (existingHistSnap?.docs.map((d) => d.data() as CadetPhotoHistoryEntry) || []);
+    const nextVersion = existingHist.reduce((max, h) => Math.max(max, Number(h.versionNumber || 1)), 1) + 1;
+    const previousPhotoUrl =
+      existingCentral?.currentPhotoUrl || existingCadet?.currentPhotoUrl || existingCadet?.photoUrl || "";
+    const storageReference = `firestore-inline://${userId}/v${nextVersion}_${payload.fileName}`;
+
+    const photoEntry: CadetPhotoHistoryEntry = {
+      id: makeId("PHT"),
+      cadetRecordId: existingCentral?.internalRecordId || existingCadet?.id || userId,
+      cadetNumber: existingCentral?.cadetNumber || existingCadet?.cadetNumber || "",
+      userId,
+      previousPhotoUrl,
+      previousPhotoRef: existingCentral?.currentPhotoRef || existingCadet?.currentPhotoRef || "",
+      photoUrl,
+      storageReference,
+      photoType: "USER_UPLOADED",
+      uploadedAt: nowIso,
+      uploadedBy: auth.currentUser.uid,
+      uploadedByName: session?.name || auth.currentUser.displayName || "Cadet",
+      fileName: payload.fileName,
+      fileSize: Math.round((rawBase64.length * 3) / 4),
+      imageType: cleanMime,
+      approvalStatus: "APPROVED",
+      versionNumber: nextVersion,
+    };
+
+    await setDoc(doc(db, "cadet_photo_history", photoEntry.id), photoEntry);
+
+    if (existingCadet) {
+      await updateDoc(doc(db, "cadet_profiles", userId), {
+        photoUrl,
+        currentPhotoUrl: photoUrl,
+        currentPhotoRef: storageReference,
+        photoUploadedAt: nowIso,
+        photoUploadedByUserId: auth.currentUser.uid,
+        photoVersion: nextVersion,
+        photoApprovalStatus: "APPROVED",
+        updatedAt: nowIso,
+      }).catch(() => {});
+    }
+    if (existingCentral) {
+      await updateDoc(doc(db, "central_cadet_records", existingCentral.internalRecordId), {
+        currentPhotoUrl: photoUrl,
+        currentPhotoRef: storageReference,
+        photoVersion: nextVersion,
+        photoUpdatedAt: nowIso,
+        photoUpdatedByUserId: auth.currentUser.uid,
+        photoApprovalStatus: "APPROVED",
+        updatedAt: nowIso,
+      }).catch(() => {});
+    }
+    await Promise.all([
+      updateDoc(doc(db, "users", userId), { photoURL: photoUrl, updatedAt: nowIso }).catch(() => {}),
+      setDoc(
+        doc(db, "user_profiles", userId),
+        {
+          uid: userId,
+          permanentUserId: derivePermanentUserId(userId),
+          fullNameEnglish: existingCadet?.fullNameEnglish || existingCentral?.fullName || session?.name || "BNCC Member",
+          photoURL: photoUrl,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      ).catch(() => {}),
+    ]);
+
+    const currentSess = getSession();
+    if (currentSess && (currentSess.uid === userId || currentSess.id === userId)) {
+      setSession({ ...currentSess, photoURL: photoUrl });
+    }
+
+    return {
+      photoUrl,
+      storageReference,
+      photoEntry,
+      historicalRecord: existingCentral ? { ...existingCentral, currentPhotoUrl: photoUrl, photoVersion: nextVersion } : null,
+      cadetProfile: existingCadet ? { ...existingCadet, photoUrl, currentPhotoUrl: photoUrl } : null,
+      photoHistory: [photoEntry, ...existingHist].sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0)),
+    };
   }
 
   // Sync active session photo for immediate navigation & UI refresh
@@ -559,14 +751,18 @@ export async function savePersonalProfile(
     body: JSON.stringify(fullPayload),
   }).catch(() => null);
 
+  if (res && isJsonResponse(res)) {
+    const data = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(data?.error || "Failed to save profile changes.");
+    }
+    if (data?.userProfile) return data.userProfile;
+  }
+
   if (hasLiveFirebaseUser()) {
     await setDoc(doc(db, "user_profiles", userId), fullPayload, { merge: true }).catch(() => {});
   }
 
-  if (res?.ok) {
-    const data = await res.json().catch(() => null);
-    if (data?.userProfile) return data.userProfile;
-  }
   return fullPayload;
 }
 
@@ -574,9 +770,14 @@ export async function isCadetNumberAvailable(cadetNumber: string, excludeUserId?
   const clean = sanitizeDocKey(cadetNumber);
   if (!clean) return false;
   const { cadetProfiles } = await listRegisteredUsersAndCadets();
-  const conflict = cadetProfiles.some(
-    (c) => sanitizeDocKey(c.cadetNumber) === clean && c.userId !== excludeUserId
-  );
+  const conflict = cadetProfiles.some((c) => {
+    if (c.userId === excludeUserId) return false;
+    return (
+      sanitizeDocKey(c.cadetNumber) === clean ||
+      (c.currentProfileCadetNumber && sanitizeDocKey(c.currentProfileCadetNumber) === clean) ||
+      (c.officialCadetNumber && sanitizeDocKey(c.officialCadetNumber) === clean)
+    );
+  });
   if (conflict) return false;
 
   if (hasLiveFirebaseUser()) {
@@ -594,11 +795,15 @@ export async function isCadetNumberAvailable(cadetNumber: string, excludeUserId?
 
 async function syncPublicCadetProjectionToFirestore(cadet: CadetProfileRecord) {
   if (!hasLiveFirebaseUser()) return;
+  const activeNo = cadet.currentProfileCadetNumber || cadet.cadetNumber;
+  const officialNo = cadet.officialCadetNumber || cadet.cadetNumber;
   const projection: PublicCadetVerificationRecord = {
     id: cadet.publicVerificationId,
     cadetProfileId: cadet.id || cadet.userId,
     publicVerificationId: cadet.publicVerificationId,
-    cadetNumber: cadet.cadetNumber,
+    cadetNumber: activeNo,
+    officialCadetNumber: officialNo,
+    currentProfileCadetNumber: activeNo,
     fullNameEnglish: cadet.fullNameEnglish,
     fullNameBangla: cadet.fullNameBangla || "",
     photoUrl: cadet.publicPhotoApproved ? cadet.photoUrl || "" : "",
@@ -618,14 +823,25 @@ async function syncPublicCadetProjectionToFirestore(cadet: CadetProfileRecord) {
     updatedAt: new Date().toISOString(),
   };
 
-  const keyByNumber = sanitizeDocKey(cadet.cadetNumber);
-  const keyByVerifyId = sanitizeDocKey(cadet.publicVerificationId);
-  await Promise.all([
-    setDoc(doc(db, "public_cadet_verifications", keyByNumber), projection, { merge: true }).catch(() => {}),
-    keyByVerifyId && keyByVerifyId !== keyByNumber
-      ? setDoc(doc(db, "public_cadet_verifications", keyByVerifyId), projection, { merge: true }).catch(() => {})
-      : Promise.resolve(),
-  ]);
+  const keys = Array.from(
+    new Set(
+      [
+        activeNo,
+        `BNCC-VRF-${activeNo}`,
+        cadet.publicVerificationId,
+        officialNo,
+        officialNo ? `BNCC-VRF-${officialNo}` : "",
+        cadet.previousProfileCadetNumber || "",
+      ]
+        .map((k) => sanitizeDocKey(String(k || "")))
+        .filter(Boolean)
+    )
+  );
+  await Promise.all(
+    keys.map((k) =>
+      setDoc(doc(db, "public_cadet_verifications", k), projection, { merge: true }).catch(() => {})
+    )
+  );
 }
 
 async function recordFirestoreAuditLog(entry: Omit<AdminAuditLogRecord, "id" | "timestamp">) {
@@ -703,16 +919,18 @@ export async function designateUserAsCadet(input: {
     headers,
     credentials: "include",
     body: JSON.stringify({ ...input, cadetNumber: cleanNumber }),
-  });
+  }).catch(() => null);
 
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => null);
-    if (res.status === 409 || res.status === 400 || res.status === 403) {
-      throw new Error(errBody?.error || "Cadet designation failed.");
+  if (res && isJsonResponse(res)) {
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => null);
+      if (res.status === 409 || res.status === 400 || res.status === 403) {
+        throw new Error(errBody?.error || "Cadet designation failed.");
+      }
+    } else {
+      const data = await res.json().catch(() => null);
+      if (data?.cadetProfile) created = data.cadetProfile;
     }
-  } else {
-    const data = await res.json().catch(() => null);
-    if (data?.cadetProfile) created = data.cadetProfile;
   }
 
   if (hasLiveFirebaseUser()) {
@@ -827,7 +1045,7 @@ export async function updateCadetLifecycleStatus(
   ).catch(() => null);
 
   let updated: CadetProfileRecord | null = null;
-  if (res?.ok) {
+  if (res?.ok && isJsonResponse(res)) {
     const data = await res.json().catch(() => null);
     updated = data?.cadetProfile || null;
   }
@@ -902,6 +1120,151 @@ export async function updateCadetLifecycleStatus(
   return updated;
 }
 
+export async function adminUpdateCadetProfileNumber(payload: {
+  userId: string;
+  newCadetNumber: string;
+  changeReason: string;
+}): Promise<{
+  cadetProfile: CadetProfileRecord;
+  numberEntry: CadetNumberHistoryEntry;
+}> {
+  const newNo = String(payload.newCadetNumber || "").trim();
+  const reason = String(payload.changeReason || "").trim();
+  if (!newNo || newNo.length < 2) {
+    throw new Error("Please enter a valid new Profile Cadet Number.");
+  }
+  if (!reason || reason.length < 3) {
+    throw new Error("Change Reason is required when updating Cadet Number.");
+  }
+
+  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
+  const res = await apiFetch(
+    `/api/cadet-system/admin/cadet/${encodeURIComponent(payload.userId)}/cadet-number`,
+    {
+      method: "PATCH",
+      headers,
+      credentials: "include",
+      body: JSON.stringify({ newCadetNumber: newNo, changeReason: reason }),
+    }
+  ).catch(() => null);
+
+  let serverData: any = null;
+  if (res && isJsonResponse(res)) {
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      throw new Error(body?.error || "Failed to update Cadet Number.");
+    }
+    serverData = body;
+  }
+
+  if (serverData?.cadetProfile && serverData?.numberEntry) {
+    if (hasLiveFirebaseUser()) {
+      const cp = serverData.cadetProfile as CadetProfileRecord;
+      const ne = serverData.numberEntry as CadetNumberHistoryEntry;
+      await Promise.all([
+        setDoc(doc(db, "cadet_profiles", payload.userId), cp, { merge: true }).catch(() => {}),
+        updateDoc(doc(db, "users", payload.userId), {
+          cadetNumber: cp.cadetNumber,
+          officialCadetNumber: cp.officialCadetNumber || cp.cadetNumber,
+          currentProfileCadetNumber: cp.currentProfileCadetNumber || cp.cadetNumber,
+          updatedAt: new Date().toISOString(),
+        }).catch(() => {}),
+        setDoc(doc(db, "cadet_profile_number_history", ne.id), ne, { merge: true }).catch(() => {}),
+        cp.centralRecordId
+          ? updateDoc(doc(db, "central_cadet_records", cp.centralRecordId), {
+              linkedProfileCadetNumber: cp.currentProfileCadetNumber || cp.cadetNumber,
+              updatedAt: new Date().toISOString(),
+            }).catch(() => {})
+          : Promise.resolve(),
+        syncPublicCadetProjectionToFirestore(cp),
+      ]);
+    }
+    return {
+      cadetProfile: serverData.cadetProfile as CadetProfileRecord,
+      numberEntry: serverData.numberEntry as CadetNumberHistoryEntry,
+    };
+  }
+
+  // Firestore-only static hosting fallback
+  if (!hasLiveFirebaseUser()) {
+    throw new Error("Backend server unavailable and no active admin Firebase session.");
+  }
+
+  const profRef = doc(db, "cadet_profiles", payload.userId);
+  const profSnap = await getDoc(profRef);
+  if (!profSnap.exists()) {
+    throw new Error("Cadet profile not found in database.");
+  }
+  const prev = profSnap.data() as CadetProfileRecord;
+  const available = await isCadetNumberAvailable(newNo, payload.userId);
+  if (!available) {
+    throw new Error(`Cadet Number "${newNo}" is already assigned to another Cadet.`);
+  }
+
+  const nowIso = new Date().toISOString();
+  const session = getSession();
+  const actorName = session?.name || session?.email || "Administrator";
+  const actorUid = session?.uid || session?.id || "admin";
+  const officialNo = prev.officialCadetNumber || prev.cadetNumber;
+  const prevCurrentNo = prev.currentProfileCadetNumber || prev.cadetNumber;
+
+  const updatedProfile: CadetProfileRecord = {
+    ...prev,
+    officialCadetNumber: officialNo,
+    previousProfileCadetNumber: prevCurrentNo,
+    currentProfileCadetNumber: newNo,
+    cadetNumber: newNo,
+    publicVerificationId: `BNCC-VRF-${sanitizeDocKey(newNo)}`,
+    cadetNumberChangeReason: reason,
+    cadetNumberChangedBy: actorName,
+    cadetNumberChangedAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const numberEntry: CadetNumberHistoryEntry = {
+    id: makeId("cnh"),
+    userId: payload.userId,
+    permanentUserId: prev.permanentUserId || derivePermanentUserId(payload.userId),
+    centralRecordId: prev.centralRecordId || "",
+    officialCadetNumber: officialNo,
+    previousProfileCadetNumber: prevCurrentNo,
+    newProfileCadetNumber: newNo,
+    changeReason: reason,
+    changedBy: actorName,
+    changedByUid: actorUid,
+    changedAt: nowIso,
+  };
+
+  await Promise.all([
+    setDoc(profRef, updatedProfile, { merge: true }),
+    updateDoc(doc(db, "users", payload.userId), {
+      cadetNumber: newNo,
+      officialCadetNumber: officialNo,
+      currentProfileCadetNumber: newNo,
+      updatedAt: nowIso,
+    }).catch(() => {}),
+    setDoc(doc(db, "cadet_profile_number_history", numberEntry.id), numberEntry),
+    prev.centralRecordId
+      ? updateDoc(doc(db, "central_cadet_records", prev.centralRecordId), {
+          linkedProfileCadetNumber: newNo,
+          updatedAt: nowIso,
+        }).catch(() => {})
+      : Promise.resolve(),
+    syncPublicCadetProjectionToFirestore(updatedProfile),
+    recordFirestoreAuditLog({
+      actorUid,
+      actorName,
+      actorRole: session?.role || "admin",
+      action: "CADET_NUMBER_UPDATED",
+      targetUserId: payload.userId,
+      targetCadetNumber: newNo,
+      details: `Updated active Profile Cadet No. ${prevCurrentNo} -> ${newNo} (Official Historical No. ${officialNo} preserved). Reason: ${reason}`,
+    }),
+  ]);
+
+  return { cadetProfile: updatedProfile, numberEntry };
+}
+
 export async function promoteOrAppointCadet(
   userId: string,
   payload: {
@@ -923,7 +1286,7 @@ export async function promoteOrAppointCadet(
   ).catch(() => null);
 
   let updated: CadetProfileRecord | null = null;
-  if (res?.ok) {
+  if (res?.ok && isJsonResponse(res)) {
     const data = await res.json().catch(() => null);
     updated = data?.cadetProfile || null;
   }
@@ -1021,7 +1384,7 @@ export async function addCadetTraining(
     }
   ).catch(() => null);
 
-  if (res?.ok) {
+  if (res?.ok && isJsonResponse(res)) {
     const data = await res.json().catch(() => null);
     if (data?.record) Object.assign(record, data.record);
   }
@@ -1078,7 +1441,7 @@ export async function recordCadetAttendance(
     }
   ).catch(() => null);
 
-  if (res?.ok) {
+  if (res?.ok && isJsonResponse(res)) {
     const data = await res.json().catch(() => null);
     if (data?.record) Object.assign(record, data.record);
   }
@@ -1116,7 +1479,7 @@ export async function addCadetCertificate(
     }
   ).catch(() => null);
 
-  if (res?.ok) {
+  if (res?.ok && isJsonResponse(res)) {
     const data = await res.json().catch(() => null);
     if (data?.record) Object.assign(record, data.record);
   }
@@ -1196,7 +1559,7 @@ export async function addCadetAchievement(
     }
   ).catch(() => null);
 
-  if (res?.ok) {
+  if (res?.ok && isJsonResponse(res)) {
     const data = await res.json().catch(() => null);
     if (data?.record) Object.assign(record, data.record);
   }
@@ -1271,7 +1634,7 @@ export async function uploadCadetDocument(
     }
   ).catch(() => null);
 
-  if (res?.ok) {
+  if (res?.ok && isJsonResponse(res)) {
     const data = await res.json().catch(() => null);
     if (data?.record) Object.assign(record, data.record);
   }
@@ -1341,7 +1704,7 @@ export async function submitProfileUpdateRequest(
     }
   ).catch(() => null);
 
-  if (res?.ok) {
+  if (res?.ok && isJsonResponse(res)) {
     const data = await res.json().catch(() => null);
     if (data?.record) Object.assign(record, data.record);
   }
@@ -1388,7 +1751,7 @@ export async function getCadetAdminAuditLogs(): Promise<AdminAuditLogRecord[]> {
       headers,
       credentials: "include",
     });
-    if (res.ok) {
+    if (res.ok && isJsonResponse(res)) {
       const data = await res.json();
       if (Array.isArray(data?.logs)) merged.push(...data.logs);
     }
@@ -1414,10 +1777,13 @@ export async function verifyPublicCadet(
   const clean = sanitizeDocKey(queryStr);
   if (!clean) return null;
 
-  // 1. Try public API endpoint (handles all environments without auth)
+  // 1. Try public API endpoint (handles full-stack Express deployments)
   try {
-    const res = await apiFetch(`/api/public/cadets/verify?q=${encodeURIComponent(queryStr.trim())}`);
-    if (res.ok) {
+    const res = await apiFetch(`/api/public/cadets/verify?q=${encodeURIComponent(queryStr.trim())}`, {
+      cache: "no-store",
+    });
+    const contentType = String(res.headers.get("content-type") || "").toLowerCase();
+    if (res.ok && contentType.includes("application/json")) {
       const data = await res.json();
       if (data?.found && data.cadet) {
         const c = data.cadet as PublicCadetVerificationRecord;
@@ -1428,21 +1794,33 @@ export async function verifyPublicCadet(
       }
     }
   } catch {
-    // Fallback to Firestore single-doc get on public projection
+    // Fallback to Firestore single-doc get / static non-PII registry
   }
 
   // 2. Try direct Firestore single-doc get (no list enumeration allowed for public)
-  try {
-    const snap = await getDoc(doc(db, "public_cadet_verifications", clean));
-    if (snap.exists()) {
-      const c = snap.data() as PublicCadetVerificationRecord;
-      return {
-        ...c,
-        photoUrl: c.publicPhotoApproved ? c.photoUrl : "",
-      };
+  const candidateKeys = clean.startsWith("BNCC-VRF-")
+    ? [clean, clean.replace(/^BNCC-VRF-/, "")]
+    : [clean, `BNCC-VRF-${clean}`];
+  for (const docKey of candidateKeys) {
+    if (!docKey) continue;
+    try {
+      const snap = await getDoc(doc(db, "public_cadet_verifications", docKey));
+      if (snap.exists()) {
+        const c = snap.data() as PublicCadetVerificationRecord;
+        return {
+          ...c,
+          photoUrl: c.publicPhotoApproved ? c.photoUrl : "",
+        };
+      }
+    } catch {
+      // Continue to static registry fallback
     }
-  } catch {
-    // Not found or unreachable
+  }
+
+  // 3. Static non-PII public projection fallback (supports GitHub Pages / static builds)
+  const staticMatch = lookupStaticPublicCadet(queryStr);
+  if (staticMatch) {
+    return staticMatch;
   }
 
   return null;

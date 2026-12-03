@@ -98,6 +98,26 @@ export function appRouteUrl(routePath: string): string {
   return `${origin}${fullPath}`;
 }
 
+export function isJsonResponse(res: Response): boolean {
+  const ct = (res.headers.get("content-type") || "").toLowerCase();
+  return ct.includes("application/json") || ct.includes("+json");
+}
+
+export async function safeJson<T = any>(
+  res: Response
+): Promise<{ ok: boolean; isJson: boolean; status: number; data: T | null }> {
+  const isJson = isJsonResponse(res);
+  if (!isJson) {
+    return { ok: false, isJson: false, status: res.status, data: null };
+  }
+  try {
+    const data = (await res.json()) as T;
+    return { ok: res.ok, isJson: true, status: res.status, data };
+  } catch {
+    return { ok: false, isJson: false, status: res.status, data: null };
+  }
+}
+
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const isAbsoluteExternal =
     /^(https?:)?\/\//i.test(input) && (!API_BASE_URL || !input.startsWith(API_BASE_URL));

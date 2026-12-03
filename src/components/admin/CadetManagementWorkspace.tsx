@@ -36,6 +36,7 @@ import {
   addCadetAchievement,
   addCadetCertificate,
   addCadetTraining,
+  adminUpdateCadetProfileNumber,
   designateUserAsCadet,
   getCadetAdminAuditLogs,
   getCadetOrgConfig,
@@ -158,6 +159,11 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
     endDate: string;
     reason: string;
   }>({ cadetStatus: "Active Cadet", endDate: "", reason: "" });
+
+  const [numberForm, setNumberForm] = useState({
+    newCadetNumber: "",
+    changeReason: "",
+  });
 
   const [promoteForm, setPromoteForm] = useState({
     rank: "",
@@ -300,6 +306,8 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
         String(c.fullNameEnglish || "").toLowerCase().includes(q) ||
         String(c.fullNameBangla || "").toLowerCase().includes(q) ||
         String(c.cadetNumber || "").toLowerCase().includes(q) ||
+        String(c.currentProfileCadetNumber || "").toLowerCase().includes(q) ||
+        String(c.officialCadetNumber || "").toLowerCase().includes(q) ||
         String(c.permanentUserId || "").toLowerCase().includes(q) ||
         String(c.publicVerificationId || "").toLowerCase().includes(q)
       );
@@ -409,6 +417,13 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
           endDate: bundle.cadetProfile.endDate || "",
           reason: bundle.cadetProfile.revocationReason || "",
         });
+        setNumberForm({
+          newCadetNumber:
+            bundle.cadetProfile.currentProfileCadetNumber ||
+            bundle.cadetProfile.cadetNumber ||
+            "",
+          changeReason: "",
+        });
         setPromoteForm({
           rank: bundle.cadetProfile.currentRank || orgConfig.ranks[0] || "Cadet",
           appointmentTitle:
@@ -444,6 +459,29 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
       await refreshActiveBundle();
     } catch (err: any) {
       notify("error", err?.message || "Status update failed.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleUpdateCadetProfileNumber = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeBundle?.cadetProfile) return;
+    setActionBusy(true);
+    try {
+      const res = await adminUpdateCadetProfileNumber({
+        userId: activeBundle.user.uid,
+        newCadetNumber: numberForm.newCadetNumber.trim(),
+        changeReason: numberForm.changeReason.trim(),
+      });
+      notify(
+        "success",
+        `Current Profile Cadet No. updated to ${res.cadetProfile.currentProfileCadetNumber}. Official Historical No. (${res.cadetProfile.officialCadetNumber}) remains preserved.`
+      );
+      setNumberForm((prev) => ({ ...prev, changeReason: "" }));
+      await refreshActiveBundle();
+    } catch (err: any) {
+      notify("error", err?.message || "Cadet Number update failed.");
     } finally {
       setActionBusy(false);
     }
@@ -1340,7 +1378,15 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                           <p className="text-[11px] text-slate-400">{c.institution}</p>
                         </td>
                         <td className="px-4 py-3 font-mono">
-                          <p className="text-[#C5A059] font-bold">{c.cadetNumber}</p>
+                          <p className="text-[#C5A059] font-bold">
+                            {c.currentProfileCadetNumber || c.cadetNumber}
+                          </p>
+                          {c.officialCadetNumber &&
+                            c.officialCadetNumber !== (c.currentProfileCadetNumber || c.cadetNumber) && (
+                              <p className="text-[10px] text-emerald-300">
+                                Official: {c.officialCadetNumber}
+                              </p>
+                            )}
                           <p className="text-[10px] text-slate-400">{c.permanentUserId}</p>
                         </td>
                         <td className="px-4 py-3">
@@ -1393,7 +1439,7 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/10 pb-4">
                 <div>
                   <p className="text-[11px] font-mono text-[#C5A059]">
-                    {activeBundle.cadetProfile.cadetNumber} · {activeBundle.user.permanentUserId}
+                    Profile No: {activeBundle.cadetProfile.currentProfileCadetNumber || activeBundle.cadetProfile.cadetNumber} · Official Historical No: {activeBundle.cadetProfile.officialCadetNumber || activeBundle.cadetProfile.cadetNumber} (READ ONLY) · {activeBundle.user.permanentUserId}
                   </p>
                   <h3 className="text-lg font-extrabold text-white">
                     {activeBundle.cadetProfile.fullNameEnglish} ({activeBundle.cadetProfile.currentRank})
@@ -1443,51 +1489,164 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
               </div>
 
               {detailTab === "lifecycle" && (
-                <form onSubmit={handleUpdateLifecycleStatus} className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">Official Cadet Status</label>
-                    <select
-                      value={statusForm.cadetStatus}
-                      onChange={(e) =>
-                        setStatusForm({ ...statusForm, cadetStatus: e.target.value as CadetLifecycleStatus })
-                      }
-                      className="w-full bg-[#020B18] border border-white/15 rounded-xl px-3 py-2.5 text-white"
-                    >
-                      {CADET_STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
-                    </select>
+                <div className="space-y-6">
+                  <form onSubmit={handleUpdateLifecycleStatus} className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-300 mb-1">Official Cadet Status</label>
+                      <select
+                        value={statusForm.cadetStatus}
+                        onChange={(e) =>
+                          setStatusForm({ ...statusForm, cadetStatus: e.target.value as CadetLifecycleStatus })
+                        }
+                        className="w-full bg-[#020B18] border border-white/15 rounded-xl px-3 py-2.5 text-white"
+                      >
+                        {CADET_STATUS_OPTIONS.map((s) => <option key={s} value={s}>{s}</option>)}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-300 mb-1">Cadetship End Date (for Ex-Cadet)</label>
+                      <input
+                        type="date"
+                        value={statusForm.endDate}
+                        onChange={(e) => setStatusForm({ ...statusForm, endDate: e.target.value })}
+                        className="w-full bg-[#020B18] border border-white/15 rounded-xl px-3 py-2.5 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-300 mb-1">Administrative Note / Reason</label>
+                      <input
+                        type="text"
+                        value={statusForm.reason}
+                        onChange={(e) => setStatusForm({ ...statusForm, reason: e.target.value })}
+                        placeholder="Optional note or discharge summary"
+                        className="w-full bg-[#020B18] border border-white/15 rounded-xl px-3 py-2.5 text-white"
+                      />
+                    </div>
+                    <div className="md:col-span-3 flex items-center justify-between">
+                      <p className="text-[11px] text-slate-400">
+                        Changing status to Ex-Cadet, Suspended, or Inactive preserves all historical records and the original user account.
+                      </p>
+                      <button
+                        type="submit"
+                        disabled={actionBusy}
+                        className="px-5 py-2.5 rounded-xl bg-[#C5A059] text-[#002147] font-extrabold cursor-pointer disabled:opacity-50"
+                      >
+                        Update Cadet Status
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Dual Cadet Number Management (Admin Only) */}
+                  <div className="border-t border-white/10 pt-5 space-y-4">
+                    <div>
+                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#C5A059]">
+                        Cadet Number Management (Dual-Number Governance)
+                      </h4>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        Only authorized Administrators can update the Current Profile Cadet Number. The Official Historical Cadet Number remains permanently read-only and searchable.
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                      <div className="p-3 rounded-xl bg-[#020B18] border border-amber-500/25">
+                        <p className="text-[10px] font-bold uppercase text-amber-300">
+                          Official Historical Cadet No. (READ ONLY)
+                        </p>
+                        <p className="font-mono font-extrabold text-white mt-0.5">
+                          {activeBundle.cadetProfile.officialCadetNumber || activeBundle.cadetProfile.cadetNumber}
+                        </p>
+                      </div>
+                      <div className="p-3 rounded-xl bg-[#020B18] border border-emerald-500/25">
+                        <p className="text-[10px] font-bold uppercase text-emerald-300">
+                          Current Profile Cadet No.
+                        </p>
+                        <p className="font-mono font-extrabold text-white mt-0.5">
+                          {activeBundle.cadetProfile.currentProfileCadetNumber || activeBundle.cadetProfile.cadetNumber}
+                        </p>
+                      </div>
+                      <div className="p-3 rounded-xl bg-[#020B18] border border-white/10">
+                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                          Previous Profile Cadet No.
+                        </p>
+                        <p className="font-mono text-slate-200 mt-0.5">
+                          {activeBundle.cadetProfile.previousProfileCadetNumber || "None"}
+                        </p>
+                      </div>
+                      <div className="p-3 rounded-xl bg-[#020B18] border border-white/10">
+                        <p className="text-[10px] font-bold uppercase text-slate-400">
+                          Changed By / Date
+                        </p>
+                        <p className="text-slate-200 mt-0.5 truncate">
+                          {activeBundle.cadetProfile.cadetNumberChangedBy || "Initial Record"}
+                        </p>
+                      </div>
+                    </div>
+
+                    <form onSubmit={handleUpdateCadetProfileNumber} className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-end">
+                      <div className="md:col-span-4">
+                        <label className="block font-bold text-slate-300 mb-1">
+                          New Current Profile Cadet Number *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={numberForm.newCadetNumber}
+                          onChange={(e) => setNumberForm({ ...numberForm, newCadetNumber: e.target.value })}
+                          placeholder="e.g., 25154352"
+                          className="w-full bg-[#020B18] border border-white/15 rounded-xl px-3 py-2.5 text-white font-mono"
+                        />
+                      </div>
+                      <div className="md:col-span-5">
+                        <label className="block font-bold text-slate-300 mb-1">
+                          Reason for Change *
+                        </label>
+                        <input
+                          type="text"
+                          required
+                          value={numberForm.changeReason}
+                          onChange={(e) => setNumberForm({ ...numberForm, changeReason: e.target.value })}
+                          placeholder="Required audit reason for Cadet Number change"
+                          className="w-full bg-[#020B18] border border-white/15 rounded-xl px-3 py-2.5 text-white"
+                        />
+                      </div>
+                      <div className="md:col-span-3">
+                        <button
+                          type="submit"
+                          disabled={actionBusy}
+                          className="w-full py-2.5 px-4 rounded-xl bg-[#C5A059] text-[#002147] font-extrabold cursor-pointer disabled:opacity-50"
+                        >
+                          Update Cadet Number
+                        </button>
+                      </div>
+                    </form>
+
+                    {activeBundle.numberHistory && activeBundle.numberHistory.length > 0 && (
+                      <div className="space-y-2 pt-2">
+                        <p className="text-xs font-bold text-slate-300">
+                          Cadet Number Change History ({activeBundle.numberHistory.length})
+                        </p>
+                        <div className="space-y-1.5 max-h-40 overflow-y-auto text-xs">
+                          {activeBundle.numberHistory.map((nh) => (
+                            <div
+                              key={nh.id}
+                              className="p-2.5 rounded-xl bg-[#020B18] border border-white/10 flex flex-wrap justify-between gap-2"
+                            >
+                              <span>
+                                <strong className="font-mono text-[#C5A059]">
+                                  {nh.previousProfileCadetNumber} → {nh.newProfileCadetNumber}
+                                </strong>{" "}
+                                · {nh.changeReason} (Approved by {nh.changedBy})
+                              </span>
+                              <span className="text-slate-400 font-mono">
+                                {new Date(nh.changedAt).toLocaleString()}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">Cadetship End Date (for Ex-Cadet)</label>
-                    <input
-                      type="date"
-                      value={statusForm.endDate}
-                      onChange={(e) => setStatusForm({ ...statusForm, endDate: e.target.value })}
-                      className="w-full bg-[#020B18] border border-white/15 rounded-xl px-3 py-2.5 text-white"
-                    />
-                  </div>
-                  <div>
-                    <label className="block font-bold text-slate-300 mb-1">Administrative Note / Reason</label>
-                    <input
-                      type="text"
-                      value={statusForm.reason}
-                      onChange={(e) => setStatusForm({ ...statusForm, reason: e.target.value })}
-                      placeholder="Optional note or discharge summary"
-                      className="w-full bg-[#020B18] border border-white/15 rounded-xl px-3 py-2.5 text-white"
-                    />
-                  </div>
-                  <div className="md:col-span-3 flex items-center justify-between">
-                    <p className="text-[11px] text-slate-400">
-                      Changing status to Ex-Cadet, Suspended, or Inactive preserves all historical records and the original user account.
-                    </p>
-                    <button
-                      type="submit"
-                      disabled={actionBusy}
-                      className="px-5 py-2.5 rounded-xl bg-[#C5A059] text-[#002147] font-extrabold cursor-pointer disabled:opacity-50"
-                    >
-                      Update Cadet Status
-                    </button>
-                  </div>
-                </form>
+                </div>
               )}
 
               {detailTab === "promote" && (

@@ -405,12 +405,12 @@ export function Login() {
                 {[
                   {
                     id: "existing_cadet",
-                    label: lang === "bn" ? "বর্তমান ক্যাডেট" : "Existing Cadet",
+                    label: lang === "bn" ? "বর্তমান ক্যাডেট" : "Current Cadet",
                     icon: <BadgeCheck size={13} />,
                   },
                   {
                     id: "ex_cadet",
-                    label: lang === "bn" ? "প্রাক্তন ক্যাডেট" : "Former / Ex-Cadet",
+                    label: lang === "bn" ? "প্রাক্তন ক্যাডেট" : "Ex-Cadet",
                     icon: <Award size={13} />,
                   },
                   {

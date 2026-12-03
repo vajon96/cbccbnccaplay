@@ -82,6 +82,7 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
     cadetProfile,
     historicalRecord,
     photoHistory = [],
+    numberHistory = [],
     serviceRecords,
     rankHistory,
     trainingRecords,
@@ -126,8 +127,21 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
 
   if (!cadetProfile) return null;
 
+  const activeCadetNumber =
+    cadetProfile.currentProfileCadetNumber || cadetProfile.cadetNumber;
+  const officialCadetNumber =
+    cadetProfile.officialCadetNumber ||
+    historicalRecord?.officialCadetNumber ||
+    historicalRecord?.cadetNumber ||
+    cadetProfile.cadetNumber;
+  const hasDualCadetNumber = Boolean(
+    officialCadetNumber &&
+      activeCadetNumber &&
+      officialCadetNumber.toUpperCase() !== activeCadetNumber.toUpperCase()
+  );
+
   const verifyPath = `/verify-cadet/${encodeURIComponent(
-    cadetProfile.publicVerificationId || cadetProfile.cadetNumber
+    cadetProfile.publicVerificationId || activeCadetNumber
   )}`;
   const verifyUrl = appRouteUrl(verifyPath);
 
@@ -384,7 +398,14 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
                     <span>{cadetProfile.cadetStatus}</span>
                   </span>
                   <span className="text-xs font-mono tabular-nums text-[#f2d085] font-bold">
-                    Cadet No: {cadetProfile.cadetNumber}
+                    Current Cadet No: {activeCadetNumber}
+                  </span>
+                  <span
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 border border-white/15 text-[10px] font-mono text-slate-200"
+                    title="Official Historical Cadet Number is permanently preserved and read-only for users"
+                  >
+                    <Lock size={10} className="text-[#C5A059]" />
+                    Official Historical No: {officialCadetNumber} (READ ONLY)
                   </span>
                   <span className="text-xs text-slate-300 font-mono tabular-nums">
                     · UID: {cadetProfile.permanentUserId}
@@ -792,7 +813,17 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                  <FieldCard label="Cadet Number" value={orNotProvided(historicalRecord.cadetNumber)} mono />
+                  <FieldCard
+                    label="Official Historical Cadet No. (Read-Only)"
+                    value={orNotProvided(officialCadetNumber)}
+                    mono
+                    icon={<Lock size={11} className="text-amber-600" />}
+                  />
+                  <FieldCard
+                    label="Current Profile Cadet No. (Admin Controlled)"
+                    value={orNotProvided(activeCadetNumber)}
+                    mono
+                  />
                   <FieldCard label="Previous / Ex-Cadet No." value={orNotProvided(historicalRecord.exCadetNumber)} mono />
                   <FieldCard label="Historical Full Name" value={orNotProvided(historicalRecord.fullName)} />
                   <FieldCard label="Batch" value={orNotProvided(historicalRecord.batch)} />
@@ -904,8 +935,13 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
                     <p className="font-extrabold text-sm truncate">{cadetProfile.fullNameEnglish}</p>
                     <p className="text-[#f2d085] font-bold">{cadetProfile.currentRank}</p>
                     <p className="font-mono tabular-nums text-[11px] text-slate-200">
-                      No: {cadetProfile.cadetNumber}
+                      Current No: {activeCadetNumber}
                     </p>
+                    {hasDualCadetNumber && (
+                      <p className="font-mono tabular-nums text-[10px] text-slate-300">
+                        Historical No: {officialCadetNumber}
+                      </p>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center justify-between pt-2 border-t border-white/15 text-[10px] text-slate-300">
@@ -1066,7 +1102,24 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
               <FieldCard label="Company" value={cadetProfile.company} />
               <FieldCard label="Institution" value={cadetProfile.institution} />
               <FieldCard label="Platoon" value={cadetProfile.platoon} />
-              <FieldCard label="Official Cadet Number" value={cadetProfile.cadetNumber} mono />
+              <FieldCard
+                label="Official Historical Cadet No. (Read-Only)"
+                value={officialCadetNumber}
+                mono
+                icon={<Lock size={11} className="text-amber-600" />}
+              />
+              <FieldCard
+                label="Current Profile Cadet No. (Admin Only)"
+                value={activeCadetNumber}
+                mono
+              />
+              {cadetProfile.previousProfileCadetNumber && (
+                <FieldCard
+                  label="Previous Profile Cadet No."
+                  value={cadetProfile.previousProfileCadetNumber}
+                  mono
+                />
+              )}
               <FieldCard label="Joining Date" value={cadetProfile.joiningDate} mono />
               <FieldCard label="Current Service Status" value={cadetProfile.cadetStatus} />
               <FieldCard
@@ -1084,6 +1137,39 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
               />
             </div>
           </section>
+
+          {numberHistory.length > 0 && (
+            <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
+              <h2 className="text-sm font-extrabold uppercase tracking-wider text-[#002147] flex items-center gap-2">
+                <History size={16} className="text-[#C5A059]" />
+                <span>Cadet Number Change History</span>
+              </h2>
+              <div className="space-y-2.5 text-xs">
+                {numberHistory.map((nh) => (
+                  <div
+                    key={nh.id}
+                    className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="font-mono font-bold text-[#002147]">
+                        {nh.previousProfileCadetNumber} → {nh.newProfileCadetNumber}
+                      </p>
+                      <p className="text-[11px] text-slate-600">
+                        Reason: <strong>{nh.changeReason}</strong> · Preserved Official Historical No:{" "}
+                        <span className="font-mono">{nh.officialCadetNumber}</span>
+                      </p>
+                    </div>
+                    <div className="text-[11px] text-slate-500 sm:text-right">
+                      <p>Approved by {nh.changedBy}</p>
+                      <p className="font-mono tabular-nums">
+                        {new Date(nh.changedAt).toLocaleString()}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           <section className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-4">
             <h2 className="text-sm font-extrabold uppercase tracking-wider text-[#002147] flex items-center gap-2">

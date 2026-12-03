@@ -25,11 +25,15 @@ export interface CadetProfileLink {
   cadetRecordId: string;
   cadetProfileId: string;
   cadetNumber: string;
+  officialCadetNumber?: string;
   linkedAt: string;
   linkedBy: string;
   linkedByName: string;
   claimRequestId?: string;
   status: "ACTIVE" | "REVOKED";
+  unlinkedAt?: string;
+  unlinkedBy?: string;
+  unlinkReason?: string;
 }
 
 export interface CadetPhotoHistoryEntry {
@@ -69,6 +73,8 @@ export interface UserSubmittedProfileUpdates {
 export interface CentralCadetRecord {
   internalRecordId: string;
   cadetNumber: string;
+  officialCadetNumber?: string;
+  linkedProfileCadetNumber?: string;
   exCadetNumber: string;
 
   // Claim & Linking State (1-to-1 with User Account once Approved)
@@ -274,13 +280,37 @@ export interface CadetRecordHistoryEntry {
     | "USER_UPDATE_APPROVED"
     | "PHOTO_UPDATED"
     | "PHOTO_REVIEWED"
-    | "PHOTO_RESTORED";
+    | "PHOTO_RESTORED"
+    | "CADET_NUMBER_CHANGED"
+    | "ACCOUNT_UNLINKED";
   actorUid: string;
   actorName: string;
   source: string;
   details: string;
   changedFields?: Record<string, { before: any; after: any }>;
   timestamp: string;
+}
+
+export interface CadetNumberHistoryEntry {
+  id: string;
+  userId: string;
+  permanentUserId: string;
+  centralRecordId?: string;
+  officialCadetNumber: string;
+  previousProfileCadetNumber: string;
+  newProfileCadetNumber: string;
+  changeReason: string;
+  changedBy: string;
+  changedByUid: string;
+  changedAt: string;
+}
+
+export interface ExistingAccountMatchResponse {
+  alreadyLinked: boolean;
+  hasPendingClaim: boolean;
+  matches: MaskedCadetSearchResult[];
+  ambiguousMultiple: boolean;
+  matchBasis: string;
 }
 
 export interface CentralCadetBackup {
@@ -306,5 +336,6 @@ export interface CentralCadetOverviewStats {
   rejectedClaims: number;
   duplicateAlertCount: number;
   recordsWithMissingFields: number;
+  photoReplacementAlerts?: number;
   batches: string[];
 }

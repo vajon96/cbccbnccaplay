@@ -24,7 +24,7 @@ import {
   isCadetRole,
   normalizeRole,
 } from "./rbac";
-import { apiFetch } from "./api";
+import { apiFetch, isJsonResponse } from "./api";
 
 export interface AuthUser {
   id: string;
@@ -226,7 +226,7 @@ export async function syncServerSession(
       credentials: "include",
       body: JSON.stringify({ user }),
     });
-    if (res.ok) {
+    if (res.ok && isJsonResponse(res)) {
       const data = await res.json().catch(() => null);
       if (data?.token) {
         setServerAuthToken(data.token);
@@ -436,7 +436,7 @@ async function resolveFirebaseSessionUser(
       credentials: "include",
       body: JSON.stringify({ idToken }),
     }).catch(() => null);
-    if (fbRes?.ok) {
+    if (fbRes?.ok && isJsonResponse(fbRes)) {
       const fbData = await fbRes.json().catch(() => null);
       if (fbData?.token) setServerAuthToken(fbData.token);
     }
@@ -637,6 +637,40 @@ async function resolveFirebaseSessionUser(
     }
   } catch (err: any) {
     if (err?.message?.includes("স্থগিত")) throw err;
+  }
+
+  // 2d. Check claimed /central_cadet_records where claimedByUserId == fbUser.uid and claimStatus == 'CLAIMED'
+  try {
+    const claimedQ = query(
+      collection(db, "central_cadet_records"),
+      where("claimedByUserId", "==", fbUser.uid),
+      where("claimStatus", "==", "CLAIMED")
+    );
+    const claimedSnap = await getDocs(claimedQ);
+    if (!claimedSnap.empty) {
+      const rec = claimedSnap.docs[0].data();
+      const rawCadetStatus = String(rec.cadetStatus || "").trim().toLowerCase();
+      const derivedRole: UserRole =
+        rawCadetStatus.includes("ex") || rawCadetStatus.includes("active") || !rawCadetStatus
+          ? "cadet"
+          : normalizeRole(userProfileSync.role);
+      const claimedUser: AuthUser = {
+        id: fbUser.uid,
+        uid: fbUser.uid,
+        applicantId: rec.applicantId || userProfileSync.data?.applicantId,
+        email: emailLower,
+        emailVerified: Boolean(fbUser.emailVerified),
+        name: rec.fullName || rec.fullNameBangla || displayName,
+        photoURL: rec.currentPhotoUrl || rec.profilePhotoUrl || fbUser.photoURL || undefined,
+        role: derivedRole,
+        registrationNumber: rec.cadetNumber || userProfileSync.data?.registrationNumber,
+        authSource: "firebase",
+      };
+      await syncServerSession(claimedUser, idToken);
+      return { user: claimedUser, needsCadetLink: false };
+    }
+  } catch {
+    // Non-blocking central record check
   }
 
   // 3. Check linked /applicants where ownerUid == fbUser.uid
@@ -889,6 +923,13 @@ export async function submitOfficerPasswordResetRequest(payload: {
         note: (payload.note || "").trim(),
       }),
     });
+    if (!isJsonResponse(res)) {
+      return {
+        success: false,
+        error:
+          "এই স্ট্যাটিক হোস্টিংয়ে অফিসার-সহায়ক রিকভারি API সক্রিয় নেই। নিবন্ধিত ইমেইল দিয়ে Password Reset ব্যবহার করুন অথবা প্লাটুন অফিসারের সাথে যোগাযোগ করুন।",
+      };
+    }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
       return {
@@ -933,6 +974,13 @@ export async function linkEmailSessionToApplicant(
       credentials: "include",
       body: JSON.stringify({ applicantId: cleanId, password: cleanPw }),
     });
+    if (!isJsonResponse(res)) {
+      return {
+        success: false,
+        error:
+          "এই হোস্টিংয়ে আবেদন আইডি লিংকিং সার্ভার অনুপলব্ধ। উপরে 'Claim Central Cadet Record' ট্যাব থেকে আপনার পূর্বের ক্যাডেট রেকর্ড খুঁজে ক্লেইম করুন।",
+      };
+    }
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.user) {
       if (data.token) {
@@ -996,6 +1044,13 @@ export async function authenticateWithQrToken(
       credentials: "include",
       body: JSON.stringify({ qrToken: cleanToken }),
     });
+    if (!isJsonResponse(res)) {
+      return {
+        success: false,
+        error:
+          "এই স্ট্যাটিক হোস্টিংয়ে অ্যাডমিন QR টোকেন সার্ভার সক্রিয় নয়। অনুগ্রহ করে অফিসার ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করুন।",
+      };
+    }
     const data = await res.json().catch(() => ({}));
     if (res.ok && data?.user) {
       if (data.token) {
@@ -1055,6 +1110,7 @@ export async function centralAuthenticate(
   // 1. Server-side credential verification endpoint (never exposes secrets in client bundle)
   let serverStatus: number | null = null;
   let serverErrorMsg = "";
+  let credentialBackendUnavailable = false;
   try {
     const fbToken = auth.currentUser
       ? await auth.currentUser.getIdToken().catch(() => undefined)
@@ -1069,7 +1125,9 @@ export async function centralAuthenticate(
       body: JSON.stringify({ username: cleanId, password: cleanPassword }),
     });
     serverStatus = serverRes.status;
-    if (serverRes.ok) {
+    if (!isJsonResponse(serverRes)) {
+      credentialBackendUnavailable = true;
+    } else if (serverRes.ok) {
       const data = await serverRes.json();
       if (data?.token) {
         setServerAuthToken(data.token);
@@ -1106,6 +1164,7 @@ export async function centralAuthenticate(
       }
     }
   } catch {
+    credentialBackendUnavailable = true;
     // Fall back to Firebase / Firestore verification when backend is unreachable
   }
 
@@ -1187,6 +1246,12 @@ export async function centralAuthenticate(
   }
 
   if (options?.requireAdmin) {
+    if (credentialBackendUnavailable) {
+      return {
+        success: false,
+        error: `এই স্ট্যাটিক হোস্টিংয়ে নন-ইমেইল অফিসার ইউজারনেম সার্ভার ছাড়া যাচাই করা যায় না। অনুগ্রহ করে আপনার নিবন্ধিত অফিশিয়াল ইমেইল ও পাসওয়ার্ড দিয়ে লগইন করুন (অথবা সুপার অ্যাডমিনের জন্য 'admin' / ${SUPER_ADMIN_EMAIL} ব্যবহার করুন)।`,
+      };
+    }
     recordFailedLoginAttempt();
     return {
       success: false,
@@ -1261,6 +1326,7 @@ export async function centralAuthenticate(
     // Fall through to server-verified cadet/applicant login
   }
 
+  let cadetBackendUnavailable = credentialBackendUnavailable;
   try {
     const cadetRes = await apiFetch("/api/auth/cadet-login", {
       method: "POST",
@@ -1268,7 +1334,9 @@ export async function centralAuthenticate(
       credentials: "include",
       body: JSON.stringify({ applicantId: cleanId, password: cleanPassword }),
     });
-    if (cadetRes.ok) {
+    if (!isJsonResponse(cadetRes)) {
+      cadetBackendUnavailable = true;
+    } else if (cadetRes.ok) {
       const data = await cadetRes.json();
       if (data?.token) {
         setServerAuthToken(data.token);
@@ -1286,7 +1354,16 @@ export async function centralAuthenticate(
       };
     }
   } catch {
+    cadetBackendUnavailable = true;
     // Network issue
+  }
+
+  if (cadetBackendUnavailable) {
+    return {
+      success: false,
+      error:
+        "এই হোস্টিংয়ে সরাসরি ক্যাডেট/আবেদন আইডি লগইন সার্ভার সক্রিয় নয়। অনুগ্রহ করে 'Email & Password' ট্যাব দিয়ে সাইন-ইন করুন অথবা 'Create Account' থেকে ইমেইল অ্যাকাউন্ট খুলে আপনার পূর্বের ক্যাডেট রেকর্ড ক্লেইম করুন।",
+    };
   }
 
   recordFailedLoginAttempt();

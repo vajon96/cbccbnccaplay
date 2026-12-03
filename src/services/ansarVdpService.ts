@@ -12,6 +12,7 @@ import {
 } from "../firebase";
 import { apiFetch } from "../lib/api";
 import { getServerAuthHeaders } from "../lib/auth";
+import { ANSAR_VDP_SEED_QUESTIONS } from "../data/ansarVdpSeedQuestions";
 import {
   ANSAR_VDP_SUBJECTS,
   AnsarVdpAiDraftQuestion,
@@ -23,8 +24,11 @@ import {
   AnsarVdpQuestion,
   AnsarVdpQuestionSource,
   AnsarVdpResult,
+  AnsarVdpReviewItem,
+  AnsarVdpSanitizedQuestion,
   AnsarVdpStartedAttempt,
   AnsarVdpSubject,
+  AnsarVdpSubjectBreakdown,
 } from "../types/ansarVdp";
 
 export interface AnsarVdpAdminOverview {
@@ -362,19 +366,210 @@ function normalizeFirestoreTestMeta(raw: Record<string, any>, fallbackId: string
   };
 }
 
+const STARTER_PUBLIC_TEST_META: AnsarVdpPublicTestMeta = {
+  testId: "AVD-0001",
+  title: "আনসার ও ভিডিপি উপজেলা প্রশিক্ষক প্রস্তুতি — মডেল টেস্ট ০১",
+  subtitle: "Preliminary Model Test (Practice Set)",
+  description: "৯টি নির্ধারিত বিষয়ের সমন্বয়ে অনুশীলনমূলক প্রাথমিক মডেল টেস্ট।",
+  questionCount: 20,
+  durationMinutes: 20,
+  difficulty: "mixed",
+  subjects: [...ANSAR_VDP_SUBJECTS],
+  randomizeQuestions: true,
+  randomizeOptions: true,
+  isEnabled: true,
+  createdAt: "2026-11-30T00:00:00.000Z",
+};
+
+const LOCAL_ATTEMPT_PREFIX = "local_avd_att_";
+const LOCAL_ATTEMPTS_KEY = "cbcc_ansar_vdp_local_attempts_v1";
+
+interface LocalPracticeAttempt {
+  attemptId: string;
+  attemptToken: string;
+  testId: string;
+  candidateName: string;
+  status: "in_progress" | "submitted" | "auto_submitted";
+  startedAt: string;
+  expiresAt: string;
+  questionIds: string[];
+  answers: Record<string, AnsarVdpOptionKey>;
+  result?: AnsarVdpResult;
+}
+
+function getStarterQuestionsPool(): AnsarVdpQuestion[] {
+  const picked: AnsarVdpQuestion[] = [];
+  const used = new Set<string>();
+  for (const subject of ANSAR_VDP_SUBJECTS) {
+    const matches = ANSAR_VDP_SEED_QUESTIONS.filter((q) => q.subject === subject).slice(0, 2);
+    for (const m of matches) {
+      picked.push(m);
+      used.add(m.id);
+    }
+  }
+  for (const q of ANSAR_VDP_SEED_QUESTIONS) {
+    if (picked.length >= 20) break;
+    if (!used.has(q.id)) {
+      picked.push(q);
+      used.add(q.id);
+    }
+  }
+  return picked;
+}
+
+function readLocalPracticeAttempts(): Record<string, LocalPracticeAttempt> {
+  try {
+    const raw = localStorage.getItem(LOCAL_ATTEMPTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalPracticeAttempts(map: Record<string, LocalPracticeAttempt>): void {
+  try {
+    localStorage.setItem(LOCAL_ATTEMPTS_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function toSanitizedQuestions(ids: string[]): AnsarVdpSanitizedQuestion[] {
+  const qMap = new Map(ANSAR_VDP_SEED_QUESTIONS.map((q) => [q.id, q]));
+  return ids
+    .map((id, idx) => {
+      const q = qMap.get(id);
+      if (!q) return null;
+      return {
+        id: q.id,
+        order: idx + 1,
+        subject: q.subject,
+        topic: q.topic,
+        difficulty: q.difficulty,
+        question: q.question,
+        options: q.options,
+      };
+    })
+    .filter((item): item is AnsarVdpSanitizedQuestion => Boolean(item));
+}
+
+function gradeLocalPracticeAttempt(
+  attempt: LocalPracticeAttempt,
+  mode: "submitted" | "auto_submitted"
+): AnsarVdpResult {
+  const qMap = new Map(ANSAR_VDP_SEED_QUESTIONS.map((q) => [q.id, q]));
+  const reviewItems: AnsarVdpReviewItem[] = [];
+  const breakdownMap = new Map<AnsarVdpSubject, { total: number; correct: number; wrong: number; unanswered: number }>();
+
+  let correctAnswers = 0;
+  let incorrectAnswers = 0;
+  let unansweredQuestions = 0;
+
+  attempt.questionIds.forEach((qid, idx) => {
+    const q = qMap.get(qid);
+    if (!q) return;
+    const selected = (attempt.answers[qid] || "") as AnsarVdpOptionKey | "";
+    const bucket = breakdownMap.get(q.subject) || { total: 0, correct: 0, wrong: 0, unanswered: 0 };
+    bucket.total += 1;
+
+    let status: AnsarVdpReviewItem["status"] = "unanswered";
+    if (!selected) {
+      unansweredQuestions += 1;
+      bucket.unanswered += 1;
+    } else if (selected === q.correctAnswer) {
+      status = "correct";
+      correctAnswers += 1;
+      bucket.correct += 1;
+    } else {
+      status = "wrong";
+      incorrectAnswers += 1;
+      bucket.wrong += 1;
+    }
+    breakdownMap.set(q.subject, bucket);
+
+    reviewItems.push({
+      questionId: q.id,
+      order: idx + 1,
+      subject: q.subject,
+      topic: q.topic,
+      difficulty: q.difficulty,
+      question: q.question,
+      options: q.options,
+      selectedAnswer: selected,
+      correctAnswer: q.correctAnswer,
+      isCorrect: status === "correct",
+      status,
+      explanation: q.explanation,
+    });
+  });
+
+  const totalQuestions = reviewItems.length;
+  const percentage = totalQuestions > 0 ? Math.round((correctAnswers / totalQuestions) * 100) : 0;
+  const submittedAt = new Date().toISOString();
+  const timeTakenSeconds = Math.max(
+    1,
+    Math.min(
+      STARTER_PUBLIC_TEST_META.durationMinutes * 60,
+      Math.round((Date.now() - new Date(attempt.startedAt).getTime()) / 1000)
+    )
+  );
+
+  const subjectBreakdown: AnsarVdpSubjectBreakdown[] = ANSAR_VDP_SUBJECTS.filter((s) =>
+    breakdownMap.has(s)
+  ).map((subject) => {
+    const b = breakdownMap.get(subject)!;
+    return {
+      subject,
+      total: b.total,
+      correct: b.correct,
+      wrong: b.wrong,
+      unanswered: b.unanswered,
+      percentage: b.total > 0 ? Math.round((b.correct / b.total) * 100) : 0,
+    };
+  });
+
+  const result: AnsarVdpResult = {
+    attemptId: attempt.attemptId,
+    testId: STARTER_PUBLIC_TEST_META.testId,
+    testTitle: STARTER_PUBLIC_TEST_META.title,
+    candidateName: attempt.candidateName,
+    status: mode,
+    totalQuestions,
+    correctAnswers,
+    incorrectAnswers,
+    unansweredQuestions,
+    obtainedMarks: correctAnswers,
+    totalMarks: totalQuestions,
+    percentage,
+    timeTakenSeconds,
+    startedAt: attempt.startedAt,
+    submittedAt,
+    subjectBreakdown,
+    reviewItems,
+  };
+
+  attempt.status = mode;
+  attempt.result = result;
+  return result;
+}
+
 export async function fetchPublicAnsarVdpTests(): Promise<AnsarVdpPublicTestMeta[]> {
-  let apiFailureMsg = "";
+  let apiUnavailable = false;
   try {
     const { res, data, isJson } = await fetchPublicJsonWithRetry("/api/ansar-vdp/public/tests");
     if (res.ok && isJson && Array.isArray(data?.tests)) {
       return data.tests as AnsarVdpPublicTestMeta[];
     }
-    apiFailureMsg = typeof data?.error === "string" ? data.error : "";
-  } catch (err: any) {
-    apiFailureMsg = err?.message || "";
+    if (!isJson || res.status === 404 || res.status >= 500) {
+      apiUnavailable = true;
+    }
+  } catch {
+    apiUnavailable = true;
   }
 
-  // Fallback to Firestore ansarVdpTests when the Express endpoint is unreachable or non-JSON
+  // Fallback to Firestore ansarVdpTests when Express endpoint is unreachable or non-JSON
   try {
     const snap = await getDocs(
       query(collection(db, "ansarVdpTests"), where("isEnabled", "==", true))
@@ -386,12 +581,15 @@ export async function fetchPublicAnsarVdpTests(): Promise<AnsarVdpPublicTestMeta
       return firestoreTests;
     }
   } catch {
-    // Fall through to error handling below
+    // Fall through to starter static fallback if static host
+  }
+
+  if (apiUnavailable) {
+    return [STARTER_PUBLIC_TEST_META];
   }
 
   throw new Error(
-    apiFailureMsg ||
-      "মডেল টেস্ট তালিকা লোড করা যায়নি। অনুগ্রহ করে কিছুক্ষণ পর পুনরায় চেষ্টা করুন (Could not load Ansar & VDP tests)।"
+    "মডেল টেস্ট তালিকা লোড করা যায়নি। অনুগ্রহ করে কিছুক্ষণ পর পুনরায় চেষ্টা করুন (Could not load Ansar & VDP tests)।"
   );
 }
 
@@ -402,6 +600,7 @@ export async function fetchPublicAnsarVdpTestMeta(
   const querySuffix = preview ? "?preview=1" : "";
   const headers = preview ? await getServerAuthHeaders() : undefined;
   let apiFailureMsg = "";
+  let apiUnavailable = false;
 
   try {
     const { res, data, isJson } = await fetchPublicJsonWithRetry(
@@ -412,15 +611,18 @@ export async function fetchPublicAnsarVdpTestMeta(
       return data.test as AnsarVdpPublicTestMeta;
     }
     apiFailureMsg = typeof data?.error === "string" ? data.error : "";
-    if (res.status === 403 || res.status === 404) {
-      if (isJson && apiFailureMsg) {
-        throw new Error(apiFailureMsg);
-      }
+    if (!isJson || res.status >= 500) {
+      apiUnavailable = true;
+    } else if ((res.status === 403 || res.status === 404) && apiFailureMsg) {
+      throw new Error(apiFailureMsg);
+    } else if (res.status === 404) {
+      apiUnavailable = true;
     }
   } catch (err: any) {
     if (err instanceof Error && err.message === apiFailureMsg && apiFailureMsg) {
       throw err;
     }
+    apiUnavailable = true;
     apiFailureMsg = err?.message || apiFailureMsg;
   }
 
@@ -436,6 +638,9 @@ export async function fetchPublicAnsarVdpTestMeta(
     } catch {
       // Fall through
     }
+    if (apiUnavailable && testId.trim().toUpperCase() === "AVD-0001") {
+      return STARTER_PUBLIC_TEST_META;
+    }
   }
 
   throw new Error(apiFailureMsg || "Model test not found or unavailable");
@@ -449,25 +654,102 @@ export async function startPublicAnsarVdpAttempt(
   const headers = preview
     ? await getServerAuthHeaders({ "Content-Type": "application/json" })
     : { "Content-Type": "application/json" };
-  const res = await apiFetch(
-    `/api/ansar-vdp/public/tests/${encodeURIComponent(testId)}/start`,
-    {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ candidateName, preview }),
+  let serverError = "";
+  let apiUnavailable = false;
+  try {
+    const res = await apiFetch(
+      `/api/ansar-vdp/public/tests/${encodeURIComponent(testId)}/start`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ candidateName, preview }),
+      }
+    );
+    const contentType = String(res.headers.get("content-type") || "").toLowerCase();
+    const isJson = contentType.includes("application/json");
+    const data = isJson ? await res.json().catch(() => ({})) : {};
+    if (res.ok && isJson && data?.attemptId) {
+      return data as AnsarVdpStartedAttempt;
     }
-  );
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.attemptId) {
-    throw new Error(data?.error || "Could not start examination");
+    serverError = typeof data?.error === "string" ? data.error : "";
+    if (!isJson || res.status === 404 || res.status >= 500) {
+      apiUnavailable = true;
+    }
+  } catch {
+    apiUnavailable = true;
   }
-  return data as AnsarVdpStartedAttempt;
+
+  if (apiUnavailable && !preview && testId.trim().toUpperCase() === "AVD-0001") {
+    const pool = getStarterQuestionsPool().slice().sort(() => Math.random() - 0.5);
+    const startedMs = Date.now();
+    const expiresMs = startedMs + STARTER_PUBLIC_TEST_META.durationMinutes * 60 * 1000;
+    const attemptId = `${LOCAL_ATTEMPT_PREFIX}${startedMs}_${Math.random().toString(36).slice(2, 8)}`;
+    const attemptToken = `local_${Math.random().toString(36).slice(2, 12)}`;
+    const record: LocalPracticeAttempt = {
+      attemptId,
+      attemptToken,
+      testId: "AVD-0001",
+      candidateName: candidateName.trim(),
+      status: "in_progress",
+      startedAt: new Date(startedMs).toISOString(),
+      expiresAt: new Date(expiresMs).toISOString(),
+      questionIds: pool.map((q) => q.id),
+      answers: {},
+    };
+    const all = readLocalPracticeAttempts();
+    all[attemptId] = record;
+    writeLocalPracticeAttempts(all);
+    return {
+      attemptId,
+      attemptToken,
+      test: STARTER_PUBLIC_TEST_META,
+      candidateName: record.candidateName,
+      status: record.status,
+      startedAt: record.startedAt,
+      expiresAt: record.expiresAt,
+      remainingSeconds: STARTER_PUBLIC_TEST_META.durationMinutes * 60,
+      questions: toSanitizedQuestions(record.questionIds),
+      answers: {},
+    };
+  }
+
+  throw new Error(serverError || "Could not start examination");
 }
 
 export async function resumePublicAnsarVdpAttempt(
   attemptId: string,
   attemptToken: string
 ): Promise<AnsarVdpStartedAttempt> {
+  if (attemptId.startsWith(LOCAL_ATTEMPT_PREFIX)) {
+    const all = readLocalPracticeAttempts();
+    const local = all[attemptId];
+    if (!local || local.attemptToken !== attemptToken) {
+      throw new Error("Attempt not found");
+    }
+    const expiresMs = new Date(local.expiresAt).getTime();
+    if (local.status === "in_progress" && Date.now() >= expiresMs) {
+      gradeLocalPracticeAttempt(local, "auto_submitted");
+      all[attemptId] = local;
+      writeLocalPracticeAttempts(all);
+    }
+    return {
+      attemptId: local.attemptId,
+      attemptToken: local.attemptToken,
+      test: STARTER_PUBLIC_TEST_META,
+      candidateName: local.candidateName,
+      status: local.status,
+      startedAt: local.startedAt,
+      expiresAt: local.expiresAt,
+      remainingSeconds:
+        local.status === "in_progress"
+          ? Math.max(0, Math.round((expiresMs - Date.now()) / 1000))
+          : 0,
+      questions: toSanitizedQuestions(local.questionIds),
+      answers: local.answers,
+      result: local.result,
+    };
+  }
+
   const res = await apiFetch(
     `/api/ansar-vdp/public/attempts/${encodeURIComponent(attemptId)}`,
     {
@@ -489,6 +771,28 @@ export async function savePublicAnsarVdpAnswer(
   questionId: string,
   selectedAnswer: AnsarVdpOptionKey | ""
 ): Promise<{ autoSubmitted?: boolean; result?: AnsarVdpResult }> {
+  if (attemptId.startsWith(LOCAL_ATTEMPT_PREFIX)) {
+    const all = readLocalPracticeAttempts();
+    const local = all[attemptId];
+    if (!local || local.attemptToken !== attemptToken) {
+      return {};
+    }
+    if (local.status === "in_progress" && Date.now() >= new Date(local.expiresAt).getTime()) {
+      const result = gradeLocalPracticeAttempt(local, "auto_submitted");
+      all[attemptId] = local;
+      writeLocalPracticeAttempts(all);
+      return { autoSubmitted: true, result };
+    }
+    if (selectedAnswer) {
+      local.answers[questionId] = selectedAnswer;
+    } else {
+      delete local.answers[questionId];
+    }
+    all[attemptId] = local;
+    writeLocalPracticeAttempts(all);
+    return {};
+  }
+
   const res = await apiFetch(
     `/api/ansar-vdp/public/attempts/${encodeURIComponent(attemptId)}/answer`,
     {
@@ -513,6 +817,26 @@ export async function submitPublicAnsarVdpAttempt(
   answers: Record<string, AnsarVdpOptionKey>,
   isAutoSubmit = false
 ): Promise<AnsarVdpResult> {
+  if (attemptId.startsWith(LOCAL_ATTEMPT_PREFIX)) {
+    const all = readLocalPracticeAttempts();
+    const local = all[attemptId];
+    if (!local || local.attemptToken !== attemptToken) {
+      throw new Error("Attempt not found");
+    }
+    if (local.status === "in_progress") {
+      local.answers = { ...local.answers, ...answers };
+      const result = gradeLocalPracticeAttempt(
+        local,
+        isAutoSubmit ? "auto_submitted" : "submitted"
+      );
+      all[attemptId] = local;
+      writeLocalPracticeAttempts(all);
+      return result;
+    }
+    if (local.result) return local.result;
+    throw new Error("Failed to submit examination");
+  }
+
   const res = await apiFetch(
     `/api/ansar-vdp/public/attempts/${encodeURIComponent(attemptId)}/submit`,
     {

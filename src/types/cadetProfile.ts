@@ -2,6 +2,7 @@ import type {
   CentralCadetRecord,
   CadetProfileLink,
   CadetPhotoHistoryEntry,
+  CadetNumberHistoryEntry,
   PhotoApprovalStatus,
 } from "./centralCadet";
 
@@ -67,6 +68,8 @@ export interface UserAccountRecord {
   cadetStatus: CadetLifecycleStatus;
   cadetProfileId?: string;
   cadetNumber?: string;
+  officialCadetNumber?: string;
+  currentProfileCadetNumber?: string;
   applicantId?: string;
   registrationNumber?: string;
   profileUrl?: string;
@@ -115,7 +118,13 @@ export interface CadetProfileRecord {
   permanentUserId: string;
   applicantId?: string;
   centralRecordId?: string;
-  cadetNumber: string; // unique official BNCC Cadet Number
+  cadetNumber: string; // active official BNCC Cadet Number (mirrors currentProfileCadetNumber)
+  officialCadetNumber?: string; // immutable historical DB Cadet Number (READ ONLY)
+  currentProfileCadetNumber?: string;
+  previousProfileCadetNumber?: string;
+  cadetNumberChangeReason?: string;
+  cadetNumberChangedBy?: string;
+  cadetNumberChangedAt?: string;
   publicVerificationId: string;
   fullNameEnglish: string;
   fullNameBangla?: string;
@@ -324,6 +333,8 @@ export interface PublicCadetVerificationRecord {
   cadetProfileId: string;
   publicVerificationId: string;
   cadetNumber: string;
+  officialCadetNumber?: string;
+  currentProfileCadetNumber?: string;
   fullNameEnglish: string;
   fullNameBangla?: string;
   photoUrl?: string;
@@ -350,6 +361,7 @@ export interface DynamicProfileBundle {
   historicalRecord?: CentralCadetRecord | null;
   profileLink?: CadetProfileLink | null;
   photoHistory?: CadetPhotoHistoryEntry[];
+  numberHistory?: CadetNumberHistoryEntry[];
   serviceRecords: CadetServiceRecord[];
   rankHistory: CadetRankHistoryRecord[];
   trainingRecords: CadetTrainingRecord[];
