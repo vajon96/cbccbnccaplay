@@ -377,7 +377,11 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         photoHistory: Array.isArray(parsed.photoHistory) ? parsed.photoHistory : [],
       };
       if (migrateStoreConsistency(loaded)) {
-        writeCentralStore(loaded);
+        try {
+          writeCentralStore(loaded);
+        } catch {
+          // Keep migrated records in memory if storage directory is read-only
+        }
       }
       return loaded;
     } catch {
@@ -434,7 +438,11 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       profileLinks: [],
       photoHistory: [],
     };
-    writeCentralStore(store);
+    try {
+      writeCentralStore(store);
+    } catch {
+      // Keep seeded records in memory if storage directory is read-only
+    }
     return store;
   }
 
@@ -1182,82 +1190,113 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
   // 3. ADMIN CENTRAL CADET DATABASE MANAGEMENT & CLAIM VERIFICATION
   // =========================================================================
   app.get("/api/admin/central-cadets/overview", requireAuth(fullAdminRoles), (_req, res) => {
-    const store = readCentralStore();
-    return res.json({
-      stats: buildOverviewStats(store),
-      importLogs: store.importLogs.slice(0, 50),
-      backups: store.backups.map((b) => ({
-        id: b.id,
-        createdAt: b.createdAt,
-        createdBy: b.createdBy,
-        reason: b.reason,
-        recordCount: b.recordCount,
-      })),
-    });
+    try {
+      const store = readCentralStore();
+      return res.json({
+        stats: buildOverviewStats(store),
+        importLogs: store.importLogs.slice(0, 50),
+        backups: store.backups.map((b) => ({
+          id: b.id,
+          createdAt: b.createdAt,
+          createdBy: b.createdBy,
+          reason: b.reason,
+          recordCount: b.recordCount,
+        })),
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: err?.message || "Failed to load Central Cadet Database overview.",
+      });
+    }
   });
 
   app.get("/api/admin/central-cadets", requireAuth(fullAdminRoles), (req, res) => {
-    const store = readCentralStore();
-    const q = safeCleanText(req.query?.q || "", 120).trim().toLowerCase();
-    const batch = safeCleanText(req.query?.batch || "", 64).trim().toLowerCase();
-    const wing = safeCleanText(req.query?.wing || "", 64).trim().toLowerCase();
-    const rank = safeCleanText(req.query?.rank || "", 64).trim().toLowerCase();
-    const status = safeCleanText(req.query?.status || "", 40).trim().toLowerCase();
-    const claimStatus = safeCleanText(req.query?.claimStatus || "", 40).trim().toUpperCase();
-    const missingOnly = req.query?.missingOnly === "true";
-    const duplicatesOnly = req.query?.duplicatesOnly === "true";
+    try {
+      const store = readCentralStore();
+      const qRaw = Array.isArray(req.query?.q) ? req.query.q[0] : req.query?.q;
+      const batchRaw = Array.isArray(req.query?.batch) ? req.query.batch[0] : req.query?.batch;
+      const wingRaw = Array.isArray(req.query?.wing) ? req.query.wing[0] : req.query?.wing;
+      const rankRaw = Array.isArray(req.query?.rank) ? req.query.rank[0] : req.query?.rank;
+      const statusRaw = Array.isArray(req.query?.status) ? req.query.status[0] : req.query?.status;
+      const claimStatusRaw = Array.isArray(req.query?.claimStatus)
+        ? req.query.claimStatus[0]
+        : req.query?.claimStatus;
 
-    const sysStore = readCadetSystemStore();
-    const filtered = store.records.filter((r) => {
-      if (q) {
-        const userHistNums = Array.isArray(sysStore.numberHistory)
-          ? sysStore.numberHistory
-              .filter(
-                (nh: any) =>
-                  nh.centralRecordId === r.internalRecordId ||
-                  (r.claimedByUserId && nh.userId === r.claimedByUserId)
-              )
-              .map((nh: any) => `${nh.officialCadetNumber} ${nh.previousProfileCadetNumber} ${nh.newProfileCadetNumber}`)
-              .join(" ")
-          : "";
-        const hay = [
-          r.internalRecordId,
-          r.cadetNumber,
-          r.officialCadetNumber,
-          r.linkedProfileCadetNumber,
-          r.exCadetNumber,
-          userHistNums,
-          r.fullName,
-          r.alternativeName,
-          r.banglaName,
-          r.fatherName,
-          r.motherName,
-          r.emailAddress,
-          r.mobileNumber,
-          r.batch,
-          r.institution,
-          r.district,
-          r.upazila,
-        ]
-          .join(" ")
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
+      const q = safeCleanText(qRaw || "", 120).trim().toLowerCase();
+      const batch = safeCleanText(batchRaw || "", 64).trim().toLowerCase();
+      const wing = safeCleanText(wingRaw || "", 64).trim().toLowerCase();
+      const rank = safeCleanText(rankRaw || "", 64).trim().toLowerCase();
+      const status = safeCleanText(statusRaw || "", 40).trim().toLowerCase();
+      const claimStatus = safeCleanText(claimStatusRaw || "", 40).trim().toUpperCase();
+      const missingOnly = req.query?.missingOnly === "true";
+      const duplicatesOnly = req.query?.duplicatesOnly === "true";
+
+      let sysStore: any = { numberHistory: [] };
+      try {
+        sysStore = readCadetSystemStore() || { numberHistory: [] };
+      } catch {
+        sysStore = { numberHistory: [] };
       }
-      if (batch && !String(r.batch || "").toLowerCase().includes(batch)) return false;
-      if (wing && !String(r.wing || "").toLowerCase().includes(wing)) return false;
-      if (rank && !String(r.rank || "").toLowerCase().includes(rank)) return false;
-      if (status === "former" && !r.isFormerCadet) return false;
-      if (status === "current" && r.isFormerCadet) return false;
-      if (claimStatus && r.claimStatus !== claimStatus) return false;
-      if (missingOnly && (!r.missingFields || r.missingFields.length === 0)) return false;
-      if (duplicatesOnly && (!r.duplicateFlags || r.duplicateFlags.length === 0)) return false;
-      return true;
-    });
 
-    return res.json({
-      records: filtered,
-      stats: buildOverviewStats(store),
-    });
+      const records = Array.isArray(store.records) ? store.records : [];
+      const filtered = records.filter((r) => {
+        if (q) {
+          const userHistNums = Array.isArray(sysStore.numberHistory)
+            ? sysStore.numberHistory
+                .filter(
+                  (nh: any) =>
+                    nh.centralRecordId === r.internalRecordId ||
+                    (r.claimedByUserId && nh.userId === r.claimedByUserId)
+                )
+                .map(
+                  (nh: any) =>
+                    `${nh.officialCadetNumber || ""} ${nh.previousProfileCadetNumber || ""} ${nh.newProfileCadetNumber || ""}`
+                )
+                .join(" ")
+            : "";
+          const hay = [
+            r.internalRecordId,
+            r.cadetNumber,
+            r.officialCadetNumber,
+            r.linkedProfileCadetNumber,
+            r.exCadetNumber,
+            userHistNums,
+            r.fullName,
+            r.alternativeName,
+            r.banglaName,
+            r.fatherName,
+            r.motherName,
+            r.emailAddress,
+            r.mobileNumber,
+            r.batch,
+            r.institution,
+            r.district,
+            r.upazila,
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        if (batch && !String(r.batch || "").toLowerCase().includes(batch)) return false;
+        if (wing && !String(r.wing || "").toLowerCase().includes(wing)) return false;
+        if (rank && !String(r.rank || "").toLowerCase().includes(rank)) return false;
+        if (status === "former" && !r.isFormerCadet) return false;
+        if (status === "current" && r.isFormerCadet) return false;
+        if (claimStatus && r.claimStatus !== claimStatus) return false;
+        if (missingOnly && (!r.missingFields || r.missingFields.length === 0)) return false;
+        if (duplicatesOnly && (!r.duplicateFlags || r.duplicateFlags.length === 0)) return false;
+        return true;
+      });
+
+      return res.json({
+        records: filtered,
+        stats: buildOverviewStats(store),
+      });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: err?.message || "Failed to load Central Cadet records.",
+      });
+    }
   });
 
   app.get("/api/admin/central-cadets/export", requireAuth(fullAdminRoles), (_req, res) => {
@@ -1270,97 +1309,124 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
   });
 
   app.get("/api/admin/central-cadets/claims", requireAuth(fullAdminRoles), (req, res) => {
-    const store = readCentralStore();
-    const sysStore = readCadetSystemStore();
-    const statusFilter = safeCleanText(req.query?.status || "", 40).toUpperCase();
-    const enriched = store.claims
-      .filter((c) => (!statusFilter ? true : c.status === statusFilter))
-      .map((c) => {
-        const rec = store.records.find((r) => r.internalRecordId === c.cadetRecordId) || null;
-        const acct = sysStore.users.find((u: any) => u.uid === c.submittedUserId) || null;
-        const prof = sysStore.userProfiles.find((p: any) => p.uid === c.submittedUserId) || null;
-        return {
-          ...c,
-          historicalRecord: rec,
-          accountSnapshot: {
-            permanentUserId:
-              acct?.permanentUserId || c.submittedPermanentUserId || makePermanentUserId(c.submittedUserId),
-            email: acct?.email || c.registeredEmail || prof?.email || "",
-            displayName: acct?.displayName || c.submittedFullName || "",
-            createdAt: acct?.createdAt || c.submittedAt,
-            lastLoginAt: acct?.lastLoginAt || "",
-            provider: acct?.provider || "password",
-            currentPhotoUrl: prof?.photoURL || acct?.photoURL || c.verificationDetails?.submittedPhotoUrl || "",
-          },
-        };
+    try {
+      const store = readCentralStore();
+      let sysStore: any = { users: [], userProfiles: [] };
+      try {
+        sysStore = readCadetSystemStore() || { users: [], userProfiles: [] };
+      } catch {
+        sysStore = { users: [], userProfiles: [] };
+      }
+      const statusRaw = Array.isArray(req.query?.status) ? req.query.status[0] : req.query?.status;
+      const statusFilter = safeCleanText(statusRaw || "", 40).toUpperCase();
+      const enriched = store.claims
+        .filter((c) => (!statusFilter ? true : c.status === statusFilter))
+        .map((c) => {
+          const rec = store.records.find((r) => r.internalRecordId === c.cadetRecordId) || null;
+          const acct = (sysStore.users || []).find((u: any) => u.uid === c.submittedUserId) || null;
+          const prof = (sysStore.userProfiles || []).find((p: any) => p.uid === c.submittedUserId) || null;
+          return {
+            ...c,
+            historicalRecord: rec,
+            accountSnapshot: {
+              permanentUserId:
+                acct?.permanentUserId || c.submittedPermanentUserId || makePermanentUserId(c.submittedUserId),
+              email: acct?.email || c.registeredEmail || prof?.email || "",
+              displayName: acct?.displayName || c.submittedFullName || "",
+              createdAt: acct?.createdAt || c.submittedAt,
+              lastLoginAt: acct?.lastLoginAt || "",
+              provider: acct?.provider || "password",
+              currentPhotoUrl: prof?.photoURL || acct?.photoURL || c.verificationDetails?.submittedPhotoUrl || "",
+            },
+          };
+        });
+      return res.json({
+        claims: enriched,
+        stats: buildOverviewStats(store),
       });
-    return res.json({
-      claims: enriched,
-      stats: buildOverviewStats(store),
-    });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: err?.message || "Failed to load claim requests.",
+      });
+    }
   });
 
   app.get("/api/admin/central-cadets/photo-history", requireAuth(fullAdminRoles), (req, res) => {
-    const store = readCentralStore();
-    const sysStore = readCadetSystemStore();
-    const q = safeCleanText(req.query?.q || "", 120).trim().toLowerCase();
-    const statusFilter = safeCleanText(req.query?.status || "", 32).toUpperCase();
-    const typeFilter = safeCleanText(req.query?.photoType || "", 32).toUpperCase();
+    try {
+      const store = readCentralStore();
+      let sysStore: any = { users: [], cadetProfiles: [] };
+      try {
+        sysStore = readCadetSystemStore() || { users: [], cadetProfiles: [] };
+      } catch {
+        sysStore = { users: [], cadetProfiles: [] };
+      }
+      const qRaw = Array.isArray(req.query?.q) ? req.query.q[0] : req.query?.q;
+      const statusRaw = Array.isArray(req.query?.status) ? req.query.status[0] : req.query?.status;
+      const typeRaw = Array.isArray(req.query?.photoType) ? req.query.photoType[0] : req.query?.photoType;
+      const q = safeCleanText(qRaw || "", 120).trim().toLowerCase();
+      const statusFilter = safeCleanText(statusRaw || "", 32).toUpperCase();
+      const typeFilter = safeCleanText(typeRaw || "", 32).toUpperCase();
 
-    const entries = [...store.photoHistory]
-      .sort((a, b) => {
-        const tDiff = new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime();
-        if (tDiff !== 0) return tDiff;
-        return (b.versionNumber || 0) - (a.versionNumber || 0);
-      })
-      .map((entry) => {
-        const record =
-          store.records.find((r) => r.internalRecordId === entry.cadetRecordId) || null;
-        const userRec = sysStore.users.find((u: any) => u.uid === entry.userId) || null;
-        const cadetProf = sysStore.cadetProfiles.find((cp: any) => cp.userId === entry.userId) || null;
-        return {
-          ...entry,
-          cadetName: record?.fullName || cadetProf?.fullNameEnglish || userRec?.displayName || "Registered User",
-          batch: record?.batch || "",
-          permanentUserId: userRec?.permanentUserId || record?.claimedByPermanentUserId || "",
-          originalPhotoUrl: record ? getOriginalPhotoUrl(record) : cadetProf?.originalPhotoUrl || "",
-          currentActivePhotoUrl:
-            cadetProf?.currentPhotoUrl ||
-            cadetProf?.photoUrl ||
-            record?.currentPhotoUrl ||
-            userRec?.photoURL ||
-            "",
-        };
-      })
-      .filter((item) => {
-        if (statusFilter && statusFilter !== "ALL" && item.approvalStatus !== statusFilter) return false;
-        if (typeFilter && typeFilter !== "ALL" && item.photoType !== typeFilter) return false;
-        if (q) {
-          const hay = [
-            item.cadetName,
-            item.cadetNumber,
-            item.userId,
-            item.permanentUserId,
-            item.fileName,
-            item.uploadedByName,
-          ]
-            .join(" ")
-            .toLowerCase();
-          if (!hay.includes(q)) return false;
-        }
-        return true;
+      const entries = [...store.photoHistory]
+        .sort((a, b) => {
+          const tDiff = new Date(b.uploadedAt).getTime() - new Date(a.uploadedAt).getTime();
+          if (tDiff !== 0) return tDiff;
+          return (b.versionNumber || 0) - (a.versionNumber || 0);
+        })
+        .map((entry) => {
+          const record =
+            store.records.find((r) => r.internalRecordId === entry.cadetRecordId) || null;
+          const userRec = (sysStore.users || []).find((u: any) => u.uid === entry.userId) || null;
+          const cadetProf =
+            (sysStore.cadetProfiles || []).find((cp: any) => cp.userId === entry.userId) || null;
+          return {
+            ...entry,
+            cadetName: record?.fullName || cadetProf?.fullNameEnglish || userRec?.displayName || "Registered User",
+            batch: record?.batch || "",
+            permanentUserId: userRec?.permanentUserId || record?.claimedByPermanentUserId || "",
+            originalPhotoUrl: record ? getOriginalPhotoUrl(record) : cadetProf?.originalPhotoUrl || "",
+            currentActivePhotoUrl:
+              cadetProf?.currentPhotoUrl ||
+              cadetProf?.photoUrl ||
+              record?.currentPhotoUrl ||
+              userRec?.photoURL ||
+              "",
+          };
+        })
+        .filter((item) => {
+          if (statusFilter && statusFilter !== "ALL" && item.approvalStatus !== statusFilter) return false;
+          if (typeFilter && typeFilter !== "ALL" && item.photoType !== typeFilter) return false;
+          if (q) {
+            const hay = [
+              item.cadetName,
+              item.cadetNumber,
+              item.userId,
+              item.permanentUserId,
+              item.fileName,
+              item.uploadedByName,
+            ]
+              .join(" ")
+              .toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        });
+
+      return res.json({
+        entries,
+        summary: {
+          total: store.photoHistory.length,
+          originalCount: store.photoHistory.filter((p) => p.photoType === "ORIGINAL").length,
+          userUploadedCount: store.photoHistory.filter((p) => p.photoType === "USER_UPLOADED").length,
+          pendingCount: store.photoHistory.filter((p) => p.approvalStatus === "PENDING").length,
+          restoredCount: store.photoHistory.filter((p) => p.approvalStatus === "RESTORED").length,
+        },
       });
-
-    return res.json({
-      entries,
-      summary: {
-        total: store.photoHistory.length,
-        originalCount: store.photoHistory.filter((p) => p.photoType === "ORIGINAL").length,
-        userUploadedCount: store.photoHistory.filter((p) => p.photoType === "USER_UPLOADED").length,
-        pendingCount: store.photoHistory.filter((p) => p.approvalStatus === "PENDING").length,
-        restoredCount: store.photoHistory.filter((p) => p.approvalStatus === "RESTORED").length,
-      },
-    });
+    } catch (err: any) {
+      return res.status(500).json({
+        error: err?.message || "Failed to load photograph history.",
+      });
+    }
   });
 
   app.patch(
@@ -2383,7 +2449,7 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           role:
             existingUser?.role && ["super_admin", "admin", "moderator", "sub_admin"].includes(existingUser.role)
               ? existingUser.role
-              : mappedCadetStatus === "Active Cadet"
+              : mappedCadetStatus === "Active Cadet" || mappedCadetStatus === "Ex-Cadet"
               ? "cadet"
               : "user",
           accountStatus: existingUser?.accountStatus || "Active",
@@ -2785,6 +2851,9 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
   );
 
   return {
+    centralCadetsFilePath: CENTRAL_CADETS_FILE,
+    readCentralStore,
+    writeCentralStore,
     getLinkedCentralDataForUser(userId: string) {
       const store = readCentralStore();
       const link =
@@ -3084,6 +3153,7 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           String(r.officialCadetNumber || "").trim().toUpperCase() === normalized ||
           String(r.linkedProfileCadetNumber || "").trim().toUpperCase() === normalized ||
           String(r.exCadetNumber || "").trim().toUpperCase() === normalized ||
+          String(r.idCardNumber || "").trim().toUpperCase() === normalized ||
           String(r.internalRecordId || "").trim().toUpperCase() === normalized ||
           `BNCC-VRF-${String(r.cadetNumber || "").trim().toUpperCase()}` === normalized ||
           (r.linkedProfileCadetNumber &&
@@ -3093,8 +3163,11 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       const origNo = rec.officialCadetNumber || rec.cadetNumber;
       const currentNo = rec.linkedProfileCadetNumber || rec.cadetNumber;
       const origPhoto = getOriginalPhotoUrl(rec);
+      const isClaimedAndVerified = rec.claimStatus === "CLAIMED";
       const activePhoto =
-        rec.photoApprovalStatus === "REJECTED" ? origPhoto : rec.currentPhotoUrl || origPhoto;
+        isClaimedAndVerified && rec.photoApprovalStatus !== "REJECTED"
+          ? rec.currentPhotoUrl || origPhoto
+          : "";
       return {
         id: rec.internalRecordId,
         cadetProfileId: rec.linkedCadetProfileId || rec.internalRecordId,
@@ -3102,6 +3175,9 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         cadetNumber: currentNo,
         officialCadetNumber: origNo,
         currentProfileCadetNumber: currentNo,
+        idCardNumber: rec.idCardNumber || "",
+        idCardUpdatedAt: rec.idCardUpdatedAt || "",
+        idCardUpdatedBy: rec.idCardUpdatedBy || "",
         fullNameEnglish: rec.fullName,
         fullNameBangla: rec.banglaName || "",
         photoUrl: activePhoto || "",

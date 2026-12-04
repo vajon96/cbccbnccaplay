@@ -6,21 +6,28 @@ import {
   getDocs,
   setDoc,
   updateDoc,
+  deleteDoc,
+  writeBatch,
   collection,
   query,
   where,
 } from "../firebase";
 import { apiFetch, isJsonResponse } from "../lib/api";
 import { PUBLIC_CENTRAL_CADET_REGISTRY, PublicCentralCadetEntry } from "../data/publicCadetRegistry";
+import { searchLocalCadets } from "./cadetLocalStore";
+import { LocalCadetRecord } from "../types/cadetSync";
 import {
   derivePermanentUserId,
   getServerAuthHeaders,
+  getServerAuthToken,
   getSession,
   setServerAuthToken,
   syncServerSession,
 } from "../lib/auth";
 import {
+  AdminDeletionAuditRecord,
   CadetClaimRequest,
+  CadetIdentityCorrectionRequest,
   CadetImportConflict,
   CadetImportLog,
   CadetNumberHistoryEntry,
@@ -31,12 +38,32 @@ import {
   CentralCadetRecord,
   ClaimAccountSnapshot,
   ClaimVerificationDetails,
+  DeletionExecutionResponse,
+  DeletionPreviewResponse,
+  DeletionTargetType,
   ExistingAccountMatchResponse,
+  IdentityCorrectionSearchResult,
   MaskedCadetSearchResult,
 } from "../types/centralCadet";
 
 function hasLiveFirebaseUser(): boolean {
   return Boolean(auth.currentUser && !auth.currentUser.isAnonymous);
+}
+
+async function ensureFirebaseAuthHydrated(): Promise<void> {
+  if (auth.currentUser) return;
+  try {
+    if (typeof (auth as any).authStateReady === "function") {
+      await (auth as any).authStateReady();
+    }
+  } catch {
+    // ignore hydration errors
+  }
+}
+
+async function waitForLiveFirebaseUser(): Promise<boolean> {
+  await ensureFirebaseAuthHydrated();
+  return hasLiveFirebaseUser();
 }
 
 function sanitizeDocKey(input: string): string {
@@ -48,6 +75,7 @@ function sanitizeDocKey(input: string): string {
 
 async function tryRecoverServerSession(): Promise<boolean> {
   try {
+    await ensureFirebaseAuthHydrated();
     if (auth.currentUser) {
       const idToken = await auth.currentUser.getIdToken(true).catch(() => null);
       if (idToken) {
@@ -91,6 +119,9 @@ async function centralApiFetchWithRecovery(
   init: RequestInit = {},
   extraHeaders?: Record<string, string>
 ): Promise<Response> {
+  if (!getServerAuthToken() && !auth.currentUser) {
+    await ensureFirebaseAuthHydrated();
+  }
   let headers = await getServerAuthHeaders(extraHeaders);
   let res = await apiFetch(path, {
     ...init,
@@ -134,13 +165,20 @@ async function parseCentralResponseJson(res: Response, fallbackMessage: string):
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    const serverMsg =
+      (typeof data?.error === "string" && data.error.trim()) ||
+      (typeof data?.message === "string" && data.message.trim()) ||
+      "";
     const msg =
       res.status === 401
         ? "Admin server session expired or unverified. Please re-verify your admin password or log in again."
         : res.status === 403
-        ? data?.error || "Insufficient admin permissions for Central Cadet Database."
-        : data?.error || fallbackMessage;
-    throw new CentralCadetApiError(msg, res.status, data?.code);
+        ? serverMsg || "Insufficient admin permissions for Central Cadet Database."
+        : serverMsg || fallbackMessage;
+    const code =
+      data?.code ||
+      (res.status >= 502 && res.status <= 504 ? "BACKEND_UNAVAILABLE" : undefined);
+    throw new CentralCadetApiError(msg, res.status, code);
   }
   return data;
 }
@@ -168,6 +206,35 @@ function staticEntryToMaskedResult(
     isFormerCadet: isFormer,
     institution: entry.institution || "Cox's Bazar City College",
     claimStatus: "UNCLAIMED",
+    maskedEmailHint: null,
+    hasFatherName: false,
+    hasMotherName: false,
+    hasDateOfBirth: false,
+    hasHistoricalEmail: false,
+    verificationHintScore: "not_checked",
+    requiresManualReview: true,
+    matchReason,
+  };
+}
+
+function localRecordToMaskedResult(
+  rec: LocalCadetRecord,
+  matchReason: string
+): MaskedCadetSearchResult {
+  return {
+    internalRecordId: rec.id,
+    cadetNumber: rec.cadetNumber,
+    exCadetNumber: rec.exCadetNumber || "",
+    fullName: rec.fullNameEnglish,
+    alternativeName: "",
+    banglaName: rec.fullNameBangla || "",
+    batch: rec.joiningDate || rec.battalion || "",
+    wing: rec.wing || "Army Wing",
+    rank: rec.currentRank || "Cadet",
+    currentOrFormerStatus: rec.currentAppointment || rec.cadetStatus,
+    isFormerCadet: Boolean(rec.isFormerCadet),
+    institution: rec.institution || "Cox's Bazar City College",
+    claimStatus: rec.claimStatus || "UNCLAIMED",
     maskedEmailHint: null,
     hasFatherName: false,
     hasMotherName: false,
@@ -280,11 +347,39 @@ export async function searchCentralCadetsMasked(params: {
   batch?: string;
   accountType?: "existing_cadet" | "ex_cadet";
   verification?: ClaimVerificationDetails;
+  preferLive?: boolean;
 }): Promise<{
   results: MaskedCadetSearchResult[];
   totalMatches: number;
   ambiguousMultiple: boolean;
+  source?: "local_store" | "live_api";
+  lastSyncedAt?: string;
+  isOutdated?: boolean;
+  outdatedReason?: string | null;
 }> {
+  // 1. Default: Read from synchronized local JSON data store first (zero Firestore per-lookup calls)
+  if (!params.preferLive) {
+    const localSearch = await searchLocalCadets({
+      query: params.query,
+      searchBy: params.searchBy,
+      batch: params.batch,
+    });
+    if (localSearch.results.length > 0) {
+      return {
+        results: localSearch.results.slice(0, 20).map((m) =>
+          localRecordToMaskedResult(m.record, m.matchReason)
+        ),
+        totalMatches: localSearch.totalMatches,
+        ambiguousMultiple: localSearch.ambiguousMultiple,
+        source: "local_store",
+        lastSyncedAt: localSearch.metadata.lastSyncedAt,
+        isOutdated: localSearch.isOutdated,
+        outdatedReason: localSearch.outdatedReason,
+      };
+    }
+  }
+
+  // 2. Authorized manual refresh OR backend live search fallback
   try {
     const res = await apiFetch("/api/central-cadets/search", {
       method: "POST",
@@ -297,10 +392,19 @@ export async function searchCentralCadetsMasked(params: {
       if (!res.ok) {
         throw new Error(data?.error || "Search failed. Please try again.");
       }
+      const localMeta = await searchLocalCadets({
+        query: "",
+        forceRefresh: Boolean(params.preferLive),
+        recordAudit: false,
+      }).catch(() => null);
       return {
         results: Array.isArray(data.results) ? data.results : [],
         totalMatches: Number(data.totalMatches || 0),
         ambiguousMultiple: Boolean(data.ambiguousMultiple),
+        source: "live_api",
+        lastSyncedAt: localMeta?.metadata?.lastSyncedAt,
+        isOutdated: localMeta?.isOutdated,
+        outdatedReason: localMeta?.outdatedReason,
       };
     }
   } catch (err: any) {
@@ -309,63 +413,24 @@ export async function searchCentralCadetsMasked(params: {
     }
   }
 
-  // Static non-PII fallback search (Netlify / GitHub Pages / static builds)
-  const cleanQ = String(params.query || "").trim().toLowerCase();
-  const cleanBatch = String(params.batch || "").trim().toLowerCase();
-  const mode = params.searchBy || "auto";
-
-  const matched: MaskedCadetSearchResult[] = [];
-  for (const entry of PUBLIC_CENTRAL_CADET_REGISTRY) {
-    if (cleanBatch) {
-      const batchText = `${entry.battalion || ""} ${entry.joiningDate || ""} ${entry.platoon || ""}`.toLowerCase();
-      if (!batchText.includes(cleanBatch)) continue;
-    }
-
-    const cNum = (entry.cadetNumber || "").toLowerCase();
-    const exNum = (entry.exCadetNumber || "").toLowerCase();
-    const enName = (entry.fullNameEnglish || "").toLowerCase();
-    const bnName = (entry.fullNameBangla || "").toLowerCase();
-
-    let reason = "";
-    if (mode === "cadet_number") {
-      if (cNum === cleanQ || cNum.includes(cleanQ)) {
-        reason = cNum === cleanQ ? "Exact Cadet Number match" : "Partial Cadet Number match";
-      }
-    } else if (mode === "ex_cadet_number") {
-      if (exNum && (exNum === cleanQ || exNum.includes(cleanQ))) {
-        reason = "Ex-Cadet Number match";
-      }
-    } else if (mode === "full_name") {
-      if (enName.includes(cleanQ) || bnName.includes(cleanQ)) {
-        reason = "Full Name match";
-      }
-    } else {
-      if (cNum === cleanQ || cNum.includes(cleanQ)) {
-        reason = "Cadet Number match";
-      } else if (exNum && (exNum === cleanQ || exNum.includes(cleanQ))) {
-        reason = "Ex-Cadet Number match";
-      } else if (enName.includes(cleanQ) || bnName.includes(cleanQ)) {
-        reason = "Full Name match";
-      }
-    }
-
-    if (reason) {
-      matched.push(staticEntryToMaskedResult(entry, reason));
-    }
-  }
-
-  // Prioritize exact cadet number matches first
-  matched.sort((a, b) => {
-    const aExact = a.cadetNumber.toLowerCase() === cleanQ ? 0 : 1;
-    const bExact = b.cadetNumber.toLowerCase() === cleanQ ? 0 : 1;
-    return aExact - bExact;
+  // 3. Offline local store final fallback
+  const localFallback = await searchLocalCadets({
+    query: params.query,
+    searchBy: params.searchBy,
+    batch: params.batch,
+    forceRefresh: Boolean(params.preferLive),
+    recordAudit: false,
   });
-
-  const sliced = matched.slice(0, 20);
   return {
-    results: sliced,
-    totalMatches: matched.length,
-    ambiguousMultiple: matched.length > 1,
+    results: localFallback.results.slice(0, 20).map((m) =>
+      localRecordToMaskedResult(m.record, m.matchReason)
+    ),
+    totalMatches: localFallback.totalMatches,
+    ambiguousMultiple: localFallback.ambiguousMultiple,
+    source: "local_store",
+    lastSyncedAt: localFallback.metadata.lastSyncedAt,
+    isOutdated: localFallback.isOutdated,
+    outdatedReason: localFallback.outdatedReason,
   };
 }
 
@@ -898,7 +963,7 @@ export async function adminFetchCentralOverview(): Promise<{
     const res = await centralApiFetchWithRecovery("/api/admin/central-cadets/overview");
     return await parseCentralResponseJson(res, "Failed to load Central Cadet Database overview.");
   } catch (err: any) {
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!(await waitForLiveFirebaseUser())) throw err;
     const [recordsSnap, claimsSnap, logsSnap] = await Promise.all([
       getDocs(collection(db, "central_cadet_records")).catch(() => null),
       getDocs(collection(db, "cadet_claim_requests")).catch(() => null),
@@ -910,7 +975,8 @@ export async function adminFetchCentralOverview(): Promise<{
     });
     recordsSnap?.docs.forEach((d) => {
       const r = d.data() as CentralCadetRecord;
-      if (r?.internalRecordId) recordMap.set(r.internalRecordId, r);
+      const recId = r?.internalRecordId || d.id;
+      if (recId) recordMap.set(recId, { ...r, internalRecordId: recId });
     });
     const records = Array.from(recordMap.values());
     const claims = (claimsSnap?.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) || []) as CadetClaimRequest[];
@@ -947,7 +1013,7 @@ export async function adminFetchCentralCadets(filters?: {
     const res = await centralApiFetchWithRecovery(`/api/admin/central-cadets?${params.toString()}`);
     return await parseCentralResponseJson(res, "Failed to load Central Cadet records.");
   } catch (err: any) {
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!(await waitForLiveFirebaseUser())) throw err;
     const [recordsSnap, claimsSnap] = await Promise.all([
       getDocs(collection(db, "central_cadet_records")).catch(() => null),
       getDocs(collection(db, "cadet_claim_requests")).catch(() => null),
@@ -958,7 +1024,8 @@ export async function adminFetchCentralCadets(filters?: {
     });
     recordsSnap?.docs.forEach((d) => {
       const r = d.data() as CentralCadetRecord;
-      if (r?.internalRecordId) recordMap.set(r.internalRecordId, r);
+      const recId = r?.internalRecordId || d.id;
+      if (recId) recordMap.set(recId, { ...r, internalRecordId: recId });
     });
     const allRecords = Array.from(recordMap.values());
     const claims = (claimsSnap?.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) || []) as CadetClaimRequest[];
@@ -1006,7 +1073,7 @@ export async function adminFetchCentralCadetDetail(recordId: string): Promise<{
     );
     return await parseCentralResponseJson(res, "Failed to load cadet detail.");
   } catch (err: any) {
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!(await waitForLiveFirebaseUser())) throw err;
     const recSnap = await getDoc(doc(db, "central_cadet_records", recordId)).catch(() => null);
     let record: CentralCadetRecord | null = recSnap?.exists()
       ? (recSnap.data() as CentralCadetRecord)
@@ -1054,14 +1121,14 @@ export async function adminCreateCentralCadet(
       throw new Error("Failed to add Central Cadet record.");
     }
     const rec = data.record as CentralCadetRecord;
-    if (hasLiveFirebaseUser()) {
+    if (await waitForLiveFirebaseUser()) {
       await setDoc(doc(db, "central_cadet_records", rec.internalRecordId), rec, { merge: true }).catch(
         () => {}
       );
     }
     return rec;
   } catch (err: any) {
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!(await waitForLiveFirebaseUser())) throw err;
     const nowIso = new Date().toISOString();
     const session = getSession();
     const cadetNumber = String(payload.cadetNumber || "").trim();
@@ -1155,14 +1222,14 @@ export async function adminUpdateCentralCadet(
       throw new Error("Failed to update Central Cadet record.");
     }
     const rec = data.record as CentralCadetRecord;
-    if (hasLiveFirebaseUser()) {
+    if (await waitForLiveFirebaseUser()) {
       await setDoc(doc(db, "central_cadet_records", rec.internalRecordId), rec, { merge: true }).catch(
         () => {}
       );
     }
     return rec;
   } catch (err: any) {
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!(await waitForLiveFirebaseUser())) throw err;
     const ref = doc(db, "central_cadet_records", recordId);
     const snap = await getDoc(ref).catch(() => null);
     const base: CentralCadetRecord | null = snap?.exists()
@@ -1237,7 +1304,7 @@ export async function adminFetchCentralClaims(status?: string): Promise<{
     const res = await centralApiFetchWithRecovery(`/api/admin/central-cadets/claims${qs}`);
     return await parseCentralResponseJson(res, "Failed to load claim requests.");
   } catch (err: any) {
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!(await waitForLiveFirebaseUser())) throw err;
     const [recordsSnap, claimsSnap] = await Promise.all([
       getDocs(collection(db, "central_cadet_records")).catch(() => null),
       getDocs(collection(db, "cadet_claim_requests")).catch(() => null),
@@ -1248,7 +1315,8 @@ export async function adminFetchCentralClaims(status?: string): Promise<{
     });
     recordsSnap?.docs.forEach((d) => {
       const r = d.data() as CentralCadetRecord;
-      if (r?.internalRecordId) recordMap.set(r.internalRecordId, r);
+      const recId = r?.internalRecordId || d.id;
+      if (recId) recordMap.set(recId, { ...r, internalRecordId: recId });
     });
     const allRecords = Array.from(recordMap.values());
     const allClaims = (claimsSnap?.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) || []) as CadetClaimRequest[];
@@ -1299,10 +1367,11 @@ export async function adminReviewClaimRequest(
     );
     data = await parseCentralResponseJson(res, "Failed to review claim request.");
   } catch (err: any) {
-    if (!(err instanceof CentralCadetApiError && err.code === "BACKEND_UNAVAILABLE") && !hasLiveFirebaseUser()) {
+    const hasFb = await waitForLiveFirebaseUser();
+    if (!(err instanceof CentralCadetApiError && err.code === "BACKEND_UNAVAILABLE") && !hasFb) {
       throw err;
     }
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!hasFb) throw err;
 
     // Direct Firestore admin claim review fallback
     const claimRef = doc(db, "cadet_claim_requests", claimId);
@@ -1600,7 +1669,7 @@ export async function adminDisconnectCentralClaim(
     );
     result = await parseCentralResponseJson(res, "Failed to disconnect linked account.");
   } catch (err: any) {
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!(await waitForLiveFirebaseUser())) throw err;
     const recRef = doc(db, "central_cadet_records", recordId);
     const snap = await getDoc(recRef);
     if (!snap.exists()) throw new Error("Central Cadet record not found.");
@@ -1678,7 +1747,7 @@ export async function adminFetchPhotoHistory(filters?: {
     );
     return await parseCentralResponseJson(res, "Failed to load photograph history.");
   } catch (err: any) {
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!(await waitForLiveFirebaseUser())) throw err;
     const [photoSnap, recordsSnap] = await Promise.all([
       getDocs(collection(db, "cadet_photo_history")).catch(() => null),
       getDocs(collection(db, "central_cadet_records")).catch(() => null),
@@ -1686,7 +1755,8 @@ export async function adminFetchPhotoHistory(filters?: {
     const recMap = new Map<string, CentralCadetRecord>();
     recordsSnap?.docs.forEach((d) => {
       const r = d.data() as CentralCadetRecord;
-      if (r?.internalRecordId) recMap.set(r.internalRecordId, r);
+      const recId = r?.internalRecordId || d.id;
+      if (recId) recMap.set(recId, { ...r, internalRecordId: recId });
     });
     const rawEntries = (photoSnap?.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) || []) as CadetPhotoHistoryEntry[];
     const enriched = rawEntries.map((entry) => {
@@ -1743,7 +1813,7 @@ export async function adminReviewPhotoHistory(
     );
     data = await parseCentralResponseJson(res, "Failed to update photograph status.");
   } catch (err: any) {
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!(await waitForLiveFirebaseUser())) throw err;
     const entrySnap = await getDoc(doc(db, "cadet_photo_history", photoId));
     if (!entrySnap.exists()) throw new Error("Photo history entry not found.");
     const prev = entrySnap.data() as CadetPhotoHistoryEntry;
@@ -1826,7 +1896,7 @@ export async function adminReviewUserProfileCompletion(
     }
     return data.record as CentralCadetRecord;
   } catch (err: any) {
-    if (!hasLiveFirebaseUser()) throw err;
+    if (!(await waitForLiveFirebaseUser())) throw err;
     const ref = doc(db, "central_cadet_records", recordId);
     const snap = await getDoc(ref);
     if (!snap.exists()) throw new Error("Central Cadet record not found.");
@@ -1852,3 +1922,431 @@ export async function adminReviewUserProfileCompletion(
     return next;
   }
 }
+
+// =========================================================================
+// COORDINATED USER ACCOUNT & COMPLETE CADET RECORD DELETION CLIENT API
+// =========================================================================
+
+async function deleteFirestoreQueryMatches(
+  collectionName: string,
+  fieldName: string,
+  fieldValue: string
+): Promise<void> {
+  if (!fieldValue || !hasLiveFirebaseUser()) return;
+  const snap = await getDocs(
+    query(collection(db, collectionName), where(fieldName, "==", fieldValue))
+  );
+  if (snap.empty) return;
+  let batch = writeBatch(db);
+  let opCount = 0;
+  for (const d of snap.docs) {
+    batch.delete(d.ref);
+    opCount += 1;
+    if (opCount >= 400) {
+      await batch.commit();
+      batch = writeBatch(db);
+      opCount = 0;
+    }
+  }
+  if (opCount > 0) {
+    await batch.commit();
+  }
+}
+
+async function cleanupFirestoreAccountData(params: {
+  uid: string;
+  applicantIds?: string[];
+  centralRecordId?: string;
+  permanentDeleteCentral?: boolean;
+}): Promise<string | undefined> {
+  if (!(await waitForLiveFirebaseUser())) return undefined;
+  const errors: string[] = [];
+  const { uid, applicantIds = [], centralRecordId, permanentDeleteCentral } = params;
+
+  const safeRun = async (label: string, fn: () => Promise<void>) => {
+    try {
+      await fn();
+    } catch (err: any) {
+      errors.push(`${label}: ${err?.message || "Firestore permission or network error"}`);
+    }
+  };
+
+  if (uid) {
+    await Promise.all([
+      safeRun("users", () => deleteDoc(doc(db, "users", uid))),
+      safeRun("user_profiles", () => deleteDoc(doc(db, "user_profiles", uid))),
+      safeRun("cadet_profiles", () => deleteDoc(doc(db, "cadet_profiles", uid))),
+      safeRun("applicants(ownerUid)", () => deleteFirestoreQueryMatches("applicants", "ownerUid", uid)),
+      safeRun("cadet_profile_links", () => deleteFirestoreQueryMatches("cadet_profile_links", "userId", uid)),
+      safeRun("cadet_claim_requests", () => deleteFirestoreQueryMatches("cadet_claim_requests", "submittedUserId", uid)),
+      safeRun("cadet_service_records", () => deleteFirestoreQueryMatches("cadet_service_records", "userId", uid)),
+      safeRun("cadet_rank_history", () => deleteFirestoreQueryMatches("cadet_rank_history", "userId", uid)),
+      safeRun("cadet_training_records", () => deleteFirestoreQueryMatches("cadet_training_records", "userId", uid)),
+      safeRun("cadet_attendance", () => deleteFirestoreQueryMatches("cadet_attendance", "userId", uid)),
+      safeRun("cadet_certificates", () => deleteFirestoreQueryMatches("cadet_certificates", "userId", uid)),
+      safeRun("cadet_achievements", () => deleteFirestoreQueryMatches("cadet_achievements", "userId", uid)),
+      safeRun("cadet_documents", () => deleteFirestoreQueryMatches("cadet_documents", "userId", uid)),
+      safeRun("cadet_activities", () => deleteFirestoreQueryMatches("cadet_activities", "userId", uid)),
+      safeRun("cadet_profile_number_history", () =>
+        deleteFirestoreQueryMatches("cadet_profile_number_history", "userId", uid)
+      ),
+      safeRun("public_cadet_verifications", () =>
+        deleteFirestoreQueryMatches("public_cadet_verifications", "cadetProfileId", uid)
+      ),
+    ]);
+  }
+
+  for (const appId of applicantIds) {
+    if (appId) {
+      await safeRun(`applicants(${appId})`, () => deleteDoc(doc(db, "applicants", appId)));
+    }
+  }
+
+  if (centralRecordId) {
+    if (permanentDeleteCentral) {
+      await Promise.all([
+        safeRun("central_cadet_records", () =>
+          deleteDoc(doc(db, "central_cadet_records", centralRecordId))
+        ),
+        safeRun("cadet_photo_history", () =>
+          deleteFirestoreQueryMatches("cadet_photo_history", "cadetRecordId", centralRecordId)
+        ),
+        safeRun("cadet_record_history", () =>
+          deleteFirestoreQueryMatches("cadet_record_history", "cadetRecordId", centralRecordId)
+        ),
+        safeRun("cadet_claim_requests(central)", () =>
+          deleteFirestoreQueryMatches("cadet_claim_requests", "cadetRecordId", centralRecordId)
+        ),
+        safeRun("cadet_profile_links(central)", () =>
+          deleteFirestoreQueryMatches("cadet_profile_links", "cadetRecordId", centralRecordId)
+        ),
+      ]);
+    } else {
+      await safeRun("central_cadet_records(unlink)", async () => {
+        const recRef = doc(db, "central_cadet_records", centralRecordId);
+        const snap = await getDoc(recRef);
+        if (snap.exists()) {
+          const d = snap.data() as CentralCadetRecord;
+          const origPhoto = d.originalPhotoUrl || d.profilePhotoUrl || "";
+          await updateDoc(recRef, {
+            claimStatus: "UNCLAIMED",
+            claimedByUserId: null,
+            claimedByPermanentUserId: null,
+            linkedCadetProfileId: null,
+            linkedProfileCadetNumber: "",
+            claimedAt: null,
+            claimApprovedBy: null,
+            claimApprovedByName: null,
+            currentPhotoUrl: origPhoto,
+            photoVersion: 1,
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      });
+    }
+  }
+
+  return errors.length > 0 ? errors.join("; ") : undefined;
+}
+
+export async function adminFetchDeletionPreview(
+  targetType: DeletionTargetType,
+  targetId: string
+): Promise<DeletionPreviewResponse> {
+  const res = await centralApiFetchWithRecovery(
+    `/api/admin/deletion-preview?targetType=${encodeURIComponent(
+      targetType
+    )}&targetId=${encodeURIComponent(targetId)}`
+  );
+  return parseCentralResponseJson(res, "Failed to load deletion preview.");
+}
+
+export async function adminDeleteUserAccount(
+  uid: string,
+  reason?: string
+): Promise<DeletionExecutionResponse> {
+  const res = await centralApiFetchWithRecovery(
+    `/api/admin/users/${encodeURIComponent(uid)}/delete-account`,
+    {
+      method: "POST",
+      body: JSON.stringify({ reason: reason || "Admin account removal" }),
+    },
+    { "Content-Type": "application/json" }
+  );
+  const data = (await parseCentralResponseJson(
+    res,
+    "Failed to delete user account."
+  )) as DeletionExecutionResponse;
+
+  const warning = await cleanupFirestoreAccountData({
+    uid: data.deletedUserId || uid,
+    centralRecordId: data.unlinkedCentralRecordId || undefined,
+    permanentDeleteCentral: false,
+  });
+
+  if (data.auditRecord && hasLiveFirebaseUser()) {
+    await setDoc(doc(db, "admin_deletion_audit_logs", data.auditRecord.deletionRefId), data.auditRecord).catch(
+      () => {}
+    );
+  }
+
+  return warning ? { ...data, firestoreSyncWarning: warning } : data;
+}
+
+export async function adminPermanentDeleteRecord(
+  targetType: "central_record" | "cadet_profile",
+  targetId: string,
+  payload: {
+    reason: string;
+    confirmPermanent: boolean;
+    secondConfirmation: boolean;
+  }
+): Promise<DeletionExecutionResponse> {
+  const endpoint =
+    targetType === "central_record"
+      ? `/api/admin/central-cadets/${encodeURIComponent(targetId)}/permanent-delete`
+      : `/api/admin/cadet-records/${encodeURIComponent(targetId)}/permanent-delete`;
+
+  const res = await centralApiFetchWithRecovery(
+    endpoint,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    { "Content-Type": "application/json" }
+  );
+  const data = (await parseCentralResponseJson(
+    res,
+    "Failed to permanently delete Cadet record."
+  )) as DeletionExecutionResponse;
+
+  const warning = await cleanupFirestoreAccountData({
+    uid: data.deletedUserId || (targetType === "cadet_profile" ? targetId : ""),
+    centralRecordId:
+      data.deletedCentralRecordId || (targetType === "central_record" ? targetId : undefined),
+    permanentDeleteCentral: true,
+  });
+
+  if (data.auditRecord && hasLiveFirebaseUser()) {
+    await setDoc(doc(db, "admin_deletion_audit_logs", data.auditRecord.deletionRefId), data.auditRecord).catch(
+      () => {}
+    );
+  }
+
+  return warning ? { ...data, firestoreSyncWarning: warning } : data;
+}
+
+export async function adminFetchDeletionAuditLogs(): Promise<AdminDeletionAuditRecord[]> {
+  const res = await centralApiFetchWithRecovery("/api/admin/deletion-audit-logs");
+  const data = await parseCentralResponseJson(res, "Failed to load deletion audit logs.");
+  return Array.isArray(data?.logs) ? data.logs : [];
+}
+
+// =========================================================================
+// CADET ID CORRECTION, ID CARD NUMBER & DUAL-ADMIN REASSIGNMENT CLIENT API
+// =========================================================================
+
+export async function adminSearchIdentityCorrections(
+  queryStr: string
+): Promise<IdentityCorrectionSearchResult> {
+  const qs = queryStr ? `?q=${encodeURIComponent(queryStr)}` : "";
+  const res = await centralApiFetchWithRecovery(`/api/admin/identity-corrections/search${qs}`);
+  return parseCentralResponseJson(res, "Failed to search Cadet identity records.");
+}
+
+export async function adminUpdateIdentityProfileAndIdCard(payload: {
+  userId?: string;
+  centralRecordId?: string;
+  newProfileCadetNumber?: string;
+  idCardNumber?: string;
+  reason: string;
+}): Promise<{
+  success: boolean;
+  cadetProfile?: any;
+  centralRecord?: CentralCadetRecord | null;
+  historyEntry?: CadetNumberHistoryEntry | null;
+}> {
+  const res = await centralApiFetchWithRecovery(
+    "/api/admin/identity-corrections/profile",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    { "Content-Type": "application/json" }
+  );
+  const data = await parseCentralResponseJson(
+    res,
+    "Failed to update Profile Cadet Number / ID Card Number."
+  );
+
+  if (hasLiveFirebaseUser()) {
+    if (data?.cadetProfile?.userId) {
+      await setDoc(doc(db, "cadet_profiles", data.cadetProfile.userId), data.cadetProfile, {
+        merge: true,
+      }).catch(() => {});
+      await updateDoc(doc(db, "users", data.cadetProfile.userId), {
+        cadetNumber: data.cadetProfile.cadetNumber,
+        currentProfileCadetNumber: data.cadetProfile.currentProfileCadetNumber,
+        idCardNumber: data.cadetProfile.idCardNumber || "",
+        updatedAt: new Date().toISOString(),
+      }).catch(() => {});
+    }
+    if (data?.centralRecord?.internalRecordId) {
+      await setDoc(
+        doc(db, "central_cadet_records", data.centralRecord.internalRecordId),
+        data.centralRecord,
+        { merge: true }
+      ).catch(() => {});
+    }
+    if (data?.historyEntry?.id) {
+      await setDoc(doc(db, "cadet_profile_number_history", data.historyEntry.id), data.historyEntry, {
+        merge: true,
+      }).catch(() => {});
+    }
+  }
+
+  return data;
+}
+
+export async function adminUnlinkIdentityAccount(payload: {
+  centralRecordId?: string;
+  userId?: string;
+  reason: string;
+}): Promise<{
+  success: boolean;
+  unlinkedUserId?: string;
+  centralRecord?: CentralCadetRecord | null;
+}> {
+  const res = await centralApiFetchWithRecovery(
+    "/api/admin/identity-corrections/unlink",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    { "Content-Type": "application/json" }
+  );
+  const data = await parseCentralResponseJson(res, "Failed to unlink account.");
+  if (hasLiveFirebaseUser()) {
+    const nowIso = new Date().toISOString();
+    if (data?.centralRecord?.internalRecordId) {
+      await setDoc(
+        doc(db, "central_cadet_records", data.centralRecord.internalRecordId),
+        data.centralRecord,
+        { merge: true }
+      ).catch(() => {});
+    }
+    if (data?.unlinkedUserId) {
+      await deleteDoc(doc(db, "cadet_profiles", data.unlinkedUserId)).catch(() => {});
+      await updateDoc(doc(db, "users", data.unlinkedUserId), {
+        cadetStatus: "Standard User",
+        cadetProfileId: "",
+        cadetNumber: "",
+        officialCadetNumber: "",
+        currentProfileCadetNumber: "",
+        idCardNumber: "",
+        updatedAt: nowIso,
+      }).catch(() => {});
+    }
+  }
+  return data;
+}
+
+export async function adminLinkVerifiedAccount(payload: {
+  centralRecordId: string;
+  userId: string;
+  idCardNumber?: string;
+  reason: string;
+}): Promise<{
+  success: boolean;
+  centralRecord?: CentralCadetRecord;
+  cadetProfile?: any;
+}> {
+  const res = await centralApiFetchWithRecovery(
+    "/api/admin/identity-corrections/link",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    { "Content-Type": "application/json" }
+  );
+  const data = await parseCentralResponseJson(res, "Failed to link verified account.");
+  if (hasLiveFirebaseUser()) {
+    if (data?.centralRecord?.internalRecordId) {
+      await setDoc(
+        doc(db, "central_cadet_records", data.centralRecord.internalRecordId),
+        data.centralRecord,
+        { merge: true }
+      ).catch(() => {});
+    }
+    if (data?.cadetProfile?.userId) {
+      await setDoc(doc(db, "cadet_profiles", data.cadetProfile.userId), data.cadetProfile, {
+        merge: true,
+      }).catch(() => {});
+    }
+  }
+  return data;
+}
+
+export async function adminSubmitIdentityReassignment(payload: {
+  requestType: "REASSIGN_NUMBER" | "HISTORICAL_NUMBER_EDIT";
+  centralRecordId?: string;
+  previousUserId?: string;
+  newUserId?: string;
+  newCadetNumber?: string;
+  newIdCardNumber?: string;
+  reason: string;
+  evidenceRef?: string;
+}): Promise<{
+  success: boolean;
+  request: CadetIdentityCorrectionRequest;
+  message: string;
+}> {
+  const res = await centralApiFetchWithRecovery(
+    "/api/admin/identity-corrections/reassign",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    { "Content-Type": "application/json" }
+  );
+  const data = await parseCentralResponseJson(
+    res,
+    "Failed to queue high-risk identity correction request."
+  );
+  if (hasLiveFirebaseUser() && data?.request?.id) {
+    await setDoc(
+      doc(db, "cadet_identity_correction_requests", data.request.id),
+      data.request,
+      { merge: true }
+    ).catch(() => {});
+  }
+  return data;
+}
+
+export async function adminReviewIdentityCorrectionRequest(
+  requestId: string,
+  decision: "approve" | "reject",
+  reviewNote?: string
+): Promise<{
+  success: boolean;
+  request: CadetIdentityCorrectionRequest;
+}> {
+  const res = await centralApiFetchWithRecovery(
+    `/api/admin/identity-corrections/requests/${encodeURIComponent(requestId)}/review`,
+    {
+      method: "POST",
+      body: JSON.stringify({ decision, reviewNote }),
+    },
+    { "Content-Type": "application/json" }
+  );
+  const data = await parseCentralResponseJson(res, "Failed to review identity correction request.");
+  if (hasLiveFirebaseUser() && data?.request?.id) {
+    await setDoc(
+      doc(db, "cadet_identity_correction_requests", data.request.id),
+      data.request,
+      { merge: true }
+    ).catch(() => {});
+  }
+  return data;
+}
+

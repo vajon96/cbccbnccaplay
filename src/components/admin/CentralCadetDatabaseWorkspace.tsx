@@ -27,6 +27,8 @@ import {
   RotateCcw,
   Lock,
   Unlink,
+  Trash2,
+  UserX,
 } from "lucide-react";
 import {
   CadetClaimRequest,
@@ -40,6 +42,7 @@ import {
   CentralCadetRecord,
   CentralDataSource,
   ClaimAccountSnapshot,
+  DeletionOperationMode,
 } from "../../types/centralCadet";
 import {
   STANDARD_CENTRAL_IMPORT_FIELDS,
@@ -64,6 +67,9 @@ import {
 } from "../../services/centralCadetService";
 import { adminUpdateCadetProfileNumber } from "../../services/cadetSystemService";
 import { resolveMediaUrl } from "../../lib/api";
+import { getSession } from "../../lib/auth";
+import { RecordDeletionModal } from "./RecordDeletionModal";
+import { LocalSyncManagerCard } from "./LocalSyncManagerCard";
 
 function CadetThumb({
   photoUrl,
@@ -109,9 +115,10 @@ interface CentralCadetDatabaseWorkspaceProps {
   onPendingClaimsCountChange?: (count: number) => void;
   onRequireReauth?: () => void;
   refreshTrigger?: number;
+  canPermanentDelete?: boolean;
 }
 
-type WorkspaceTab = "directory" | "claims" | "photo-history" | "import" | "audit";
+type WorkspaceTab = "directory" | "claims" | "photo-history" | "import" | "audit" | "local-sync";
 type ClaimFilter =
   | "ALL"
   | "PENDING_VERIFICATION"
@@ -161,10 +168,22 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
   onPendingClaimsCountChange,
   onRequireReauth,
   refreshTrigger = 0,
+  canPermanentDelete,
 }) => {
+  const sessionInfo = getSession();
+  const effectiveCanPermanentDelete =
+    typeof canPermanentDelete === "boolean"
+      ? canPermanentDelete
+      : sessionInfo?.role === "super_admin" || Boolean(sessionInfo?.permissions?.canDelete);
+
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("directory");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<{ message: string; isAuthError: boolean } | null>(null);
+  const [deletionTarget, setDeletionTarget] = useState<{
+    recordId: string;
+    initialMode: DeletionOperationMode;
+    label: string;
+  } | null>(null);
 
   const onNotifyRef = useRef(onNotify);
   const onPendingClaimsRef = useRef(onPendingClaimsCountChange);
@@ -959,6 +978,18 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
             <AlertTriangle size={14} />
             <span>Duplicate &amp; Integrity Audit</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab("local-sync")}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer transition-colors ${
+              activeTab === "local-sync"
+                ? "bg-[#C5A059] text-[#002147]"
+                : "bg-[#020B18] text-slate-300 hover:text-white border border-white/10"
+            }`}
+          >
+            <RefreshCw size={14} />
+            <span>Local Store &amp; Sync</span>
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1215,6 +1246,11 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                               Ex: {rec.exCadetNumber}
                             </p>
                           )}
+                          {rec.idCardNumber && (
+                            <p className="font-mono text-[10px] text-sky-300">
+                              ID Card: {rec.idCardNumber}
+                            </p>
+                          )}
                           <p className="font-mono text-[10px] text-slate-500">
                             {rec.internalRecordId}
                           </p>
@@ -1309,21 +1345,66 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                             </p>
                           )}
                         </td>
-                        <td className="py-3 px-4 align-top text-right whitespace-nowrap space-x-1.5">
-                          <button
-                            type="button"
-                            onClick={() => void openInspectModal(rec.internalRecordId)}
-                            className="px-2.5 py-1.5 rounded-lg bg-[#C5A059]/15 hover:bg-[#C5A059] text-[#C5A059] hover:text-[#002147] border border-[#C5A059]/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Eye size={12} /> Inspect
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEditModal(rec)}
-                            className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-200 border border-white/10 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                          >
-                            <Edit3 size={12} /> Edit
-                          </button>
+                        <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                          <div className="inline-flex flex-wrap justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void openInspectModal(rec.internalRecordId)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#C5A059]/15 hover:bg-[#C5A059] text-[#C5A059] hover:text-[#002147] border border-[#C5A059]/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye size={12} /> Inspect
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(rec)}
+                              className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-200 border border-white/10 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Edit3 size={12} /> Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPhotoSearchQuery(rec.officialCadetNumber || rec.cadetNumber || rec.fullName);
+                                setActiveTab("photo-history");
+                              }}
+                              title="View Photo History"
+                              className="px-2 py-1.5 rounded-lg bg-sky-500/10 hover:bg-sky-500/20 text-sky-300 border border-sky-500/25 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Camera size={12} />
+                            </button>
+                            {rec.claimedByUserId && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setDeletionTarget({
+                                    recordId: rec.internalRecordId,
+                                    initialMode: "DELETE_USER_ACCOUNT",
+                                    label: `${rec.fullName} (${rec.cadetNumber})`,
+                                  })
+                                }
+                                title="Delete Linked User Account (Preserve Historical Record)"
+                                className="px-2 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <UserX size={12} />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeletionTarget({
+                                  recordId: rec.internalRecordId,
+                                  initialMode: effectiveCanPermanentDelete
+                                    ? "PERMANENT_DELETE_RECORD"
+                                    : "DELETE_USER_ACCOUNT",
+                                  label: `${rec.fullName} (${rec.cadetNumber})`,
+                                })
+                              }
+                              title="Coordinated Deletion Options"
+                              className="px-2 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Trash2 size={12} /> Delete
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -2204,6 +2285,11 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
         </div>
       )}
 
+      {/* TAB 5: LOCAL JSON DATA STORE & FIRESTORE SYNC */}
+      {activeTab === "local-sync" && (
+        <LocalSyncManagerCard onNotify={onNotify} />
+      )}
+
       {/* FULL DOSSIER INSPECTION MODAL */}
       {inspectingId && (
         <div className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
@@ -2602,6 +2688,44 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                         )}
                       </div>
                     )}
+
+                    <div className="pt-2 border-t border-rose-500/20 flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-400">
+                        Lifecycle Deletion Actions (Coordinated Backend + Photo + Database Cleanup)
+                      </span>
+                      <div className="flex flex-wrap gap-2">
+                        {inspectDetail.record.claimedByUserId && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setDeletionTarget({
+                                recordId: inspectDetail.record.internalRecordId,
+                                initialMode: "DELETE_USER_ACCOUNT",
+                                label: `${inspectDetail.record.fullName} (${inspectDetail.record.cadetNumber})`,
+                              })
+                            }
+                            className="px-3 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/35 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <UserX size={12} /> Delete Linked User Account
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setDeletionTarget({
+                              recordId: inspectDetail.record.internalRecordId,
+                              initialMode: effectiveCanPermanentDelete
+                                ? "PERMANENT_DELETE_RECORD"
+                                : "DELETE_USER_ACCOUNT",
+                              label: `${inspectDetail.record.fullName} (${inspectDetail.record.cadetNumber})`,
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-rose-600/25 hover:bg-rose-600 text-rose-200 hover:text-white border border-rose-500/40 text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Trash2 size={12} /> Permanently Delete Record
+                        </button>
+                      </div>
+                    </div>
                   </div>
 
                   {/* Per-Cadet Photograph Change History */}
@@ -2960,6 +3084,29 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
           </form>
         </div>
       )}
+
+      <RecordDeletionModal
+        open={Boolean(deletionTarget)}
+        targetType="central_record"
+        targetId={deletionTarget?.recordId || ""}
+        initialMode={deletionTarget?.initialMode || "DELETE_USER_ACCOUNT"}
+        canPermanentDelete={effectiveCanPermanentDelete}
+        targetLabel={deletionTarget?.label}
+        onClose={() => setDeletionTarget(null)}
+        onDeleted={async (res) => {
+          setInspectingId(null);
+          setDeletionTarget(null);
+          await loadAllData();
+          const baseMsg =
+            res.operation === "PERMANENT_DELETE_RECORD"
+              ? `Permanently deleted complete Cadet record (Ref: ${res.deletionRefId}).`
+              : `Deleted user account cleanly while preserving historical Cadet record (Ref: ${res.deletionRefId}).`;
+          onNotify?.(
+            res.firestoreSyncWarning ? "error" : "success",
+            res.firestoreSyncWarning ? `${baseMsg} Warning: ${res.firestoreSyncWarning}` : baseMsg
+          );
+        }}
+      />
     </div>
   );
 };

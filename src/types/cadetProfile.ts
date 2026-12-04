@@ -70,6 +70,7 @@ export interface UserAccountRecord {
   cadetNumber?: string;
   officialCadetNumber?: string;
   currentProfileCadetNumber?: string;
+  idCardNumber?: string;
   applicantId?: string;
   registrationNumber?: string;
   profileUrl?: string;
@@ -125,6 +126,9 @@ export interface CadetProfileRecord {
   cadetNumberChangeReason?: string;
   cadetNumberChangedBy?: string;
   cadetNumberChangedAt?: string;
+  idCardNumber?: string;
+  idCardUpdatedAt?: string;
+  idCardUpdatedBy?: string;
   publicVerificationId: string;
   fullNameEnglish: string;
   fullNameBangla?: string;
@@ -178,7 +182,11 @@ export interface CadetServiceRecord {
     | "ACHIEVEMENT"
     | "COMPLETION"
     | "EX_CADET"
-    | "STATUS_CHANGE";
+    | "STATUS_CHANGE"
+    | "ID_CARD_UPDATED"
+    | "ACCOUNT_LINKED"
+    | "ACCOUNT_UNLINKED"
+    | "CADET_NUMBER_REASSIGNED";
   title: string;
   description: string;
   unitInfo?: string;
@@ -335,6 +343,9 @@ export interface PublicCadetVerificationRecord {
   cadetNumber: string;
   officialCadetNumber?: string;
   currentProfileCadetNumber?: string;
+  idCardNumber?: string;
+  idCardUpdatedAt?: string;
+  idCardUpdatedBy?: string;
   fullNameEnglish: string;
   fullNameBangla?: string;
   photoUrl?: string;

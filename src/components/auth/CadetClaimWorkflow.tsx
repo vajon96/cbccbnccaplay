@@ -9,9 +9,11 @@ import {
   Mail,
   Info,
   Clock,
-  Lock,
   Camera,
+  Database,
+  RefreshCw,
 } from "lucide-react";
+import { loadLocalCadetStore } from "../../services/cadetLocalStore";
 import {
   searchCentralCadetsMasked,
   submitCadetRecordClaim,
@@ -58,6 +60,18 @@ export function CadetClaimWorkflow({
   const [selectedRecord, setSelectedRecord] = useState<MaskedCadetSearchResult | null>(
     initialSelectedRecord
   );
+  const [searchSource, setSearchSource] = useState<"local_store" | "live_api">("local_store");
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [isOutdated, setIsOutdated] = useState(false);
+
+  useEffect(() => {
+    void loadLocalCadetStore(false)
+      .then((store) => {
+        setLastSyncedAt(store.metadata.lastSyncedAt);
+        setIsOutdated(store.isOutdated);
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (initialSelectedRecord) {
@@ -84,8 +98,7 @@ export function CadetClaimWorkflow({
   const [submitError, setSubmitError] = useState("");
   const [submittedClaim, setSubmittedClaim] = useState<CadetClaimRequest | null>(null);
 
-  const handleSearch = async (e?: FormEvent) => {
-    e?.preventDefault();
+  const executeSearch = async (preferLive = false) => {
     if (!queryText.trim() || queryText.trim().length < 2) {
       setSearchError(
         lang === "bn"
@@ -104,9 +117,13 @@ export function CadetClaimWorkflow({
         searchBy,
         batch: batchFilter.trim() || undefined,
         accountType: claimType,
+        preferLive,
       });
       setResults(res.results);
       setAmbiguousMultiple(res.ambiguousMultiple);
+      if (res.source) setSearchSource(res.source);
+      if (res.lastSyncedAt) setLastSyncedAt(res.lastSyncedAt);
+      if (typeof res.isOutdated === "boolean") setIsOutdated(res.isOutdated);
       if (res.results.length === 1) {
         setSelectedRecord(res.results[0]);
       }
@@ -115,6 +132,11 @@ export function CadetClaimWorkflow({
     } finally {
       setSearching(false);
     }
+  };
+
+  const handleSearch = async (e?: FormEvent) => {
+    e?.preventDefault();
+    await executeSearch(false);
   };
 
   const handleSubmitClaim = async (e: FormEvent) => {
@@ -214,14 +236,33 @@ export function CadetClaimWorkflow({
 
       {/* Search Form */}
       <form onSubmit={handleSearch} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#002147] flex items-center gap-1.5">
             <Search size={14} className="text-[#C5A059]" />
             Find My Existing Cadet Record
           </h3>
-          <span className="text-[10px] font-mono text-slate-500 flex items-center gap-1">
-            <Lock size={11} /> Masked Non-PII Search
-          </span>
+          <div className="flex flex-wrap items-center gap-2 text-[10px]">
+            <span className="font-mono text-slate-600 flex items-center gap-1">
+              <Database size={11} className="text-[#C5A059]" />
+              {searchSource === "live_api" ? "Live Refresh" : "Local Store"}
+              {lastSyncedAt ? ` (${new Date(lastSyncedAt).toLocaleDateString()})` : ""}
+            </span>
+            {isOutdated && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                Stale Snapshot
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => void executeSearch(true)}
+              disabled={searching}
+              title="Authorized manual refresh from live database"
+              className="px-2 py-0.5 rounded bg-white border border-slate-300 hover:border-[#002147] text-[#002147] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw size={10} className={searching ? "animate-spin" : ""} />
+              Refresh
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-3 gap-1.5 p-1 bg-white rounded-xl border border-slate-200">

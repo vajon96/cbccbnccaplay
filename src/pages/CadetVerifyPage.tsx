@@ -15,8 +15,12 @@ import {
   ArrowLeft,
   Calendar,
   Lock,
+  Database,
+  RefreshCw,
+  AlertTriangle,
 } from "lucide-react";
-import { verifyPublicCadet } from "../services/cadetSystemService";
+import { verifyPublicCadetWithMeta } from "../services/cadetSystemService";
+import { loadLocalCadetStore } from "../services/cadetLocalStore";
 import { PublicCadetVerificationRecord } from "../types/cadetProfile";
 import { appRouteUrl, resolveMediaUrl } from "../lib/api";
 import { useDocumentMeta } from "../hooks/useDocumentMeta";
@@ -26,8 +30,13 @@ export function CadetVerifyPage() {
   const navigate = useNavigate();
   const [searchInput, setSearchInput] = useState(queryId || "");
   const [loading, setLoading] = useState(Boolean(queryId));
+  const [refreshingLive, setRefreshingLive] = useState(false);
   const [searched, setSearched] = useState(Boolean(queryId));
   const [cadet, setCadet] = useState<PublicCadetVerificationRecord | null>(null);
+  const [dataSource, setDataSource] = useState<"local_store" | "live_api" | "firestore">("local_store");
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [isOutdated, setIsOutdated] = useState(false);
+  const [outdatedReason, setOutdatedReason] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [photoLoadFailed, setPhotoLoadFailed] = useState(false);
 
@@ -39,24 +48,43 @@ export function CadetVerifyPage() {
       "Public verification portal for authorized Cox's Bazar City College BNCC Cadet credentials.",
   });
 
-  const runSearch = async (q: string) => {
+  useEffect(() => {
+    void loadLocalCadetStore(false)
+      .then((store) => {
+        setLastSyncedAt(store.metadata.lastSyncedAt);
+        setIsOutdated(store.isOutdated);
+        setOutdatedReason(store.outdatedReason);
+      })
+      .catch(() => {});
+  }, []);
+
+  const runSearch = async (q: string, preferLive = false) => {
     const clean = q.trim();
     if (!clean) return;
-    setLoading(true);
+    if (preferLive) {
+      setRefreshingLive(true);
+    } else {
+      setLoading(true);
+    }
     setSearched(true);
     setPhotoLoadFailed(false);
     try {
-      const result = await verifyPublicCadet(clean);
-      setCadet(result);
+      const result = await verifyPublicCadetWithMeta(clean, { preferLive });
+      setCadet(result.cadet);
+      setDataSource(result.source);
+      setLastSyncedAt(result.lastSyncedAt);
+      setIsOutdated(result.isOutdated);
+      setOutdatedReason(result.outdatedReason);
     } finally {
       setLoading(false);
+      setRefreshingLive(false);
     }
   };
 
   useEffect(() => {
     if (queryId) {
       setSearchInput(queryId);
-      void runSearch(queryId);
+      void runSearch(queryId, false);
     }
   }, [queryId]);
 
@@ -65,7 +93,7 @@ export function CadetVerifyPage() {
     const clean = searchInput.trim();
     if (!clean) return;
     if (clean === queryId) {
-      void runSearch(clean);
+      void runSearch(clean, false);
       return;
     }
     navigate(`/verify-cadet/${encodeURIComponent(clean)}`);
@@ -124,7 +152,7 @@ export function CadetVerifyPage() {
               Verify BNCC Cadet Credential
             </h1>
             <p className="text-xs sm:text-sm text-slate-300 max-w-2xl">
-              Enter an Official Cadet Number (e.g., <span className="font-mono text-[#C5A059]">23154352</span>) or Public Verification ID to confirm institutional status. Private personal details are strictly protected.
+              Enter an Official Cadet Number (e.g., <span className="font-mono text-[#C5A059]">23154352</span>), Ex-Cadet Number, or Public Verification ID to confirm institutional status. Private personal details are strictly protected.
             </p>
           </div>
 
@@ -151,6 +179,49 @@ export function CadetVerifyPage() {
               <span>Verify Record</span>
             </button>
           </form>
+
+          {/* Local Store Sync Status & Authorized Manual Refresh Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/10 text-[11px]">
+            <div className="flex flex-wrap items-center gap-2 text-slate-300">
+              <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/10 font-bold text-white">
+                <Database size={12} className="text-[#C5A059]" />
+                {dataSource === "local_store"
+                  ? "Local Synchronized Store"
+                  : dataSource === "firestore"
+                  ? "Live Firestore Refresh"
+                  : "Live Server Refresh"}
+              </span>
+              {lastSyncedAt && (
+                <span className="text-slate-300">
+                  Last Sync:{" "}
+                  <strong className="text-white">
+                    {new Date(lastSyncedAt).toLocaleString()}
+                  </strong>
+                </span>
+              )}
+              {isOutdated && (
+                <span
+                  title={outdatedReason || "Local snapshot may be outdated"}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 text-amber-200 border border-amber-400/30 font-semibold"
+                >
+                  <AlertTriangle size={11} />
+                  May be outdated
+                </span>
+              )}
+            </div>
+
+            {searchInput.trim() && (
+              <button
+                type="button"
+                disabled={refreshingLive || loading}
+                onClick={() => void runSearch(searchInput, true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[#C5A059] font-bold cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw size={12} className={refreshingLive ? "animate-spin" : ""} />
+                <span>{refreshingLive ? "Refreshing..." : "Authorized Refresh"}</span>
+              </button>
+            )}
+          </div>
         </section>
 
         {/* Results */}
@@ -158,7 +229,7 @@ export function CadetVerifyPage() {
           <div className="bg-white rounded-2xl border border-slate-200 p-12 flex flex-col items-center justify-center gap-3">
             <Loader2 className="w-8 h-8 text-[#002147] animate-spin" />
             <p className="text-xs font-bold uppercase tracking-widest text-slate-500">
-              Querying Official BNCC Registry...
+              Querying Synchronized BNCC Registry...
             </p>
           </div>
         ) : searched && !cadet ? (

@@ -21,6 +21,10 @@ import {
   ArrowRight,
   Check,
   RefreshCw,
+  Camera,
+  CreditCard,
+  Trash2,
+  UserX,
 } from "lucide-react";
 import {
   AdminAuditLogRecord,
@@ -32,6 +36,7 @@ import {
   DynamicProfileBundle,
   UserAccountRecord,
 } from "../../types/cadetProfile";
+import type { DeletionOperationMode } from "../../types/centralCadet";
 import {
   addCadetAchievement,
   addCadetCertificate,
@@ -53,12 +58,17 @@ import {
   verifyCadetCertificate,
 } from "../../services/cadetSystemService";
 import { resolveMediaUrl } from "../../lib/api";
+import { getSession } from "../../lib/auth";
+import { RecordDeletionModal } from "./RecordDeletionModal";
+import { IdentityCorrectionTab } from "./IdentityCorrectionTab";
 
 interface CadetManagementWorkspaceProps {
   onNotify?: (type: "success" | "error", text: string) => void;
+  canPermanentDelete?: boolean;
+  currentActorUid?: string;
 }
 
-type WorkspaceSubTab = "designate" | "directory" | "org-config" | "audit";
+type WorkspaceSubTab = "designate" | "directory" | "id-correction" | "org-config" | "audit";
 type DetailActionTab =
   | "lifecycle"
   | "promote"
@@ -102,13 +112,29 @@ function statusBadgeClass(status: string) {
   }
 }
 
-export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> = ({ onNotify }) => {
+export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> = ({
+  onNotify,
+  canPermanentDelete,
+  currentActorUid,
+}) => {
+  const sess = getSession();
+  const effectiveActorUid = currentActorUid || sess?.uid || sess?.id || "";
+  const effectiveCanPermanentDelete =
+    typeof canPermanentDelete === "boolean"
+      ? canPermanentDelete
+      : sess?.role === "super_admin" || Boolean(sess?.permissions?.canDelete);
+
   const [subTab, setSubTab] = useState<WorkspaceSubTab>("designate");
   const [loading, setLoading] = useState(true);
   const [users, setUsers] = useState<UserAccountRecord[]>([]);
   const [cadets, setCadets] = useState<CadetProfileRecord[]>([]);
   const [orgConfig, setOrgConfig] = useState<CadetOrgConfig>(DEFAULT_CADET_ORG_CONFIG);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogRecord[]>([]);
+  const [deletionTarget, setDeletionTarget] = useState<{
+    userId: string;
+    initialMode: DeletionOperationMode;
+    label: string;
+  } | null>(null);
 
   // Sub-tab 1: Manage Cadet Designation state
   const [userSearch, setUserSearch] = useState("");
@@ -703,6 +729,7 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
           {[
             { id: "designate", label: "Manage Cadet Designation", icon: UserCheck },
             { id: "directory", label: `Cadet Directory & Records (${cadets.length})`, icon: Users },
+            { id: "id-correction", label: "ID & Number Correction", icon: CreditCard },
             { id: "org-config", label: "Organizational Lists", icon: SlidersHorizontal },
             { id: "audit", label: "Admin Audit Logs", icon: History },
           ].map((tab) => {
@@ -1371,57 +1398,109 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10">
-                    {filteredCadets.map((c) => (
-                      <tr key={c.userId} className="hover:bg-white/[0.03]">
-                        <td className="px-4 py-3">
-                          <p className="font-bold text-white">{c.fullNameEnglish}</p>
-                          <p className="text-[11px] text-slate-400">{c.institution}</p>
-                        </td>
-                        <td className="px-4 py-3 font-mono">
-                          <p className="text-[#C5A059] font-bold">
-                            {c.currentProfileCadetNumber || c.cadetNumber}
-                          </p>
-                          {c.officialCadetNumber &&
-                            c.officialCadetNumber !== (c.currentProfileCadetNumber || c.cadetNumber) && (
-                              <p className="text-[10px] text-emerald-300">
-                                Official: {c.officialCadetNumber}
-                              </p>
+                    {filteredCadets.map((c) => {
+                      const thumbUrl = c.currentPhotoUrl || c.photoUrl || c.originalPhotoUrl || "";
+                      return (
+                        <tr key={c.userId} className="hover:bg-white/[0.03]">
+                          <td className="px-4 py-3">
+                            <div className="flex items-center gap-3">
+                              <div className="w-9 h-9 rounded-lg bg-[#020B18] border border-white/15 overflow-hidden flex items-center justify-center shrink-0 text-[11px] font-bold text-[#C5A059]">
+                                {thumbUrl ? (
+                                  <img
+                                    src={resolveMediaUrl(thumbUrl)}
+                                    alt={c.fullNameEnglish}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  (c.fullNameEnglish || "C").trim().charAt(0).toUpperCase()
+                                )}
+                              </div>
+                              <div>
+                                <p className="font-bold text-white">{c.fullNameEnglish}</p>
+                                <p className="text-[11px] text-slate-400">{c.institution}</p>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 font-mono">
+                            <p className="text-[#C5A059] font-bold">
+                              {c.currentProfileCadetNumber || c.cadetNumber}
+                            </p>
+                            {c.officialCadetNumber &&
+                              c.officialCadetNumber !== (c.currentProfileCadetNumber || c.cadetNumber) && (
+                                <p className="text-[10px] text-emerald-300">
+                                  Official: {c.officialCadetNumber}
+                                </p>
+                              )}
+                            {c.idCardNumber && (
+                              <p className="text-[10px] text-sky-300">ID Card: {c.idCardNumber}</p>
                             )}
-                          <p className="text-[10px] text-slate-400">{c.permanentUserId}</p>
-                        </td>
-                        <td className="px-4 py-3">
-                          <p className="font-bold text-white">{c.currentRank}</p>
-                          <p className="text-[11px] text-slate-400">
-                            {c.wing} · {c.battalion}
-                          </p>
-                        </td>
-                        <td className="px-4 py-3">
-                          <span
-                            className={`px-2.5 py-1 rounded text-[10px] font-bold border ${statusBadgeClass(
-                              c.cadetStatus
-                            )}`}
-                          >
-                            {c.cadetStatus}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3 text-right space-x-2 whitespace-nowrap">
-                          <button
-                            type="button"
-                            onClick={() => void openCadetDetail(c.userId)}
-                            className="px-3 py-1.5 rounded-lg bg-[#C5A059] text-[#002147] font-extrabold text-[11px] cursor-pointer"
-                          >
-                            Manage
-                          </button>
-                          <Link
-                            to={`/profile/${encodeURIComponent(c.userId)}`}
-                            target="_blank"
-                            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 text-white font-bold text-[11px]"
-                          >
-                            Profile <ExternalLink size={11} />
-                          </Link>
-                        </td>
-                      </tr>
-                    ))}
+                            <p className="text-[10px] text-slate-400">{c.permanentUserId}</p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <p className="font-bold text-white">{c.currentRank}</p>
+                            <p className="text-[11px] text-slate-400">
+                              {c.wing} · {c.battalion}
+                            </p>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`px-2.5 py-1 rounded text-[10px] font-bold border ${statusBadgeClass(
+                                c.cadetStatus
+                              )}`}
+                            >
+                              {c.cadetStatus}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => void openCadetDetail(c.userId)}
+                              className="px-3 py-1.5 rounded-lg bg-[#C5A059] text-[#002147] font-extrabold text-[11px] cursor-pointer"
+                            >
+                              Manage
+                            </button>
+                            <Link
+                              to={`/profile/${encodeURIComponent(c.userId)}`}
+                              target="_blank"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/10 text-white font-bold text-[11px]"
+                            >
+                              Profile <ExternalLink size={11} />
+                            </Link>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeletionTarget({
+                                  userId: c.userId,
+                                  initialMode: "DELETE_USER_ACCOUNT",
+                                  label: `${c.fullNameEnglish} (${c.cadetNumber})`,
+                                })
+                              }
+                              title="Delete User Account"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 font-bold text-[11px] cursor-pointer"
+                            >
+                              <UserX size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setDeletionTarget({
+                                  userId: c.userId,
+                                  initialMode: effectiveCanPermanentDelete
+                                    ? "PERMANENT_DELETE_RECORD"
+                                    : "DELETE_USER_ACCOUNT",
+                                  label: `${c.fullNameEnglish} (${c.cadetNumber})`,
+                                })
+                              }
+                              title="Delete Cadet Record Options"
+                              className="inline-flex items-center gap-1 px-2 py-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/30 font-bold text-[11px] cursor-pointer"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1439,7 +1518,8 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-white/10 pb-4">
                 <div>
                   <p className="text-[11px] font-mono text-[#C5A059]">
-                    Profile No: {activeBundle.cadetProfile.currentProfileCadetNumber || activeBundle.cadetProfile.cadetNumber} · Official Historical No: {activeBundle.cadetProfile.officialCadetNumber || activeBundle.cadetProfile.cadetNumber} (READ ONLY) · {activeBundle.user.permanentUserId}
+                    Profile No: {activeBundle.cadetProfile.currentProfileCadetNumber || activeBundle.cadetProfile.cadetNumber} · Official Historical No: {activeBundle.cadetProfile.officialCadetNumber || activeBundle.cadetProfile.cadetNumber} (READ ONLY)
+                    {activeBundle.cadetProfile.idCardNumber ? ` · ID Card: ${activeBundle.cadetProfile.idCardNumber}` : ""} · {activeBundle.user.permanentUserId}
                   </p>
                   <h3 className="text-lg font-extrabold text-white">
                     {activeBundle.cadetProfile.fullNameEnglish} ({activeBundle.cadetProfile.currentRank})
@@ -1460,8 +1540,122 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                   >
                     Open Full Cadet Profile <ExternalLink size={13} />
                   </Link>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDeletionTarget({
+                        userId: activeBundle.user.uid,
+                        initialMode: "DELETE_USER_ACCOUNT",
+                        label: `${activeBundle.cadetProfile?.fullNameEnglish} (${activeBundle.cadetProfile?.cadetNumber})`,
+                      })
+                    }
+                    className="px-3 py-2 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/35 text-xs font-bold text-amber-200 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <UserX size={13} /> Delete User Account
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDeletionTarget({
+                        userId: activeBundle.user.uid,
+                        initialMode: effectiveCanPermanentDelete
+                          ? "PERMANENT_DELETE_RECORD"
+                          : "DELETE_USER_ACCOUNT",
+                        label: `${activeBundle.cadetProfile?.fullNameEnglish} (${activeBundle.cadetProfile?.cadetNumber})`,
+                      })
+                    }
+                    className="px-3 py-2 rounded-xl bg-rose-600/25 hover:bg-rose-600 border border-rose-500/40 text-xs font-bold text-rose-200 hover:text-white flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Trash2 size={13} /> Delete Complete Record
+                  </button>
                 </div>
               </div>
+
+              {/* Dual-Photo Integrity Comparison + Photo Change History Summary */}
+              {(() => {
+                const origPhoto =
+                  activeBundle.cadetProfile.originalPhotoUrl ||
+                  activeBundle.historicalRecord?.originalPhotoUrl ||
+                  activeBundle.historicalRecord?.profilePhotoUrl ||
+                  "";
+                const currPhoto =
+                  activeBundle.cadetProfile.currentPhotoUrl ||
+                  activeBundle.cadetProfile.photoUrl ||
+                  origPhoto;
+                const photoHist = activeBundle.photoHistory || [];
+                return (
+                  <div className="bg-[#020B18] border border-white/10 rounded-xl p-4 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-bold text-[#C5A059] flex items-center gap-1.5">
+                        <Camera size={14} /> Dual-Photo Integrity: Original Historical vs. Current Profile Photo
+                      </p>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {photoHist.length} photo version entry(s)
+                      </span>
+                    </div>
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      <div className="p-3 rounded-xl bg-[#061830] border border-emerald-500/25 flex items-center gap-3">
+                        <div className="w-14 h-14 rounded-xl bg-[#020B18] border border-emerald-400/30 overflow-hidden flex items-center justify-center shrink-0 text-slate-500 text-[10px] font-bold">
+                          {origPhoto ? (
+                            <img
+                              src={resolveMediaUrl(origPhoto)}
+                              alt="Original Historical"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            "None"
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold uppercase text-emerald-300">
+                            Original Historical Photo (Preserved)
+                          </p>
+                          <p className="text-[11px] text-slate-400 break-all mt-0.5 line-clamp-2">
+                            {origPhoto || "No Historical Photo Provided"}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl bg-[#061830] border border-[#C5A059]/30 flex items-center gap-3">
+                        <div className="w-14 h-14 rounded-xl bg-[#020B18] border border-[#C5A059]/40 overflow-hidden flex items-center justify-center shrink-0 text-slate-500 text-[10px] font-bold">
+                          {currPhoto ? (
+                            <img
+                              src={resolveMediaUrl(currPhoto)}
+                              alt="Current Profile"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            "None"
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[10px] font-bold uppercase text-[#C5A059]">
+                            Current Active User Photo (v{activeBundle.cadetProfile.photoVersion || 1})
+                          </p>
+                          <p className="text-[11px] text-slate-400 break-all mt-0.5 line-clamp-2">
+                            {currPhoto || "No Current Profile Photo"}
+                          </p>
+                        </div>
+                      </div>
+                    </div>
+                    {photoHist.length > 0 && (
+                      <div className="space-y-1 max-h-28 overflow-y-auto pt-1 border-t border-white/10">
+                        {photoHist.slice(0, 5).map((ph) => (
+                          <div key={ph.id} className="flex flex-wrap justify-between gap-2 text-[10px] text-slate-300">
+                            <span>
+                              <strong className="text-white">{ph.photoType}</strong> v{ph.versionNumber || 1} · {ph.fileName} by {ph.uploadedByName}
+                            </span>
+                            <span className="font-mono text-slate-400">
+                              {new Date(ph.uploadedAt).toLocaleString()}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Detail Action Tabs */}
               <div className="flex flex-wrap gap-2">
@@ -2198,6 +2392,40 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
           )}
         </div>
       )}
+
+      {/* TAB 5: ID & NUMBER CORRECTION */}
+      {subTab === "id-correction" && (
+        <IdentityCorrectionTab
+          currentActorUid={effectiveActorUid}
+          onNotify={onNotify}
+          onChanged={loadAllData}
+        />
+      )}
+
+      <RecordDeletionModal
+        open={Boolean(deletionTarget)}
+        targetType="cadet_profile"
+        targetId={deletionTarget?.userId || ""}
+        initialMode={deletionTarget?.initialMode || "DELETE_USER_ACCOUNT"}
+        canPermanentDelete={effectiveCanPermanentDelete}
+        targetLabel={deletionTarget?.label}
+        onClose={() => setDeletionTarget(null)}
+        onDeleted={async (res) => {
+          setDeletionTarget(null);
+          if (activeBundle?.user?.uid === res.deletedUserId) {
+            setActiveBundle(null);
+          }
+          await loadAllData();
+          const msg =
+            res.operation === "PERMANENT_DELETE_RECORD"
+              ? `Permanently deleted Cadet record & linked account (Ref: ${res.deletionRefId}).`
+              : `Deleted Cadet login account while preserving Central historical record (Ref: ${res.deletionRefId}).`;
+          notify(
+            res.firestoreSyncWarning ? "error" : "success",
+            res.firestoreSyncWarning ? `${msg} Warning: ${res.firestoreSyncWarning}` : msg
+          );
+        }}
+      />
     </div>
   );
 };

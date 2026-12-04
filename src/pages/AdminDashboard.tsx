@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   Users,
   CheckCircle,
   Download,
   Trash2,
+  UserX,
   FileSpreadsheet,
   Archive,
   Shield,
@@ -100,7 +101,15 @@ import { AdmissionPortalWorkspace } from "../components/admin/AdmissionPortalWor
 import { AdmissionQrWorkspace } from "../components/admin/AdmissionQrWorkspace";
 import { CadetManagementWorkspace } from "../components/admin/CadetManagementWorkspace";
 import { CentralCadetDatabaseWorkspace } from "../components/admin/CentralCadetDatabaseWorkspace";
+import { LocalSyncManagerCard } from "../components/admin/LocalSyncManagerCard";
+import { RecordDeletionModal } from "../components/admin/RecordDeletionModal";
 import { adminFetchCentralOverview } from "../services/centralCadetService";
+import { listRegisteredUsersAndCadets } from "../services/cadetSystemService";
+import type {
+  DeletionExecutionResponse,
+  DeletionOperationMode,
+  DeletionTargetType,
+} from "../types/centralCadet";
 import {
   syncAllPortalDataToDatabase,
   getDatabaseCollectionCounts,
@@ -375,10 +384,17 @@ export function AdminDashboard() {
 
   // Firebase Auth UID-linked Users & Admissions
   const [usersList, setUsersList] = useState<any[]>([]);
+  const [serverMergedUsers, setServerMergedUsers] = useState<any[]>([]);
   const [admissionsList, setAdmissionsList] = useState<any[]>([]);
   const [userSearch, setUserSearch] = useState("");
   const [userRoleFilter, setUserRoleFilter] = useState("all");
   const [updatingUserUid, setUpdatingUserUid] = useState<string | null>(null);
+  const [deletionModalTarget, setDeletionModalTarget] = useState<{
+    targetType: DeletionTargetType;
+    targetId: string;
+    initialMode: DeletionOperationMode;
+    targetLabel?: string;
+  } | null>(null);
 
   const [savingWebsiteToggle, setSavingWebsiteToggle] = useState(false);
 
@@ -465,6 +481,55 @@ export function AdminDashboard() {
       void loadDatabaseStats();
     }
   };
+
+  const refreshMergedPortalUsers = useCallback(async () => {
+    try {
+      const { users } = await listRegisteredUsersAndCadets();
+      setServerMergedUsers(Array.isArray(users) ? users : []);
+    } catch {
+      // Non-blocking fallback to live Firestore usersList
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeModule === "users") {
+      void refreshMergedPortalUsers();
+    }
+  }, [activeModule, centralRefreshNonce, refreshMergedPortalUsers]);
+
+  const combinedUsersList = useMemo(() => {
+    const map = new Map<string, any>();
+    usersList.forEach((u) => {
+      const uid = String(u?.uid || u?.id || "").trim();
+      if (uid) map.set(uid, { ...u, uid });
+    });
+    serverMergedUsers.forEach((su) => {
+      const uid = String(su?.uid || "").trim();
+      if (!uid) return;
+      const prev = map.get(uid);
+      if (prev) {
+        map.set(uid, {
+          ...prev,
+          cadetNumber: prev.cadetNumber || su.cadetNumber || "",
+          officialCadetNumber: prev.officialCadetNumber || su.officialCadetNumber || "",
+          currentProfileCadetNumber: prev.currentProfileCadetNumber || su.currentProfileCadetNumber || "",
+          idCardNumber: prev.idCardNumber || su.idCardNumber || "",
+          cadetProfileId: prev.cadetProfileId || su.cadetProfileId || "",
+          cadetStatus: prev.cadetStatus || su.cadetStatus || "Standard User",
+          permanentUserId: prev.permanentUserId || su.permanentUserId || "",
+        });
+      } else {
+        map.set(uid, { ...su, id: uid });
+      }
+    });
+    return Array.from(map.values());
+  }, [usersList, serverMergedUsers]);
+
+  const canPermanentDelete =
+    adminSession?.role === "super_admin" || Boolean(adminSession?.permissions?.canDelete);
+  const currentActorUid = String(
+    adminSession?.uid || adminSession?.id || firebaseUser?.uid || ""
+  );
 
   useEffect(() => {
     const paramMod = searchParams.get("module");
@@ -2360,11 +2425,11 @@ export function AdminDashboard() {
                       <Users size={16} className="text-[#C5A059]" />
                       Registered Portal Users (Firebase Auth UID)
                       <span className="text-[11px] font-mono text-[#C5A059] bg-[#C5A059]/10 px-2 py-0.5 rounded-lg">
-                        {usersList.length}
+                        {combinedUsersList.length}
                       </span>
                     </h3>
                     <p className="text-xs text-slate-400">
-                      Live directory of users linked by Firebase Authentication UID with role-based access control
+                      Live directory of users linked by Firebase Authentication UID with role-based access control &amp; coordinated deletion
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -2372,7 +2437,7 @@ export function AdminDashboard() {
                       type="text"
                       value={userSearch}
                       onChange={(e) => setUserSearch(e.target.value)}
-                      placeholder="Search name, email, UID..."
+                      placeholder="Search name, email, Cadet/ID Card, UID..."
                       className="bg-[#020B18] border border-white/15 rounded-xl px-3 py-2 text-xs text-white placeholder-slate-500 outline-none focus:border-[#C5A059]"
                     />
                     <select
@@ -2390,7 +2455,7 @@ export function AdminDashboard() {
                   </div>
                 </div>
 
-                {usersList.length === 0 ? (
+                {combinedUsersList.length === 0 ? (
                   <p className="py-8 text-center text-xs text-slate-400">
                     {firebaseUser
                       ? "No UID-linked user profiles created yet. Users will appear here automatically upon Firebase Sign-In."
@@ -2403,14 +2468,14 @@ export function AdminDashboard() {
                         <tr className="bg-[#020B18] text-slate-400 border-b border-white/10">
                           <th className="py-3 px-4 font-bold uppercase">User / UID</th>
                           <th className="py-3 px-4 font-bold uppercase">Email</th>
-                          <th className="py-3 px-4 font-bold uppercase">Cadet / App ID</th>
+                          <th className="py-3 px-4 font-bold uppercase">Cadet / ID Card / App</th>
                           <th className="py-3 px-4 font-bold uppercase">Role</th>
                           <th className="py-3 px-4 font-bold uppercase">Status</th>
                           <th className="py-3 px-4 font-bold uppercase text-right">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-white/10">
-                        {usersList
+                        {combinedUsersList
                           .filter((u) => {
                             if (userRoleFilter !== "all" && u.role !== userRoleFilter) return false;
                             if (!userSearch.trim()) return true;
@@ -2419,7 +2484,11 @@ export function AdminDashboard() {
                               String(u.displayName || "").toLowerCase().includes(q) ||
                               String(u.email || "").toLowerCase().includes(q) ||
                               String(u.uid || u.id || "").toLowerCase().includes(q) ||
-                              String(u.applicantId || u.registrationNumber || "").toLowerCase().includes(q)
+                              String(u.applicantId || u.registrationNumber || "").toLowerCase().includes(q) ||
+                              String(u.cadetNumber || "").toLowerCase().includes(q) ||
+                              String(u.officialCadetNumber || "").toLowerCase().includes(q) ||
+                              String(u.currentProfileCadetNumber || "").toLowerCase().includes(q) ||
+                              String(u.idCardNumber || "").toLowerCase().includes(q)
                             );
                           })
                           .map((u) => {
@@ -2429,6 +2498,13 @@ export function AdminDashboard() {
                               adminSession?.role === "super_admin" ||
                               (adminSession?.role === "admin" && !isTargetSuper);
                             const isActiveAccount = u.accountStatus !== "Suspended" && u.isActive !== false;
+                            const primaryCadetNo =
+                              u.currentProfileCadetNumber ||
+                              u.cadetNumber ||
+                              u.officialCadetNumber ||
+                              u.registrationNumber ||
+                              u.applicantId ||
+                              "—";
                             return (
                               <tr key={uid} className="hover:bg-white/[0.03]">
                                 <td className="py-3 px-4">
@@ -2439,7 +2515,12 @@ export function AdminDashboard() {
                                 </td>
                                 <td className="py-3 px-4 font-mono text-slate-300">{u.email || "—"}</td>
                                 <td className="py-3 px-4 font-mono text-[#C5A059]">
-                                  {u.registrationNumber || u.applicantId || "—"}
+                                  <div>{primaryCadetNo}</div>
+                                  {u.idCardNumber && (
+                                    <div className="text-[10px] text-cyan-300 font-mono">
+                                      ID Card: {u.idCardNumber}
+                                    </div>
+                                  )}
                                 </td>
                                 <td className="py-3 px-4">
                                   {canModifyUser && !isTargetSuper ? (
@@ -2475,22 +2556,64 @@ export function AdminDashboard() {
                                 </td>
                                 <td className="py-3 px-4 text-right">
                                   {canModifyUser && !isTargetSuper ? (
-                                    <button
-                                      type="button"
-                                      disabled={updatingUserUid === uid}
-                                      onClick={() => void handleToggleUserAccountStatus(u)}
-                                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
-                                        isActiveAccount
-                                          ? "bg-rose-500/15 hover:bg-rose-600 text-rose-200 hover:text-white"
-                                          : "bg-emerald-500/15 hover:bg-emerald-600 text-emerald-200 hover:text-white"
-                                      }`}
-                                    >
-                                      {updatingUserUid === uid
-                                        ? "Saving..."
-                                        : isActiveAccount
-                                        ? "Suspend"
-                                        : "Activate"}
-                                    </button>
+                                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                      <button
+                                        type="button"
+                                        disabled={updatingUserUid === uid}
+                                        onClick={() => void handleToggleUserAccountStatus(u)}
+                                        className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer disabled:opacity-50 ${
+                                          isActiveAccount
+                                            ? "bg-amber-500/15 hover:bg-amber-600 text-amber-200 hover:text-white"
+                                            : "bg-emerald-500/15 hover:bg-emerald-600 text-emerald-200 hover:text-white"
+                                        }`}
+                                      >
+                                        {updatingUserUid === uid
+                                          ? "Saving..."
+                                          : isActiveAccount
+                                          ? "Suspend"
+                                          : "Activate"}
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          setDeletionModalTarget({
+                                            targetType:
+                                              u.cadetNumber || u.cadetProfileId
+                                                ? "cadet_profile"
+                                                : "user",
+                                            targetId: uid,
+                                            initialMode: "DELETE_USER_ACCOUNT",
+                                            targetLabel: `${u.displayName || "BNCC User"} (${u.email || uid})`,
+                                          })
+                                        }
+                                        title="Operation A: Delete User Account & Preserve Central Historical Record"
+                                        className="px-2 py-1 rounded-lg bg-amber-600/20 hover:bg-amber-600 text-amber-200 hover:text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <UserX size={12} />
+                                        Delete Account
+                                      </button>
+                                      {canPermanentDelete && (
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            setDeletionModalTarget({
+                                              targetType:
+                                                u.cadetNumber || u.cadetProfileId
+                                                  ? "cadet_profile"
+                                                  : "user",
+                                              targetId: uid,
+                                              initialMode: "PERMANENT_DELETE_RECORD",
+                                              targetLabel: `${u.displayName || "BNCC User"} (${u.email || uid})`,
+                                            })
+                                          }
+                                          title="Operation B: Permanently Delete Complete Record & Historical Archive"
+                                          className="px-2 py-1 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-200 hover:text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                        >
+                                          <Trash2 size={12} />
+                                          Delete Record
+                                        </button>
+                                      )}
+                                    </div>
                                   ) : (
                                     <span className="text-[11px] text-slate-500">Protected</span>
                                   )}
@@ -2513,17 +2636,29 @@ export function AdminDashboard() {
 
           {/* MODULE 4B: CADET MANAGEMENT & DESIGNATION */}
           {activeModule === "cadets" && (
-            <CadetManagementWorkspace onNotify={handleWorkspaceNotify} />
+            <CadetManagementWorkspace
+              onNotify={handleWorkspaceNotify}
+              canPermanentDelete={canPermanentDelete}
+              currentActorUid={currentActorUid}
+            />
           )}
 
           {/* MODULE 4C: CENTRAL CADET DATABASE & CLAIM VERIFICATION */}
           {activeModule === "central-cadets" && (
-            <CentralCadetDatabaseWorkspace
-              onNotify={handleWorkspaceNotify}
-              onPendingClaimsCountChange={setPendingCentralClaimsCount}
-              onRequireReauth={handleRequireCentralReauth}
-              refreshTrigger={centralRefreshNonce}
-            />
+            authLoading ? (
+              <div className="bg-[#061830] border border-white/10 rounded-2xl p-10 flex items-center justify-center gap-3 text-slate-300 text-xs font-bold">
+                <Loader2 className="w-4 h-4 animate-spin text-[#C5A059]" />
+                <span>Verifying admin session &amp; loading Central Cadet Database...</span>
+              </div>
+            ) : (
+              <CentralCadetDatabaseWorkspace
+                onNotify={handleWorkspaceNotify}
+                onPendingClaimsCountChange={setPendingCentralClaimsCount}
+                onRequireReauth={handleRequireCentralReauth}
+                refreshTrigger={centralRefreshNonce + (firebaseUser?.uid ? 1000 : 0)}
+                canPermanentDelete={canPermanentDelete}
+              />
+            )
           )}
 
           {/* MODULE 5: MEDIA MANAGEMENT */}
@@ -2847,6 +2982,7 @@ export function AdminDashboard() {
                   ? l.timestamp.toDate().toISOString()
                   : new Date().toISOString(),
                 actorName: l.actorId,
+                source: "firestore" as const,
                 severity:
                   l.type?.includes("DELETE") ||
                   l.type?.includes("REJECT") ||
@@ -2995,6 +3131,8 @@ export function AdminDashboard() {
                   )}
                 </div>
               </div>
+              {/* Local JSON Data Store & Firestore Synchronization */}
+              <LocalSyncManagerCard onNotify={handleWorkspaceNotify} />
             </div>
           )}
 
@@ -3449,6 +3587,35 @@ export function AdminDashboard() {
           </div>
         </div>
       )}
+      <RecordDeletionModal
+        open={Boolean(deletionModalTarget)}
+        targetType={deletionModalTarget?.targetType || "user"}
+        targetId={deletionModalTarget?.targetId || ""}
+        initialMode={deletionModalTarget?.initialMode || "DELETE_USER_ACCOUNT"}
+        canPermanentDelete={canPermanentDelete}
+        targetLabel={deletionModalTarget?.targetLabel}
+        onClose={() => setDeletionModalTarget(null)}
+        onDeleted={async (res: DeletionExecutionResponse) => {
+          const removedUid = res.deletedUserId || deletionModalTarget?.targetId;
+          if (removedUid) {
+            setUsersList((prev) =>
+              prev.filter((row) => (row.uid || row.id) !== removedUid)
+            );
+            setServerMergedUsers((prev) =>
+              prev.filter((row) => row.uid !== removedUid)
+            );
+          }
+          setDeletionModalTarget(null);
+          setCentralRefreshNonce((n) => n + 1);
+          await refreshMergedPortalUsers();
+          showToast(
+            `${res.message || "Coordinated deletion completed."} (Ref: ${res.deletionRefId})${
+              res.firestoreSyncWarning ? ` — Note: ${res.firestoreSyncWarning}` : ""
+            }`,
+            res.firestoreSyncWarning ? "error" : "success"
+          );
+        }}
+      />
     </div>
   );
 }

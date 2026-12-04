@@ -82,6 +82,9 @@ export interface CentralCadetRecord {
   claimedByUserId: string | null;
   claimedByPermanentUserId: string | null;
   linkedCadetProfileId: string | null;
+  idCardNumber?: string;
+  idCardUpdatedAt?: string;
+  idCardUpdatedBy?: string;
   claimedAt: string | null;
   claimApprovedBy: string | null;
   claimApprovedByName: string | null;
@@ -282,6 +285,13 @@ export interface CadetRecordHistoryEntry {
     | "PHOTO_REVIEWED"
     | "PHOTO_RESTORED"
     | "CADET_NUMBER_CHANGED"
+    | "CADET_NUMBER_REASSIGNED"
+    | "HISTORICAL_NUMBER_CORRECTED"
+    | "ID_CARD_UPDATED"
+    | "IDENTITY_CORRECTION_REQUESTED"
+    | "IDENTITY_CORRECTION_APPROVED"
+    | "IDENTITY_CORRECTION_REJECTED"
+    | "ACCOUNT_LINKED"
     | "ACCOUNT_UNLINKED";
   actorUid: string;
   actorName: string;
@@ -299,10 +309,138 @@ export interface CadetNumberHistoryEntry {
   officialCadetNumber: string;
   previousProfileCadetNumber: string;
   newProfileCadetNumber: string;
+  previousIdCardNumber?: string;
+  newIdCardNumber?: string;
+  previousUserId?: string;
+  newUserId?: string;
+  actionType?:
+    | "PROFILE_NUMBER_UPDATE"
+    | "ID_CARD_UPDATE"
+    | "ACCOUNT_UNLINK"
+    | "ACCOUNT_LINK"
+    | "NUMBER_REASSIGNMENT"
+    | "HISTORICAL_NUMBER_CORRECTION";
+  evidenceRef?: string;
+  approvalStatus?: "DIRECT" | "PENDING_SECOND_APPROVAL" | "APPROVED" | "REJECTED";
+  approvedBy?: string;
+  approvedByUid?: string;
+  approvedAt?: string;
   changeReason: string;
   changedBy: string;
   changedByUid: string;
   changedAt: string;
+}
+
+export type DeletionTargetType = "user" | "cadet_profile" | "central_record";
+export type DeletionOperationMode = "DELETE_USER_ACCOUNT" | "PERMANENT_DELETE_RECORD";
+
+export interface DeletionPreviewResponse {
+  targetType: DeletionTargetType;
+  targetId: string;
+  cadetName: string;
+  email?: string;
+  userId?: string | null;
+  permanentUserId?: string | null;
+  centralRecordId?: string | null;
+  officialCadetNumber: string;
+  currentProfileCadetNumber: string;
+  idCardNumber?: string;
+  accountStatus: string;
+  linkedProfileStatus: string;
+  associatedPhotoCount: number;
+  userUploadedPhotoCount: number;
+  originalHistoricalPhotoPresent: boolean;
+  dependentCounts: {
+    cadetProfiles: number;
+    claimRequests: number;
+    profileLinks: number;
+    numberHistory: number;
+    serviceRecords: number;
+    trainingRecords: number;
+    attendance: number;
+    certificates: number;
+    achievements: number;
+    documents: number;
+    activities: number;
+    applicants: number;
+  };
+  canDeleteUserAccount: boolean;
+  canPermanentDelete: boolean;
+  isProtectedAdmin?: boolean;
+  protectionReason?: string;
+  deletionCategoriesAccountOnly: string[];
+  deletionCategoriesPermanent: string[];
+}
+
+export interface DeletionExecutionResponse {
+  success: boolean;
+  operation: DeletionOperationMode;
+  deletionRefId: string;
+  deletedUserId?: string | null;
+  deletedCentralRecordId?: string | null;
+  unlinkedCentralRecordId?: string | null;
+  deletedEmail?: string | null;
+  removedCategories: string[];
+  removedCounts: Record<string, number>;
+  deletedFilesCount: number;
+  historicalRecordPreserved: boolean;
+  auditRecord?: AdminDeletionAuditRecord;
+  firestoreSyncWarning?: string;
+  message: string;
+}
+
+export interface AdminDeletionAuditRecord {
+  id: string;
+  deletionRefId: string;
+  operation: DeletionOperationMode;
+  targetType: DeletionTargetType;
+  actorUid: string;
+  actorRole: string;
+  timestamp: string;
+  removedCountsSummary: Record<string, number>;
+}
+
+export type IdentityCorrectionRequestType = "REASSIGN_NUMBER" | "HISTORICAL_NUMBER_EDIT";
+export type IdentityCorrectionRequestStatus = "PENDING_SECOND_APPROVAL" | "APPROVED" | "REJECTED";
+
+export interface CadetIdentityCorrectionRequest {
+  id: string;
+  requestType: IdentityCorrectionRequestType;
+  status: IdentityCorrectionRequestStatus;
+  centralRecordId?: string;
+  previousCadetNumber: string;
+  newCadetNumber: string;
+  previousIdCardNumber?: string;
+  newIdCardNumber?: string;
+  previousUserId?: string;
+  previousUserName?: string;
+  newUserId?: string;
+  newUserName?: string;
+  reason: string;
+  evidenceRef?: string;
+  conflictFlags: string[];
+  requestedByUid: string;
+  requestedByName: string;
+  requestedByRole: string;
+  requestedAt: string;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  reviewNote?: string;
+}
+
+export interface IdentityCorrectionSearchResult {
+  cadetProfiles: any[];
+  centralRecords: CentralCadetRecord[];
+  users: any[];
+  pendingRequests: CadetIdentityCorrectionRequest[];
+  history: CadetNumberHistoryEntry[];
+  conflicts: Array<{
+    cadetNumber: string;
+    idCardNumber?: string;
+    issue: string;
+    affectedIds: string[];
+  }>;
 }
 
 export interface ExistingAccountMatchResponse {

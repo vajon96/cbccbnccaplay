@@ -1,0 +1,32 @@
+[
+  {
+    "id": "slog_1796387036431_0745e9",
+    "category": "CADET_IDENTIFY",
+    "type": "LOCAL_IDENTIFY_LOOKUP",
+    "details": "Cadet Identify lookup matched Sajon Dey (23154352) via local store.",
+    "cadetId": "CDR-2023-23154352",
+    "cadetNumber": "23154352",
+    "cadetName": "Sajon Dey",
+    "actorUid": "public_visitor",
+    "actorName": "Public Portal",
+    "actorRole": "guest",
+    "source": "local_store",
+    "severity": "info",
+    "timestamp": "2026-12-04T12:23:56.431Z"
+  },
+  {
+    "id": "slog_1796387036425_b4bd70",
+    "category": "CADET_IDENTIFY",
+    "type": "LOCAL_IDENTIFY_LOOKUP",
+    "details": "Cadet Identify lookup matched Sajon Dey (23154352) via local store.",
+    "cadetId": "CDR-2023-23154352",
+    "cadetNumber": "23154352",
+    "cadetName": "Sajon Dey",
+    "actorUid": "public_visitor",
+    "actorName": "Public Portal",
+    "actorRole": "guest",
+    "source": "local_store",
+    "severity": "info",
+    "timestamp": "2026-12-04T12:23:56.426Z"
+  }
+]

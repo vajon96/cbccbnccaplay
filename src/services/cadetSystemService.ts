@@ -13,6 +13,8 @@ import {
 import { apiFetch, isJsonResponse } from "../lib/api";
 import { derivePermanentUserId, getServerAuthHeaders, getSession, setSession } from "../lib/auth";
 import { lookupStaticPublicCadet } from "../data/publicCadetRegistry";
+import { loadLocalCadetStore, verifyLocalCadet } from "./cadetLocalStore";
+import { fetchSectorLogsFromBackend } from "./cadetSyncService";
 import type {
   CadetNumberHistoryEntry,
   CadetPhotoHistoryEntry,
@@ -464,6 +466,9 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
         officialCadetNumber: officialNo || mergedCadet.cadetNumber,
         currentProfileCadetNumber: currentNo,
         cadetNumber: currentNo,
+        idCardNumber: mergedCadet.idCardNumber || mergedHistorical?.idCardNumber || "",
+        idCardUpdatedAt: mergedCadet.idCardUpdatedAt || mergedHistorical?.idCardUpdatedAt || "",
+        idCardUpdatedBy: mergedCadet.idCardUpdatedBy || mergedHistorical?.idCardUpdatedBy || "",
         photoUrl: resolvedCadetPhoto,
         currentPhotoUrl: mergedCadet.currentPhotoUrl || resolvedCadetPhoto,
         originalPhotoUrl:
@@ -804,6 +809,9 @@ async function syncPublicCadetProjectionToFirestore(cadet: CadetProfileRecord) {
     cadetNumber: activeNo,
     officialCadetNumber: officialNo,
     currentProfileCadetNumber: activeNo,
+    idCardNumber: cadet.idCardNumber || "",
+    idCardUpdatedAt: cadet.idCardUpdatedAt || "",
+    idCardUpdatedBy: cadet.idCardUpdatedBy || "",
     fullNameEnglish: cadet.fullNameEnglish,
     fullNameBangla: cadet.fullNameBangla || "",
     photoUrl: cadet.publicPhotoApproved ? cadet.photoUrl || "" : "",
@@ -1756,7 +1764,24 @@ export async function getCadetAdminAuditLogs(): Promise<AdminAuditLogRecord[]> {
       if (Array.isArray(data?.logs)) merged.push(...data.logs);
     }
   } catch {
-    // Continue to Firestore
+    // Continue to sector logs & Firestore
+  }
+  try {
+    const sectorLogs = await fetchSectorLogsFromBackend();
+    sectorLogs.forEach((sl) =>
+      merged.push({
+        id: sl.id,
+        actorUid: sl.actorUid,
+        actorName: sl.actorName,
+        actorRole: sl.actorRole,
+        action: sl.type,
+        targetUserId: sl.cadetId || sl.cadetNumber,
+        details: sl.details,
+        timestamp: sl.timestamp,
+      })
+    );
+  } catch {
+    // Ignore sector fallback errors
   }
   if (hasLiveFirebaseUser()) {
     try {
@@ -1771,13 +1796,22 @@ export async function getCadetAdminAuditLogs(): Promise<AdminAuditLogRecord[]> {
   );
 }
 
-export async function verifyPublicCadet(
-  queryStr: string
-): Promise<PublicCadetVerificationRecord | null> {
-  const clean = sanitizeDocKey(queryStr);
-  if (!clean) return null;
+export interface PublicVerifyResultWithMeta {
+  cadet: PublicCadetVerificationRecord | null;
+  source: "local_store" | "live_api" | "firestore";
+  lastSyncedAt: string | null;
+  isOutdated: boolean;
+  outdatedReason: string | null;
+}
 
-  // 1. Try public API endpoint (handles full-stack Express deployments)
+async function queryLivePublicEndpoints(
+  queryStr: string,
+  clean: string
+): Promise<{
+  cadet: PublicCadetVerificationRecord | null;
+  source: "live_api" | "firestore";
+}> {
+  // 1. Try Express /api/public/cadets/verify
   try {
     const res = await apiFetch(`/api/public/cadets/verify?q=${encodeURIComponent(queryStr.trim())}`, {
       cache: "no-store",
@@ -1788,13 +1822,16 @@ export async function verifyPublicCadet(
       if (data?.found && data.cadet) {
         const c = data.cadet as PublicCadetVerificationRecord;
         return {
-          ...c,
-          photoUrl: c.publicPhotoApproved ? c.photoUrl : "",
+          cadet: {
+            ...c,
+            photoUrl: c.publicPhotoApproved ? c.photoUrl : "",
+          },
+          source: "live_api",
         };
       }
     }
   } catch {
-    // Fallback to Firestore single-doc get / static non-PII registry
+    // Fallback to Firestore single-doc get
   }
 
   // 2. Try direct Firestore single-doc get (no list enumeration allowed for public)
@@ -1808,20 +1845,104 @@ export async function verifyPublicCadet(
       if (snap.exists()) {
         const c = snap.data() as PublicCadetVerificationRecord;
         return {
-          ...c,
-          photoUrl: c.publicPhotoApproved ? c.photoUrl : "",
+          cadet: {
+            ...c,
+            photoUrl: c.publicPhotoApproved ? c.photoUrl : "",
+          },
+          source: "firestore",
         };
       }
     } catch {
-      // Continue to static registry fallback
+      // Continue
     }
   }
 
-  // 3. Static non-PII public projection fallback (supports GitHub Pages / static builds)
-  const staticMatch = lookupStaticPublicCadet(queryStr);
-  if (staticMatch) {
-    return staticMatch;
+  return { cadet: null, source: "live_api" };
+}
+
+export async function verifyPublicCadetWithMeta(
+  queryStr: string,
+  options?: { preferLive?: boolean }
+): Promise<PublicVerifyResultWithMeta> {
+  const clean = sanitizeDocKey(queryStr);
+  if (!clean) {
+    const store = await loadLocalCadetStore(false);
+    return {
+      cadet: null,
+      source: "local_store",
+      lastSyncedAt: store.metadata.lastSyncedAt,
+      isOutdated: store.isOutdated,
+      outdatedReason: store.outdatedReason,
+    };
   }
 
-  return null;
+  if (options?.preferLive) {
+    const refreshedLocal = await verifyLocalCadet(queryStr, { forceRefresh: true, recordAudit: false });
+    const live = await queryLivePublicEndpoints(queryStr, clean);
+    if (live.cadet) {
+      return {
+        cadet: live.cadet,
+        source: live.source,
+        lastSyncedAt: refreshedLocal.metadata.lastSyncedAt,
+        isOutdated: refreshedLocal.isOutdated,
+        outdatedReason: refreshedLocal.outdatedReason,
+      };
+    }
+    if (refreshedLocal.cadet) {
+      return {
+        cadet: refreshedLocal.cadet,
+        source: "local_store",
+        lastSyncedAt: refreshedLocal.metadata.lastSyncedAt,
+        isOutdated: refreshedLocal.isOutdated,
+        outdatedReason: refreshedLocal.outdatedReason,
+      };
+    }
+    return {
+      cadet: lookupStaticPublicCadet(queryStr),
+      source: "local_store",
+      lastSyncedAt: refreshedLocal.metadata.lastSyncedAt,
+      isOutdated: refreshedLocal.isOutdated,
+      outdatedReason: refreshedLocal.outdatedReason,
+    };
+  }
+
+  // Default: Read from synchronized local JSON data store first (reduces Firestore dependency)
+  const localMatch = await verifyLocalCadet(queryStr);
+  if (localMatch.cadet) {
+    return {
+      cadet: localMatch.cadet,
+      source: "local_store",
+      lastSyncedAt: localMatch.metadata.lastSyncedAt,
+      isOutdated: localMatch.isOutdated,
+      outdatedReason: localMatch.outdatedReason,
+    };
+  }
+
+  // Live fallback only if absent from local store
+  const live = await queryLivePublicEndpoints(queryStr, clean);
+  if (live.cadet) {
+    return {
+      cadet: live.cadet,
+      source: live.source,
+      lastSyncedAt: localMatch.metadata.lastSyncedAt,
+      isOutdated: localMatch.isOutdated,
+      outdatedReason: localMatch.outdatedReason,
+    };
+  }
+
+  const staticMatch = lookupStaticPublicCadet(queryStr);
+  return {
+    cadet: staticMatch,
+    source: "local_store",
+    lastSyncedAt: localMatch.metadata.lastSyncedAt,
+    isOutdated: localMatch.isOutdated,
+    outdatedReason: localMatch.outdatedReason,
+  };
+}
+
+export async function verifyPublicCadet(
+  queryStr: string
+): Promise<PublicCadetVerificationRecord | null> {
+  const res = await verifyPublicCadetWithMeta(queryStr);
+  return res.cadet;
 }

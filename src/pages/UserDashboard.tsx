@@ -518,7 +518,21 @@ export function UserDashboard() {
 
         {cadetViewMode === "admit" && user ? (
           <div className="bg-[#020B18] py-6">
-            <CadetProfileView user={user} onProfileUpdated={(updated) => setUser(updated)} />
+            <CadetProfileView
+              user={
+                user.photo
+                  ? user
+                  : {
+                      ...user,
+                      photo:
+                        profileBundle?.cadetProfile?.currentPhotoUrl ||
+                        profileBundle?.cadetProfile?.photoUrl ||
+                        profileBundle?.historicalRecord?.originalPhotoUrl ||
+                        "",
+                    }
+              }
+              onProfileUpdated={(updated) => setUser(updated)}
+            />
           </div>
         ) : (
           <div className="pb-10 space-y-6">
@@ -794,7 +808,21 @@ export function UserDashboard() {
         </div>
       ) : (
         <div className="py-6">
-          <CadetProfileView user={user} onProfileUpdated={(updated) => setUser(updated)} />
+          <CadetProfileView
+            user={
+              user?.photo
+                ? user
+                : {
+                    ...user,
+                    photo:
+                      profileBundle?.cadetProfile?.currentPhotoUrl ||
+                      profileBundle?.cadetProfile?.photoUrl ||
+                      profileBundle?.historicalRecord?.originalPhotoUrl ||
+                      "",
+                  }
+            }
+            onProfileUpdated={(updated) => setUser(updated)}
+          />
         </div>
       )}
     </div>

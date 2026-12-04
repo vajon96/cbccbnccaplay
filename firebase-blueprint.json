@@ -17,6 +17,7 @@
         "cadetNumber": { "type": "string", "maxLength": 64 },
         "officialCadetNumber": { "type": "string", "maxLength": 64 },
         "currentProfileCadetNumber": { "type": "string", "maxLength": 64 },
+        "idCardNumber": { "type": "string", "maxLength": 64 },
         "profileUrl": { "type": "string", "maxLength": 200 },
         "applicantId": { "type": "string", "maxLength": 64 },
         "registrationNumber": { "type": "string", "maxLength": 64 },
@@ -74,6 +75,9 @@
         "officialCadetNumber": { "type": "string", "maxLength": 64 },
         "currentProfileCadetNumber": { "type": "string", "maxLength": 64 },
         "previousProfileCadetNumber": { "type": "string", "maxLength": 64 },
+        "idCardNumber": { "type": "string", "maxLength": 64 },
+        "idCardUpdatedAt": { "type": "string", "format": "date-time" },
+        "idCardUpdatedBy": { "type": "string", "maxLength": 160 },
         "cadetNumberChangeReason": { "type": "string", "maxLength": 500 },
         "cadetNumberChangedBy": { "type": "string", "maxLength": 160 },
         "cadetNumberChangedAt": { "type": "string", "maxLength": 64 },
@@ -113,6 +117,7 @@
         "officialCadetNumber": { "type": "string", "maxLength": 64 },
         "currentProfileCadetNumber": { "type": "string", "maxLength": 64 },
         "previousProfileCadetNumber": { "type": "string", "maxLength": 64 },
+        "idCardNumber": { "type": "string", "maxLength": 64 },
         "fullNameEnglish": { "type": "string", "maxLength": 160 },
         "fullNameBangla": { "type": "string", "maxLength": 160 },
         "photoUrl": { "type": "string", "maxLength": 500000 },
@@ -420,6 +425,9 @@
         "cadetNumber": { "type": "string", "maxLength": 64 },
         "officialCadetNumber": { "type": "string", "maxLength": 64 },
         "linkedProfileCadetNumber": { "type": "string", "maxLength": 64 },
+        "idCardNumber": { "type": "string", "maxLength": 64 },
+        "idCardUpdatedAt": { "type": "string", "format": "date-time" },
+        "idCardUpdatedBy": { "type": "string", "maxLength": 160 },
         "exCadetNumber": { "type": "string", "maxLength": 64 },
         "fullName": { "type": "string", "maxLength": 200 },
         "batch": { "type": "string", "maxLength": 80 },
@@ -592,6 +600,46 @@
       },
       "required": ["attemptId", "testId", "candidateName", "status"]
     },
+    "admin_deletion_audit_log": {
+      "title": "Non-PII Coordinated Deletion Audit Log",
+      "description": "Immutable, zero-PII audit log recording coordinated user and cadet record deletion executions.",
+      "type": "object",
+      "properties": {
+        "deletionRefId": { "type": "string", "maxLength": 128 },
+        "operation": { "type": "string", "enum": ["DELETE_USER_ACCOUNT", "PERMANENT_DELETE_RECORD"] },
+        "targetType": { "type": "string", "enum": ["user", "user_account", "cadet_profile", "central_record"] },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "maxLength": 64 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "removedCountsSummary": { "type": "object" }
+      },
+      "required": ["deletionRefId", "operation", "targetType", "actorUid", "actorRole", "timestamp", "removedCountsSummary"]
+    },
+    "cadet_identity_correction_request": {
+      "title": "Dual-Admin Cadet Identity Correction Request",
+      "description": "High-risk account reassignment or historical cadet number edit queued for dual-admin approval.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "requestType": { "type": "string", "enum": ["ACCOUNT_REASSIGNMENT", "HISTORICAL_NUMBER_EDIT"] },
+        "centralRecordId": { "type": "string", "maxLength": 128 },
+        "officialCadetNumber": { "type": "string", "maxLength": 64 },
+        "currentUserId": { "type": "string", "maxLength": 128 },
+        "targetUserId": { "type": "string", "maxLength": 128 },
+        "requestedCadetNumber": { "type": "string", "maxLength": 64 },
+        "reason": { "type": "string", "maxLength": 1000 },
+        "evidenceRef": { "type": "string", "maxLength": 500 },
+        "requestedByUid": { "type": "string", "maxLength": 128 },
+        "requestedByName": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["PENDING_SECOND_ADMIN", "APPROVED", "REJECTED"] },
+        "reviewedByUid": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 160 },
+        "reviewNote": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestType", "reason", "requestedByUid", "status", "createdAt"]
+    },
     "generic_admin_record": {
       "title": "Admin Managed Record",
       "description": "Protected operational or audit document managed by admins.",
@@ -671,6 +719,8 @@
     "/cadet_profile_links/{linkId}": { "schema": "cadet_profile_link", "description": "Strict 1-to-1 account-to-cadet linkage records" },
     "/cadet_photo_history/{photoId}": { "schema": "cadet_photo_history", "description": "Immutable versioned archive of original and user-uploaded cadet photographs" },
     "/cadet_profile_number_history/{historyId}": { "schema": "cadet_profile_number_history", "description": "Immutable admin audit trail for Current Profile Cadet Number updates preserving Official Historical Cadet Numbers" },
+    "/admin_deletion_audit_logs/{logId}": { "schema": "admin_deletion_audit_log", "description": "Immutable zero-PII audit trail of coordinated user and cadet record deletions" },
+    "/cadet_identity_correction_requests/{requestId}": { "schema": "cadet_identity_correction_request", "description": "Dual-admin queued high-risk identity reassignment and historical number correction requests" },
     "/test/{id}": { "schema": "generic_admin_record", "description": "Firestore connectivity check document" }
   }
 }

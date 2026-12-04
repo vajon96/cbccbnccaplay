@@ -407,6 +407,11 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
                     <Lock size={10} className="text-[#C5A059]" />
                     Official Historical No: {officialCadetNumber} (READ ONLY)
                   </span>
+                  {(cadetProfile.idCardNumber || historicalRecord?.idCardNumber) && (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/35 text-[10px] font-mono font-bold text-emerald-200">
+                      ID Card: {cadetProfile.idCardNumber || historicalRecord?.idCardNumber}
+                    </span>
+                  )}
                   <span className="text-xs text-slate-300 font-mono tabular-nums">
                     · UID: {cadetProfile.permanentUserId}
                   </span>

@@ -8,7 +8,13 @@ import bcrypt from "bcryptjs";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
 import { registerCentralCadetRoutes } from "./src/server/centralCadetRoutes";
+import {
+  registerAdminLifecycleRoutes,
+  type DeletedAccountEntry,
+  type MediaDeleteBackup,
+} from "./src/server/adminLifecycleRoutes";
 import { registerAnsarVdpRoutes } from "./src/server/ansarVdpRoutes";
+import { registerCadetSyncRoutes } from "./src/server/cadetSyncRoutes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -117,6 +123,7 @@ const QR_TOKENS_FILE = path.join(DATA_ROOT_DIR, "qr-tokens.json");
 const PASSWORD_RESETS_FILE = path.join(DATA_ROOT_DIR, "password-resets.json");
 const SECURITY_AUDIT_FILE = path.join(DATA_ROOT_DIR, "security-audit.json");
 const CADET_SYSTEM_FILE = path.join(DATA_ROOT_DIR, "cadet-system.json");
+const DELETED_ACCOUNTS_FILE = path.join(DATA_ROOT_DIR, "deleted-accounts.json");
 
 // Ephemeral cryptographic secret generated per process boot when SESSION_SECRET env var is unset
 const EPHEMERAL_SESSION_SECRET = crypto.randomBytes(32).toString("hex");
@@ -550,6 +557,17 @@ function writeJsonArrayFile<T>(filePath: string, items: T[]): void {
   fs.writeFileSync(filePath, JSON.stringify(items, null, 2), "utf8");
 }
 
+function isDeletedAccountUid(uid?: string | null): boolean {
+  const clean = String(uid || "").trim();
+  if (!clean) return false;
+  const entries = readJsonArrayFile<DeletedAccountEntry>(DELETED_ACCOUNTS_FILE);
+  return entries.some(
+    (entry) =>
+      String(entry?.uid || "").trim() === clean ||
+      (entry?.applicantId && String(entry.applicantId).trim() === clean)
+  );
+}
+
 function appendSecurityAudit(entry: {
   event: string;
   actorId?: string;
@@ -679,7 +697,12 @@ async function lookupFirestoreStaffRole(
 
 async function resolveRequestSession(req: express.Request): Promise<ServerSessionUser | null> {
   const cookieSession = getServerSession(req);
-  if (cookieSession) return cookieSession;
+  if (cookieSession) {
+    if (isDeletedAccountUid(cookieSession.uid || cookieSession.id)) {
+      return null;
+    }
+    return cookieSession;
+  }
 
   const authHeader = req.headers.authorization || "";
   const bearer = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
@@ -688,11 +711,15 @@ async function resolveRequestSession(req: express.Request): Promise<ServerSessio
   // Accept server-signed session Bearer token (ensures auth works inside cross-site iframes even if 3P cookies are restricted)
   const signedSession = verifySignedToken<ServerSessionUser>(bearer);
   if (signedSession && (!signedSession.exp || Date.now() <= signedSession.exp)) {
+    if (isDeletedAccountUid(signedSession.uid || signedSession.id)) {
+      return null;
+    }
     return signedSession;
   }
 
   const claims = await verifyFirebaseIdToken(bearer);
   if (!claims) return null;
+  if (isDeletedAccountUid(claims.sub)) return null;
 
   const email = (claims.email || "").toLowerCase();
   const isSuper = email === SUPER_ADMIN_EMAIL && claims.email_verified === true;
@@ -724,7 +751,9 @@ async function resolveRequestSession(req: express.Request): Promise<ServerSessio
   } else {
     const cadetStore = readCadetSystemStore();
     const activeCadet = cadetStore.cadetProfiles.find(
-      (cp: any) => cp.userId === claims.sub && cp.cadetStatus === "Active Cadet"
+      (cp: any) =>
+        cp.userId === claims.sub &&
+        (cp.cadetStatus === "Active Cadet" || cp.cadetStatus === "Ex-Cadet")
     );
     const matchedApp = readStoredApplicants().find((a) => a.ownerUid === claims.sub);
     if (activeCadet) {
@@ -781,6 +810,13 @@ app.post("/api/auth/firebase", rateLimit(10 * 60 * 1000, 40), async (req, res) =
   }
   const email = (claims.email || "").toLowerCase();
   const isSuper = email === SUPER_ADMIN_EMAIL && claims.email_verified === true;
+  if (!isSuper && isDeletedAccountUid(claims.sub)) {
+    res.clearCookie("bncc_sid", { path: "/" });
+    return res.status(403).json({
+      error: "This account has been deleted by an administrator.",
+      code: "ACCOUNT_DELETED",
+    });
+  }
   const current = await resolveRequestSession(req);
 
   let derivedRole = "user";
@@ -809,7 +845,9 @@ app.post("/api/auth/firebase", rateLimit(10 * 60 * 1000, 40), async (req, res) =
     } else {
       const cadetStore = readCadetSystemStore();
       const activeCadet = cadetStore.cadetProfiles.find(
-        (cp: any) => cp.userId === claims.sub && cp.cadetStatus === "Active Cadet"
+        (cp: any) =>
+          cp.userId === claims.sub &&
+          (cp.cadetStatus === "Active Cadet" || cp.cadetStatus === "Ex-Cadet")
       );
       const matchedApp = readStoredApplicants().find((a) => a.ownerUid === claims.sub);
       if (activeCadet) {
@@ -866,6 +904,19 @@ app.post("/api/auth/session-sync", rateLimit(10 * 60 * 1000, 60), async (req, re
       details: "Rejected unauthenticated session-sync request.",
     });
     return res.status(401).json({ error: "Verified authentication token or active session required" });
+  }
+
+  const syncCandidateUid = claims?.sub || existingSession?.uid || String(user.id || "");
+  if (
+    syncCandidateUid &&
+    (claims?.email || "").toLowerCase() !== SUPER_ADMIN_EMAIL &&
+    isDeletedAccountUid(syncCandidateUid)
+  ) {
+    res.clearCookie("bncc_sid", { path: "/" });
+    return res.status(403).json({
+      error: "This account has been deleted by an administrator.",
+      code: "ACCOUNT_DELETED",
+    });
   }
 
   let safeRole = "user";
@@ -943,7 +994,9 @@ app.post("/api/auth/session-sync", rateLimit(10 * 60 * 1000, 60), async (req, re
     } else {
       const cadetStore = readCadetSystemStore();
       const activeCadet = cadetStore.cadetProfiles.find(
-        (cp: any) => cp.userId === claims.sub && cp.cadetStatus === "Active Cadet"
+        (cp: any) =>
+          cp.userId === claims.sub &&
+          (cp.cadetStatus === "Active Cadet" || cp.cadetStatus === "Ex-Cadet")
       );
       const matchedApp = readStoredApplicants().find((a) => a.ownerUid === claims.sub);
       if (activeCadet) {
@@ -3852,6 +3905,9 @@ app.post("/api/auth/cadet-login", rateLimit(10 * 60 * 1000, 30), async (req, res
   if (!match) {
     return res.status(404).json({ error: "আবেদনকারী খুঁজে পাওয়া যায়নি।" });
   }
+  if (isDeletedAccountUid(match.ownerUid || match.id)) {
+    return res.status(403).json({ error: "এই অ্যাকাউন্টটি অ্যাডমিনিস্ট্রেটর কর্তৃক মুছে ফেলা হয়েছে।" });
+  }
   if (match.isActive === false || match.accountStatus === "Suspended") {
     return res.status(403).json({ error: "আপনার অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে।" });
   }
@@ -4822,6 +4878,8 @@ interface CadetSystemStore {
   documents: any[];
   activities: any[];
   numberHistory: any[];
+  identityCorrectionRequests: any[];
+  deletionAuditLogs: any[];
   orgConfig: {
     id: string;
     wings: string[];
@@ -4903,6 +4961,8 @@ function emptyCadetSystemStore(): CadetSystemStore {
     documents: [],
     activities: [],
     numberHistory: [],
+    identityCorrectionRequests: [],
+    deletionAuditLogs: [],
     orgConfig: defaultCadetOrgConfig(),
     auditLogs: [],
   };
@@ -4928,6 +4988,10 @@ function readCadetSystemStore(): CadetSystemStore {
       documents: Array.isArray(parsed.documents) ? parsed.documents : [],
       activities: Array.isArray(parsed.activities) ? parsed.activities : [],
       numberHistory: Array.isArray(parsed.numberHistory) ? parsed.numberHistory : [],
+      identityCorrectionRequests: Array.isArray(parsed.identityCorrectionRequests)
+        ? parsed.identityCorrectionRequests
+        : [],
+      deletionAuditLogs: Array.isArray(parsed.deletionAuditLogs) ? parsed.deletionAuditLogs : [],
       orgConfig:
         parsed.orgConfig && typeof parsed.orgConfig === "object"
           ? { ...defaultCadetOrgConfig(), ...parsed.orgConfig }
@@ -4988,6 +5052,9 @@ function buildPublicCadetProjection(cadet: any) {
     cadetNumber: activeNo,
     officialCadetNumber: officialNo,
     currentProfileCadetNumber: activeNo,
+    idCardNumber: cadet.idCardNumber || "",
+    idCardUpdatedAt: cadet.idCardUpdatedAt || "",
+    idCardUpdatedBy: cadet.idCardUpdatedBy || "",
     fullNameEnglish: cadet.fullNameEnglish,
     fullNameBangla: cadet.fullNameBangla || "",
     photoUrl: approvedPhoto,
@@ -5071,12 +5138,18 @@ app.post("/api/cadet-system/users/sync", requireAuth(), (req, res) => {
   if (!uid) {
     return res.status(400).json({ error: "Invalid user identity" });
   }
+  if (isDeletedAccountUid(uid)) {
+    return res.status(403).json({ error: "Deleted account cannot be synced", code: "ACCOUNT_DELETED" });
+  }
   const body = req.body || {};
   const store = readCadetSystemStore();
   const existingIdx = store.users.findIndex((u) => u.uid === uid);
   const existingUser = existingIdx >= 0 ? store.users[existingIdx] : null;
   const linkedCadet = store.cadetProfiles.find((c) => c.userId === uid);
   const permId = existingUser?.permanentUserId || makePermanentUserId(uid);
+
+  const isVerifiedCadetStatus =
+    linkedCadet?.cadetStatus === "Active Cadet" || linkedCadet?.cadetStatus === "Ex-Cadet";
 
   const syncedUser = {
     uid,
@@ -5091,12 +5164,17 @@ app.post("/api/cadet-system/users/sync", requireAuth(), (req, res) => {
         ? body.photoURL
         : existingUser?.photoURL || "",
     phone: safeCleanText(body.phone || existingUser?.phone || "", 32),
-    role: linkedCadet?.cadetStatus === "Active Cadet" ? "cadet" : existingUser?.role || session.role || "user",
+    role: FULL_ADMIN_ROLES.includes(String(session.role || ""))
+      ? session.role
+      : isVerifiedCadetStatus
+      ? "cadet"
+      : existingUser?.role || session.role || "user",
     accountStatus: existingUser?.accountStatus || "Active",
     isActive: existingUser?.isActive !== false,
     cadetStatus: linkedCadet?.cadetStatus || existingUser?.cadetStatus || "Standard User",
     cadetProfileId: linkedCadet?.id || existingUser?.cadetProfileId || "",
     cadetNumber: linkedCadet?.cadetNumber || existingUser?.cadetNumber || "",
+    idCardNumber: linkedCadet?.idCardNumber || existingUser?.idCardNumber || "",
     profileUrl: `/profile/${uid}`,
     applicantId: safeCleanText(body.applicantId || existingUser?.applicantId || "", 64),
     registrationNumber: safeCleanText(
@@ -5142,13 +5220,14 @@ app.get("/api/cadet-system/users", requireAuth(FULL_ADMIN_ROLES), (_req, res) =>
   const userMap = new Map<string, any>();
 
   for (const u of store.users) {
-    if (u?.uid) {
+    if (u?.uid && !isDeletedAccountUid(u.uid)) {
       const linkedCadet = store.cadetProfiles.find((c) => c.userId === u.uid);
       userMap.set(u.uid, {
         ...u,
         cadetNumber: linkedCadet?.currentProfileCadetNumber || linkedCadet?.cadetNumber || u.cadetNumber || "",
         officialCadetNumber: linkedCadet?.officialCadetNumber || u.officialCadetNumber || linkedCadet?.cadetNumber || "",
         currentProfileCadetNumber: linkedCadet?.currentProfileCadetNumber || linkedCadet?.cadetNumber || u.currentProfileCadetNumber || "",
+        idCardNumber: linkedCadet?.idCardNumber || u.idCardNumber || "",
       });
     }
   }
@@ -5156,7 +5235,7 @@ app.get("/api/cadet-system/users", requireAuth(FULL_ADMIN_ROLES), (_req, res) =>
   // Merge any applicant-backed users so admins can search and designate from one unified list
   for (const appRecord of applicants) {
     const uid = String(appRecord.ownerUid && appRecord.ownerUid !== "public_applicant" ? appRecord.ownerUid : appRecord.id);
-    if (!uid) continue;
+    if (!uid || isDeletedAccountUid(uid)) continue;
     const prev = userMap.get(uid);
     const linkedCadet = store.cadetProfiles.find((c) => c.userId === uid);
     userMap.set(uid, {
@@ -5167,7 +5246,10 @@ app.get("/api/cadet-system/users", requireAuth(FULL_ADMIN_ROLES), (_req, res) =>
       fullNameBangla: appRecord.fullNameBangla || prev?.fullNameBangla || "",
       phone: prev?.phone || appRecord.studentPhone || "",
       photoURL: prev?.photoURL || appRecord.photo || "",
-      role: linkedCadet?.cadetStatus === "Active Cadet" ? "cadet" : prev?.role || appRecord.role || "user",
+      role:
+        linkedCadet?.cadetStatus === "Active Cadet" || linkedCadet?.cadetStatus === "Ex-Cadet"
+          ? "cadet"
+          : prev?.role || appRecord.role || "user",
       accountStatus: prev?.accountStatus || appRecord.accountStatus || "Active",
       cadetStatus:
         linkedCadet?.cadetStatus ||
@@ -5177,6 +5259,7 @@ app.get("/api/cadet-system/users", requireAuth(FULL_ADMIN_ROLES), (_req, res) =>
       cadetNumber: linkedCadet?.currentProfileCadetNumber || linkedCadet?.cadetNumber || prev?.cadetNumber || "",
       officialCadetNumber: linkedCadet?.officialCadetNumber || prev?.officialCadetNumber || linkedCadet?.cadetNumber || "",
       currentProfileCadetNumber: linkedCadet?.currentProfileCadetNumber || linkedCadet?.cadetNumber || prev?.currentProfileCadetNumber || "",
+      idCardNumber: linkedCadet?.idCardNumber || prev?.idCardNumber || "",
       applicantId: appRecord.id,
       registrationNumber: appRecord.registrationNumber || appRecord.id,
       institution: appRecord.collegeName || prev?.institution || "Cox's Bazar City College",
@@ -5193,6 +5276,7 @@ app.get("/api/cadet-system/users", requireAuth(FULL_ADMIN_ROLES), (_req, res) =>
 });
 
 let centralCadetApi: ReturnType<typeof registerCentralCadetRoutes> | null = null;
+let cadetSyncApi: ReturnType<typeof registerCadetSyncRoutes> | null = null;
 
 app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
   const session = (req as any).serverUser as ServerSessionUser;
@@ -5364,6 +5448,9 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
       officialCadetNumber: resolvedOfficialNo,
       currentProfileCadetNumber: resolvedCurrentNo,
       cadetNumber: resolvedCurrentNo,
+      idCardNumber: cadetProfile.idCardNumber || historicalRecord?.idCardNumber || "",
+      idCardUpdatedAt: cadetProfile.idCardUpdatedAt || historicalRecord?.idCardUpdatedAt || "",
+      idCardUpdatedBy: cadetProfile.idCardUpdatedBy || historicalRecord?.idCardUpdatedBy || "",
       photoUrl: resolvedPhoto,
       currentPhotoUrl: cadetProfile.currentPhotoUrl || resolvedPhoto,
       originalPhotoUrl: resolvedOrig,
@@ -5421,6 +5508,11 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
           cadetProfile?.cadetNumber ||
           userRec.currentProfileCadetNumber ||
           "",
+        idCardNumber:
+          cadetProfile?.idCardNumber ||
+          historicalRecord?.idCardNumber ||
+          userRec.idCardNumber ||
+          "",
       },
       userProfile: {
         ...personal,
@@ -5461,10 +5553,11 @@ app.patch("/api/cadet-system/profile/:userId/personal", requireAuth(), (req, res
     (body.cadetNumber !== undefined ||
       body.officialCadetNumber !== undefined ||
       body.currentProfileCadetNumber !== undefined ||
+      body.idCardNumber !== undefined ||
       body.publicVerificationId !== undefined)
   ) {
     return res.status(403).json({
-      error: "Unauthorized: Only authorized administrators may modify Official or Current Profile Cadet Numbers.",
+      error: "Unauthorized: Only authorized administrators may modify Official/Profile Cadet Numbers or ID Card Numbers.",
     });
   }
   const store = readCadetSystemStore();
@@ -6536,11 +6629,13 @@ app.get("/api/public/cadets/verify", rateLimit(5 * 60 * 1000, 90), (req, res) =>
     const offNo = String(c.officialCadetNumber || "").trim().toUpperCase();
     const curNo = String(c.currentProfileCadetNumber || c.cadetNumber || "").trim().toUpperCase();
     const prevNo = String(c.previousProfileCadetNumber || "").trim().toUpperCase();
+    const idCardNo = String(c.idCardNumber || "").trim().toUpperCase();
     return (
       String(c.cadetNumber || "").trim().toUpperCase() === normalized ||
       (curNo && curNo === normalized) ||
       (offNo && offNo === normalized) ||
       (prevNo && prevNo === normalized) ||
+      (idCardNo && idCardNo === normalized) ||
       String(c.publicVerificationId || "").trim().toUpperCase() === normalized ||
       (offNo && `BNCC-VRF-${offNo}` === normalized) ||
       (curNo && `BNCC-VRF-${curNo}` === normalized) ||
@@ -6572,6 +6667,15 @@ app.get("/api/public/cadets/verify", rateLimit(5 * 60 * 1000, 90), (req, res) =>
       cadet: centralMatch,
     });
   }
+  const localMatch = cadetSyncApi?.lookupPublicLocalCadet?.(q) || null;
+  if (localMatch) {
+    return res.json({
+      found: true,
+      cadet: localMatch,
+      source: "local_store",
+      metadata: cadetSyncApi?.getMetadata?.(),
+    });
+  }
   return res.status(404).json({ found: false, error: "No matching official Cadet record found" });
 });
 
@@ -6591,6 +6695,155 @@ centralCadetApi = registerCentralCadetRoutes({
   saveCadetPhoto: saveCadetUploadedPhotoBuffer,
 });
 
+function resolveConfinedMediaTarget(rawRef: string): { filePath: string; visibility: "public" | "private"; fileName: string } | null {
+  const trimmed = String(rawRef || "").trim();
+  if (!trimmed) return null;
+  let pathOnly = trimmed;
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      pathOnly = new URL(trimmed).pathname;
+    }
+  } catch {
+    return null;
+  }
+
+  let baseDir: string | null = null;
+  let visibility: "public" | "private" = "public";
+  let rawName = "";
+
+  if (pathOnly.startsWith("/api/media/file/")) {
+    baseDir = MEDIA_PUBLIC_DIR;
+    visibility = "public";
+    rawName = pathOnly.slice("/api/media/file/".length);
+  } else if (pathOnly.startsWith("/api/media/private/")) {
+    baseDir = MEDIA_PRIVATE_DIR;
+    visibility = "private";
+    rawName = pathOnly.slice("/api/media/private/".length);
+  } else if (pathOnly.startsWith("public/")) {
+    baseDir = MEDIA_PUBLIC_DIR;
+    visibility = "public";
+    rawName = pathOnly.slice("public/".length);
+  } else if (pathOnly.startsWith("private/")) {
+    baseDir = MEDIA_PRIVATE_DIR;
+    visibility = "private";
+    rawName = pathOnly.slice("private/".length);
+  } else {
+    return null;
+  }
+
+  const decodedName = decodeURIComponent(rawName.split("?")[0].split("#")[0]);
+  const safeBaseName = path.basename(decodedName);
+  if (!safeBaseName || safeBaseName === "." || safeBaseName === "..") return null;
+  const resolvedRoot = path.resolve(baseDir);
+  const resolvedTarget = path.resolve(resolvedRoot, safeBaseName);
+  if (!resolvedTarget.startsWith(resolvedRoot + path.sep)) {
+    return null;
+  }
+  return { filePath: resolvedTarget, visibility, fileName: safeBaseName };
+}
+
+function deleteStoredLocalMedia(urlsOrRefs: string[]): {
+  deletedCount: number;
+  backups: MediaDeleteBackup[];
+} {
+  ensureMediaDirs();
+  const backups: MediaDeleteBackup[] = [];
+  const seenPaths = new Set<string>();
+  const removedTargets: Array<{ fileName: string; visibility: "public" | "private"; url: string }> = [];
+
+  for (const ref of urlsOrRefs) {
+    const resolved = resolveConfinedMediaTarget(ref);
+    if (!resolved || seenPaths.has(resolved.filePath)) continue;
+    seenPaths.add(resolved.filePath);
+    if (fs.existsSync(resolved.filePath)) {
+      try {
+        const buffer = fs.readFileSync(resolved.filePath);
+        backups.push({
+          url: String(ref || ""),
+          filePath: resolved.filePath,
+          buffer,
+        });
+        fs.unlinkSync(resolved.filePath);
+        removedTargets.push({
+          fileName: resolved.fileName,
+          visibility: resolved.visibility,
+          url: String(ref || ""),
+        });
+      } catch {
+        // Skip unreadable/locked entry cleanly
+      }
+    }
+  }
+
+  if (removedTargets.length > 0 && fs.existsSync(MEDIA_META_FILE)) {
+    const meta = readMediaMetaList();
+    const filtered = meta.filter(
+      (m) =>
+        !removedTargets.some(
+          (r) =>
+            (m.storedFileName === r.fileName && m.visibility === r.visibility) ||
+            (m.url && m.url === r.url)
+        )
+    );
+    if (filtered.length !== meta.length) {
+      writeMediaMetaList(filtered);
+    }
+  }
+
+  return { deletedCount: backups.length, backups };
+}
+
+function restoreStoredLocalMedia(backups: MediaDeleteBackup[]): void {
+  ensureMediaDirs();
+  const publicRoot = path.resolve(MEDIA_PUBLIC_DIR);
+  const privateRoot = path.resolve(MEDIA_PRIVATE_DIR);
+  for (const item of backups) {
+    try {
+      const target = path.resolve(item.filePath);
+      if (
+        !target.startsWith(publicRoot + path.sep) &&
+        !target.startsWith(privateRoot + path.sep)
+      ) {
+        continue;
+      }
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, item.buffer);
+    } catch {
+      // Best effort rollback restore
+    }
+  }
+}
+
+registerAdminLifecycleRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  superAdminEmail: SUPER_ADMIN_EMAIL,
+  requireAuth,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  fullAdminRoles: FULL_ADMIN_ROLES,
+  adminRoleList: ADMIN_ROLE_LIST,
+  readCadetSystemStore,
+  writeCadetSystemStore,
+  cadetSystemFilePath: CADET_SYSTEM_FILE,
+  readCentralStore: centralCadetApi.readCentralStore,
+  writeCentralStore: centralCadetApi.writeCentralStore,
+  centralCadetsFilePath: centralCadetApi.centralCadetsFilePath,
+  readStoredApplicants,
+  writeStoredApplicants,
+  applicantsFilePath: APPLICANTS_DATA_FILE,
+  passwordResetsFilePath: PASSWORD_RESETS_FILE,
+  messagesFilePath: MESSAGES_DATA_FILE,
+  deletedAccountsFilePath: DELETED_ACCOUNTS_FILE,
+  mediaMetaFilePath: MEDIA_META_FILE,
+  makePermanentUserId,
+  makeCadetSystemAuditEntry,
+  buildPublicCadetProjection,
+  deleteStoredLocalMedia,
+  restoreStoredLocalMedia,
+});
+
 registerAnsarVdpRoutes({
   app,
   dataRootDir: DATA_ROOT_DIR,
@@ -6603,6 +6856,16 @@ registerAnsarVdpRoutes({
   getAiClient,
   activeGeminiModel: ACTIVE_GEMINI_MODEL,
   schemaType: Type,
+});
+
+cadetSyncApi = registerCadetSyncRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  requireAuth,
+  rateLimit,
+  verifySameOriginMutation,
+  fullAdminRoles: FULL_ADMIN_ROLES,
+  adminRoleList: ADMIN_ROLE_LIST,
 });
 
 // =========================================================================
@@ -6732,6 +6995,7 @@ function ensureCoreDataFiles() {
       SECURITY_AUDIT_FILE,
       APPLICANTS_DATA_FILE,
       MESSAGES_DATA_FILE,
+      DELETED_ACCOUNTS_FILE,
     ];
     for (const filePath of arrayStores) {
       if (!fs.existsSync(filePath)) {
