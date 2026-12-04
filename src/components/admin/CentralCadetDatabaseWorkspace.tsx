@@ -64,8 +64,8 @@ import {
   adminReviewPhotoHistory,
   adminReviewUserProfileCompletion,
   adminUpdateCentralCadet,
+  adminUpdateCentralRecordNumbers,
 } from "../../services/centralCadetService";
-import { adminUpdateCadetProfileNumber } from "../../services/cadetSystemService";
 import { resolveMediaUrl } from "../../lib/api";
 import { getSession } from "../../lib/auth";
 import { RecordDeletionModal } from "./RecordDeletionModal";
@@ -257,7 +257,12 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
   const [reviewingUserUpdate, setReviewingUserUpdate] = useState(false);
 
   // Dual Cadet Number & Unlink State in Inspect Modal
+  const [officialNumDraft, setOfficialNumDraft] = useState("");
   const [profileNumDraft, setProfileNumDraft] = useState("");
+  const [prevProfileNumDraft, setPrevProfileNumDraft] = useState("");
+  const [editingNumberField, setEditingNumberField] = useState<
+    null | "all" | "official" | "current" | "previous"
+  >(null);
   const [profileNumReason, setProfileNumReason] = useState("");
   const [updatingProfileNum, setUpdatingProfileNum] = useState(false);
   const [confirmUnlink, setConfirmUnlink] = useState(false);
@@ -361,13 +366,23 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
     setConfirmUnlink(false);
     setUnlinkReasonDraft("");
     setProfileNumReason("");
+    setEditingNumberField(null);
     try {
       const detail = await adminFetchCentralCadetDetail(recordId);
       setInspectDetail(detail);
+      setOfficialNumDraft(
+        detail.record.officialCadetNumber || detail.record.cadetNumber || ""
+      );
       setProfileNumDraft(
         detail.linkedCadetProfile?.currentProfileCadetNumber ||
           detail.record.linkedProfileCadetNumber ||
           detail.record.cadetNumber ||
+          ""
+      );
+      setPrevProfileNumDraft(
+        detail.linkedCadetProfile?.previousProfileCadetNumber ||
+          detail.record.previousProfileCadetNumber ||
+          detail.numberHistory?.[0]?.previousProfileCadetNumber ||
           ""
       );
     } catch (err: any) {
@@ -381,30 +396,29 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
   const handleAdminUpdateProfileNumber = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!inspectDetail) return;
-    const targetUid =
-      inspectDetail.linkedCadetProfile?.userId || inspectDetail.record.claimedByUserId;
-    if (!targetUid) {
-      onNotify?.("error", "No linked Cadet User account found for this record.");
-      return;
-    }
     setUpdatingProfileNum(true);
     try {
-      const res = await adminUpdateCadetProfileNumber({
-        userId: targetUid,
-        newCadetNumber: profileNumDraft.trim(),
-        changeReason: profileNumReason.trim(),
-      });
+      const res = await adminUpdateCentralRecordNumbers(
+        inspectDetail.record.internalRecordId,
+        {
+          officialCadetNumber: officialNumDraft.trim(),
+          currentProfileCadetNumber: profileNumDraft.trim(),
+          previousProfileCadetNumber: prevProfileNumDraft.trim(),
+          changeReason: profileNumReason.trim(),
+        }
+      );
       onNotify?.(
         "success",
-        `Updated Current Profile Cadet Number to ${res.cadetProfile.currentProfileCadetNumber}. Official Historical Number (${res.cadetProfile.officialCadetNumber}) preserved.`
+        `Updated Cadet Numbers: Official (${res.record.officialCadetNumber || res.record.cadetNumber}) · Current Profile (${res.record.linkedProfileCadetNumber || res.record.cadetNumber}) · Previous (${res.record.previousProfileCadetNumber || "None"}).`
       );
       setProfileNumReason("");
+      setEditingNumberField(null);
       await Promise.all([
         openInspectModal(inspectDetail.record.internalRecordId),
         loadAllData(),
       ]);
     } catch (err: any) {
-      onNotify?.("error", err?.message || "Failed to update Current Profile Cadet Number.");
+      onNotify?.("error", err?.message || "Failed to update Cadet Numbers.");
     } finally {
       setUpdatingProfileNum(false);
     }
@@ -2522,39 +2536,175 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                   {/* Dual Cadet Number Governance & Linked Account Disconnect Controls */}
                   <div className="bg-[#020B18] p-4 rounded-xl border border-[#C5A059]/30 space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="font-bold text-[#C5A059] flex items-center gap-1.5">
-                        <Lock size={14} /> Dual Cadet Number Governance &amp; Account Link Controls
-                      </p>
-                      <span className="text-[10px] text-slate-400">
-                        Historical Number is immutable; Profile Number updates log full audit history
-                      </span>
+                      <div>
+                        <p className="font-bold text-[#C5A059] flex items-center gap-1.5">
+                          <Lock size={14} /> Dual Cadet Number Governance &amp; Account Link Controls
+                        </p>
+                        <span className="text-[10px] text-slate-400">
+                          Only authorized Administrators can edit Official Historical, Current Profile, and Previous Profile Cadet Numbers; all updates log audit history
+                        </span>
+                      </div>
+                      {editingNumberField === null && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setOfficialNumDraft(
+                              inspectDetail.record.officialCadetNumber ||
+                                inspectDetail.record.cadetNumber ||
+                                ""
+                            );
+                            setProfileNumDraft(
+                              inspectDetail.linkedCadetProfile?.currentProfileCadetNumber ||
+                                inspectDetail.record.linkedProfileCadetNumber ||
+                                inspectDetail.record.cadetNumber ||
+                                ""
+                            );
+                            setPrevProfileNumDraft(
+                              inspectDetail.linkedCadetProfile?.previousProfileCadetNumber ||
+                                inspectDetail.record.previousProfileCadetNumber ||
+                                inspectDetail.numberHistory?.[0]?.previousProfileCadetNumber ||
+                                ""
+                            );
+                            setEditingNumberField("all");
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-[#C5A059]/15 hover:bg-[#C5A059]/25 border border-[#C5A059]/40 text-[#C5A059] text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit3 size={11} /> Edit Numbers
+                        </button>
+                      )}
                     </div>
 
                     <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[11px]">
-                      <div className="bg-[#061830] p-2.5 rounded-lg border border-amber-500/25">
-                        <p className="text-[9px] font-bold uppercase text-amber-300">
-                          Official Historical Cadet No. (READ ONLY)
-                        </p>
-                        <p className="font-mono font-extrabold text-white mt-0.5">
+                      <div
+                        className={`bg-[#061830] p-2.5 rounded-lg border ${
+                          editingNumberField === "official"
+                            ? "border-[#C5A059] ring-1 ring-[#C5A059]/50"
+                            : "border-amber-500/25"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <p className="text-[9px] font-bold uppercase text-amber-300">
+                            Official Historical Cadet No.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOfficialNumDraft(
+                                inspectDetail.record.officialCadetNumber ||
+                                  inspectDetail.record.cadetNumber ||
+                                  ""
+                              );
+                              setProfileNumDraft(
+                                inspectDetail.linkedCadetProfile?.currentProfileCadetNumber ||
+                                  inspectDetail.record.linkedProfileCadetNumber ||
+                                  inspectDetail.record.cadetNumber ||
+                                  ""
+                              );
+                              setPrevProfileNumDraft(
+                                inspectDetail.linkedCadetProfile?.previousProfileCadetNumber ||
+                                  inspectDetail.record.previousProfileCadetNumber ||
+                                  inspectDetail.numberHistory?.[0]?.previousProfileCadetNumber ||
+                                  ""
+                              );
+                              setEditingNumberField("official");
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-200 text-[9px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                            title="Edit Official Historical Cadet No."
+                          >
+                            <Edit3 size={9} /> Edit
+                          </button>
+                        </div>
+                        <p className="font-mono font-extrabold text-white mt-1">
                           {inspectDetail.record.officialCadetNumber || inspectDetail.record.cadetNumber}
                         </p>
                       </div>
-                      <div className="bg-[#061830] p-2.5 rounded-lg border border-emerald-500/25">
-                        <p className="text-[9px] font-bold uppercase text-emerald-300">
-                          Current Profile Cadet No.
-                        </p>
-                        <p className="font-mono font-extrabold text-white mt-0.5">
+                      <div
+                        className={`bg-[#061830] p-2.5 rounded-lg border ${
+                          editingNumberField === "current"
+                            ? "border-[#C5A059] ring-1 ring-[#C5A059]/50"
+                            : "border-emerald-500/25"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <p className="text-[9px] font-bold uppercase text-emerald-300">
+                            Current Profile Cadet No.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOfficialNumDraft(
+                                inspectDetail.record.officialCadetNumber ||
+                                  inspectDetail.record.cadetNumber ||
+                                  ""
+                              );
+                              setProfileNumDraft(
+                                inspectDetail.linkedCadetProfile?.currentProfileCadetNumber ||
+                                  inspectDetail.record.linkedProfileCadetNumber ||
+                                  inspectDetail.record.cadetNumber ||
+                                  ""
+                              );
+                              setPrevProfileNumDraft(
+                                inspectDetail.linkedCadetProfile?.previousProfileCadetNumber ||
+                                  inspectDetail.record.previousProfileCadetNumber ||
+                                  inspectDetail.numberHistory?.[0]?.previousProfileCadetNumber ||
+                                  ""
+                              );
+                              setEditingNumberField("current");
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-200 text-[9px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                            title="Edit Current Profile Cadet No."
+                          >
+                            <Edit3 size={9} /> Edit
+                          </button>
+                        </div>
+                        <p className="font-mono font-extrabold text-white mt-1">
                           {inspectDetail.linkedCadetProfile?.currentProfileCadetNumber ||
                             inspectDetail.record.linkedProfileCadetNumber ||
                             inspectDetail.record.cadetNumber}
                         </p>
                       </div>
-                      <div className="bg-[#061830] p-2.5 rounded-lg border border-white/10">
-                        <p className="text-[9px] font-bold uppercase text-slate-400">
-                          Previous Profile Cadet No.
-                        </p>
-                        <p className="font-mono text-slate-200 mt-0.5">
+                      <div
+                        className={`bg-[#061830] p-2.5 rounded-lg border ${
+                          editingNumberField === "previous"
+                            ? "border-[#C5A059] ring-1 ring-[#C5A059]/50"
+                            : "border-white/10"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1.5">
+                          <p className="text-[9px] font-bold uppercase text-slate-400">
+                            Previous Profile Cadet No.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setOfficialNumDraft(
+                                inspectDetail.record.officialCadetNumber ||
+                                  inspectDetail.record.cadetNumber ||
+                                  ""
+                              );
+                              setProfileNumDraft(
+                                inspectDetail.linkedCadetProfile?.currentProfileCadetNumber ||
+                                  inspectDetail.record.linkedProfileCadetNumber ||
+                                  inspectDetail.record.cadetNumber ||
+                                  ""
+                              );
+                              setPrevProfileNumDraft(
+                                inspectDetail.linkedCadetProfile?.previousProfileCadetNumber ||
+                                  inspectDetail.record.previousProfileCadetNumber ||
+                                  inspectDetail.numberHistory?.[0]?.previousProfileCadetNumber ||
+                                  ""
+                              );
+                              setEditingNumberField("previous");
+                            }}
+                            className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 border border-white/15 text-slate-200 text-[9px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                            title="Edit Previous Profile Cadet No."
+                          >
+                            <Edit3 size={9} /> Edit
+                          </button>
+                        </div>
+                        <p className="font-mono text-slate-200 mt-1">
                           {inspectDetail.linkedCadetProfile?.previousProfileCadetNumber ||
+                            inspectDetail.record.previousProfileCadetNumber ||
                             inspectDetail.numberHistory?.[0]?.previousProfileCadetNumber ||
                             "None"}
                         </p>
@@ -2563,7 +2713,7 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                         <p className="text-[9px] font-bold uppercase text-slate-400">
                           Last Change Reason / Admin
                         </p>
-                        <p className="text-slate-200 mt-0.5 truncate">
+                        <p className="text-slate-200 mt-1 truncate">
                           {inspectDetail.linkedCadetProfile?.cadetNumberChangeReason ||
                             inspectDetail.numberHistory?.[0]?.changeReason ||
                             "Original Record"}
@@ -2571,46 +2721,102 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
                       </div>
                     </div>
 
-                    {(inspectDetail.linkedCadetProfile?.userId || inspectDetail.record.claimedByUserId) && (
+                    {editingNumberField !== null && (
                       <form
                         onSubmit={handleAdminUpdateProfileNumber}
-                        className="grid sm:grid-cols-12 gap-2.5 items-end pt-1 border-t border-white/10 text-[11px]"
+                        className="p-3 rounded-lg bg-[#061830] border border-[#C5A059]/40 space-y-2.5 text-[11px]"
                       >
-                        <div className="sm:col-span-4">
-                          <label className="block text-[10px] font-bold text-slate-300 mb-1">
-                            New Current Profile Cadet No.
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={profileNumDraft}
-                            onChange={(e) => setProfileNumDraft(e.target.value)}
-                            placeholder="e.g., 25154352"
-                            className="w-full px-3 py-2 rounded-lg bg-[#061830] border border-white/15 text-white font-mono outline-none focus:border-[#C5A059]"
-                          />
-                        </div>
-                        <div className="sm:col-span-5">
-                          <label className="block text-[10px] font-bold text-slate-300 mb-1">
-                            Reason for Cadet Number Change *
-                          </label>
-                          <input
-                            type="text"
-                            required
-                            value={profileNumReason}
-                            onChange={(e) => setProfileNumReason(e.target.value)}
-                            placeholder="e.g., Re-enrolled / corrected active batch number"
-                            className="w-full px-3 py-2 rounded-lg bg-[#061830] border border-white/15 text-white outline-none focus:border-[#C5A059]"
-                          />
-                        </div>
-                        <div className="sm:col-span-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-[#C5A059]">
+                            Admin Dual-Number Editor
+                          </span>
                           <button
-                            type="submit"
-                            disabled={updatingProfileNum}
-                            className="w-full py-2 px-3 rounded-lg bg-[#C5A059] hover:bg-[#d4b068] text-[#002147] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            type="button"
+                            onClick={() => setEditingNumberField(null)}
+                            className="text-slate-400 hover:text-white flex items-center gap-1 text-[10px] cursor-pointer"
                           >
-                            {updatingProfileNum && <Loader2 size={12} className="animate-spin" />}
-                            <span>Update Profile No.</span>
+                            <X size={12} /> Cancel
                           </button>
+                        </div>
+                        <div className="grid sm:grid-cols-3 gap-2.5">
+                          <div>
+                            <label className="block text-[10px] font-bold text-amber-300 mb-1">
+                              Official Historical Cadet No. *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              autoFocus={editingNumberField === "official"}
+                              value={officialNumDraft}
+                              onChange={(e) => setOfficialNumDraft(e.target.value)}
+                              placeholder="e.g., 23154352"
+                              className={`w-full px-3 py-2 rounded-lg bg-[#020B18] border text-white font-mono outline-none ${
+                                editingNumberField === "official"
+                                  ? "border-[#C5A059]"
+                                  : "border-white/15 focus:border-[#C5A059]"
+                              }`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-emerald-300 mb-1">
+                              Current Profile Cadet No. *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              autoFocus={editingNumberField === "current"}
+                              value={profileNumDraft}
+                              onChange={(e) => setProfileNumDraft(e.target.value)}
+                              placeholder="e.g., 25154352"
+                              className={`w-full px-3 py-2 rounded-lg bg-[#020B18] border text-white font-mono outline-none ${
+                                editingNumberField === "current"
+                                  ? "border-[#C5A059]"
+                                  : "border-white/15 focus:border-[#C5A059]"
+                              }`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                              Previous Profile Cadet No.
+                            </label>
+                            <input
+                              type="text"
+                              autoFocus={editingNumberField === "previous"}
+                              value={prevProfileNumDraft}
+                              onChange={(e) => setPrevProfileNumDraft(e.target.value)}
+                              placeholder="Leave empty or enter previous no."
+                              className={`w-full px-3 py-2 rounded-lg bg-[#020B18] border text-white font-mono outline-none ${
+                                editingNumberField === "previous"
+                                  ? "border-[#C5A059]"
+                                  : "border-white/15 focus:border-[#C5A059]"
+                              }`}
+                            />
+                          </div>
+                        </div>
+                        <div className="grid sm:grid-cols-12 gap-2.5 items-end">
+                          <div className="sm:col-span-8">
+                            <label className="block text-[10px] font-bold text-slate-300 mb-1">
+                              Reason for Cadet Number Change *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={profileNumReason}
+                              onChange={(e) => setProfileNumReason(e.target.value)}
+                              placeholder="e.g., Re-enrolled / corrected historical or profile number"
+                              className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white outline-none focus:border-[#C5A059]"
+                            />
+                          </div>
+                          <div className="sm:col-span-4">
+                            <button
+                              type="submit"
+                              disabled={updatingProfileNum}
+                              className="w-full py-2 px-3 rounded-lg bg-[#C5A059] hover:bg-[#d4b068] text-[#002147] font-extrabold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                            >
+                              {updatingProfileNum && <Loader2 size={12} className="animate-spin" />}
+                              <span>Save Changes</span>
+                            </button>
+                          </div>
                         </div>
                       </form>
                     )}

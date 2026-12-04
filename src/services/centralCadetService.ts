@@ -2350,3 +2350,237 @@ export async function adminReviewIdentityCorrectionRequest(
   return data;
 }
 
+export async function adminUpdateCentralRecordNumbers(
+  recordId: string,
+  payload: {
+    officialCadetNumber?: string;
+    currentProfileCadetNumber?: string;
+    previousProfileCadetNumber?: string;
+    changeReason: string;
+  }
+): Promise<{
+  success: boolean;
+  record: CentralCadetRecord;
+  cadetProfile?: any;
+  numberEntry?: CadetNumberHistoryEntry | null;
+}> {
+  const officialInput =
+    payload.officialCadetNumber !== undefined
+      ? String(payload.officialCadetNumber).trim()
+      : undefined;
+  const currentInput =
+    payload.currentProfileCadetNumber !== undefined
+      ? String(payload.currentProfileCadetNumber).trim()
+      : undefined;
+  const previousInput =
+    payload.previousProfileCadetNumber !== undefined
+      ? String(payload.previousProfileCadetNumber).trim()
+      : undefined;
+  const reason = String(payload.changeReason || "").trim();
+
+  if (officialInput !== undefined && officialInput.length < 2) {
+    throw new Error("Official Historical Cadet Number must be at least 2 characters.");
+  }
+  if (currentInput !== undefined && currentInput.length < 2) {
+    throw new Error("Current Profile Cadet Number must be at least 2 characters.");
+  }
+  if (!reason || reason.length < 3) {
+    throw new Error("Change Reason is required when updating Cadet Numbers.");
+  }
+
+  const body: Record<string, string> = { changeReason: reason };
+  if (officialInput !== undefined) body.officialCadetNumber = officialInput;
+  if (currentInput !== undefined) body.currentProfileCadetNumber = currentInput;
+  if (previousInput !== undefined) body.previousProfileCadetNumber = previousInput;
+
+  let data: any = null;
+  try {
+    const res = await centralApiFetchWithRecovery(
+      `/api/admin/central-cadets/${encodeURIComponent(recordId)}/cadet-numbers`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(body),
+      },
+      { "Content-Type": "application/json" }
+    );
+    data = await parseCentralResponseJson(res, "Failed to update Central Cadet numbers.");
+  } catch (err: any) {
+    const isBackendOffline =
+      (err instanceof CentralCadetApiError && err.code === "BACKEND_UNAVAILABLE") ||
+      !(err instanceof CentralCadetApiError);
+    if (!isBackendOffline || !(await waitForLiveFirebaseUser())) {
+      throw err;
+    }
+
+    // Firestore-only static hosting fallback
+    const recRef = doc(db, "central_cadet_records", recordId);
+    const snap = await getDoc(recRef).catch(() => null);
+    const base: CentralCadetRecord | null = snap?.exists()
+      ? (snap.data() as CentralCadetRecord)
+      : (() => {
+          const s = PUBLIC_CENTRAL_CADET_REGISTRY.find((e) => e.id === recordId);
+          return s ? buildCentralRecordFromStaticEntry(s) : null;
+        })();
+    if (!base) {
+      throw new Error("Central Cadet record not found.");
+    }
+
+    const prevOfficialNo = String(base.officialCadetNumber || base.cadetNumber).trim();
+    const prevCurrentNo = String(base.linkedProfileCadetNumber || base.cadetNumber).trim();
+    const prevPreviousNo = String(base.previousProfileCadetNumber || "").trim();
+
+    const nextOfficialNo = officialInput !== undefined ? officialInput : prevOfficialNo;
+    const nextCurrentNo = currentInput !== undefined ? currentInput : prevCurrentNo;
+    const officialChanged = nextOfficialNo.toUpperCase() !== prevOfficialNo.toUpperCase();
+    const currentChanged = nextCurrentNo.toUpperCase() !== prevCurrentNo.toUpperCase();
+
+    let nextPreviousNo = prevPreviousNo;
+    if (previousInput !== undefined) {
+      nextPreviousNo = previousInput;
+    } else if (currentChanged) {
+      nextPreviousNo = prevCurrentNo;
+    }
+    const previousChanged = nextPreviousNo !== prevPreviousNo;
+
+    if (!officialChanged && !currentChanged && !previousChanged) {
+      throw new Error("No changes detected across Cadet Number fields.");
+    }
+
+    // Check conflicts across other records in Firestore
+    const allCentralSnap = await getDocs(collection(db, "central_cadet_records")).catch(() => null);
+    const checkTargets = [
+      ...(officialChanged ? [{ label: "Official Historical Cadet No.", upper: nextOfficialNo.toUpperCase(), raw: nextOfficialNo }] : []),
+      ...(currentChanged ? [{ label: "Current Profile Cadet No.", upper: nextCurrentNo.toUpperCase(), raw: nextCurrentNo }] : []),
+    ];
+    for (const target of checkTargets) {
+      const conflictDoc = allCentralSnap?.docs.find((d) => {
+        if (d.id === recordId) return false;
+        const other = d.data() as CentralCadetRecord;
+        return (
+          String(other.cadetNumber || "").trim().toUpperCase() === target.upper ||
+          String(other.officialCadetNumber || "").trim().toUpperCase() === target.upper ||
+          String(other.linkedProfileCadetNumber || "").trim().toUpperCase() === target.upper
+        );
+      });
+      if (conflictDoc) {
+        const conflictData = conflictDoc.data() as CentralCadetRecord;
+        throw new Error(
+          `${target.label} "${target.raw}" is already assigned to ${conflictData.fullName} (${conflictDoc.id}).`
+        );
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const session = getSession();
+    const actorUid = auth.currentUser?.uid || session?.uid || session?.id || "admin";
+    const actorName = session?.name || session?.email || "Administrator";
+
+    const updatedRec: CentralCadetRecord = {
+      ...base,
+      cadetNumber: nextOfficialNo,
+      officialCadetNumber: nextOfficialNo,
+      linkedProfileCadetNumber: nextCurrentNo,
+      previousProfileCadetNumber: nextPreviousNo,
+      updatedAt: nowIso,
+    };
+
+    const linkedUid = base.claimedByUserId || "";
+    let updatedCadetProfile: any = null;
+    if (linkedUid) {
+      const cpSnap = await getDoc(doc(db, "cadet_profiles", linkedUid)).catch(() => null);
+      if (cpSnap?.exists()) {
+        const prevCp = cpSnap.data() as any;
+        updatedCadetProfile = {
+          ...prevCp,
+          officialCadetNumber: nextOfficialNo,
+          currentProfileCadetNumber: nextCurrentNo,
+          previousProfileCadetNumber: nextPreviousNo,
+          cadetNumber: nextCurrentNo,
+          publicVerificationId: `BNCC-VRF-${sanitizeDocKey(nextCurrentNo)}`,
+          cadetNumberChangeReason: reason,
+          cadetNumberChangedBy: actorName,
+          cadetNumberChangedAt: nowIso,
+          updatedAt: nowIso,
+        };
+      }
+    }
+
+    const numberEntry: CadetNumberHistoryEntry = {
+      id: makeFallbackId("cnh"),
+      userId: linkedUid || recordId,
+      permanentUserId: base.claimedByPermanentUserId || "CENTRAL-ARCHIVE",
+      centralRecordId: recordId,
+      officialCadetNumber: nextOfficialNo,
+      previousProfileCadetNumber: nextPreviousNo || prevCurrentNo || "None",
+      newProfileCadetNumber: nextCurrentNo,
+      actionType:
+        officialChanged && !currentChanged
+          ? "HISTORICAL_NUMBER_CORRECTION"
+          : "PROFILE_NUMBER_UPDATE",
+      changeReason: reason,
+      changedBy: actorName,
+      changedByUid: actorUid,
+      changedAt: nowIso,
+    };
+
+    data = {
+      success: true,
+      record: updatedRec,
+      cadetProfile: updatedCadetProfile,
+      numberEntry,
+    };
+  }
+
+  if (hasLiveFirebaseUser() && data?.record) {
+    const nowIso = new Date().toISOString();
+    const rec = data.record as CentralCadetRecord;
+    await setDoc(doc(db, "central_cadet_records", recordId), rec, { merge: true }).catch(() => {});
+    if (data.cadetProfile?.userId) {
+      const cp = data.cadetProfile;
+      await setDoc(doc(db, "cadet_profiles", cp.userId), cp, { merge: true }).catch(() => {});
+      await updateDoc(doc(db, "users", cp.userId), {
+        cadetNumber: cp.cadetNumber,
+        officialCadetNumber: cp.officialCadetNumber || cp.cadetNumber,
+        currentProfileCadetNumber: cp.currentProfileCadetNumber || cp.cadetNumber,
+        updatedAt: nowIso,
+      }).catch(() => {});
+      const pubKeys = Array.from(
+        new Set(
+          [
+            cp.currentProfileCadetNumber || cp.cadetNumber,
+            cp.publicVerificationId,
+            cp.officialCadetNumber,
+            cp.officialCadetNumber ? `BNCC-VRF-${cp.officialCadetNumber}` : "",
+          ]
+            .map((k) => sanitizeDocKey(String(k || "")))
+            .filter(Boolean)
+        )
+      );
+      await Promise.all(
+        pubKeys.map((pk) =>
+          setDoc(
+            doc(db, "public_cadet_verifications", pk),
+            {
+              cadetProfileId: cp.id || cp.userId,
+              publicVerificationId: cp.publicVerificationId,
+              cadetNumber: cp.currentProfileCadetNumber || cp.cadetNumber,
+              officialCadetNumber: cp.officialCadetNumber || cp.cadetNumber,
+              currentProfileCadetNumber: cp.currentProfileCadetNumber || cp.cadetNumber,
+              updatedAt: nowIso,
+            },
+            { merge: true }
+          ).catch(() => {})
+        )
+      );
+    }
+    if (data.numberEntry?.id) {
+      await setDoc(
+        doc(db, "cadet_profile_number_history", data.numberEntry.id),
+        data.numberEntry,
+        { merge: true }
+      ).catch(() => {});
+    }
+  }
+
+  return data;
+}

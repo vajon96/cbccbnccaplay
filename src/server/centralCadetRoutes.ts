@@ -2850,6 +2850,218 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     }
   );
 
+  // Admin Direct Dual-Number Governance Edit on Central Record (Claimed or Unclaimed)
+  app.patch(
+    "/api/admin/central-cadets/:recordId/cadet-numbers",
+    requireAuth(fullAdminRoles),
+    (req, res) => {
+      if (!verifySameOriginMutation(req)) {
+        return res.status(403).json({ error: "Cross-origin request rejected" });
+      }
+      const actor = (req as any).serverUser;
+      const recordId = safeCleanText(req.params.recordId, 128);
+      const rawOfficial =
+        req.body?.officialCadetNumber !== undefined
+          ? safeCleanText(req.body.officialCadetNumber, 64).trim()
+          : undefined;
+      const rawCurrent =
+        req.body?.currentProfileCadetNumber !== undefined || req.body?.newCadetNumber !== undefined
+          ? safeCleanText(req.body?.currentProfileCadetNumber ?? req.body?.newCadetNumber ?? "", 64).trim()
+          : undefined;
+      const rawPrevious =
+        req.body?.previousProfileCadetNumber !== undefined
+          ? safeCleanText(req.body.previousProfileCadetNumber, 64).trim()
+          : undefined;
+      const changeReason = safeCleanText(req.body?.changeReason || "", 400).trim();
+
+      if (!changeReason || changeReason.length < 3) {
+        return res.status(400).json({ error: "Change Reason is required for Cadet Number updates." });
+      }
+
+      const store = readCentralStore();
+      const recIdx = store.records.findIndex((r) => r.internalRecordId === recordId);
+      if (recIdx < 0) {
+        return res.status(404).json({ error: "Central Cadet record not found." });
+      }
+      const rec = store.records[recIdx];
+      const prevOfficialNo = String(rec.officialCadetNumber || rec.cadetNumber).trim();
+      const prevCurrentNo = String(rec.linkedProfileCadetNumber || rec.cadetNumber).trim();
+      const prevPreviousNo = String(rec.previousProfileCadetNumber || "").trim();
+
+      const nextOfficialNo = rawOfficial !== undefined ? rawOfficial : prevOfficialNo;
+      const nextCurrentNo = rawCurrent !== undefined ? rawCurrent : prevCurrentNo;
+      const officialChanged = nextOfficialNo.toUpperCase() !== prevOfficialNo.toUpperCase();
+      const currentChanged = nextCurrentNo.toUpperCase() !== prevCurrentNo.toUpperCase();
+
+      let nextPreviousNo = prevPreviousNo;
+      if (rawPrevious !== undefined) {
+        nextPreviousNo = rawPrevious;
+      } else if (currentChanged) {
+        nextPreviousNo = prevCurrentNo;
+      }
+      const previousChanged = nextPreviousNo !== prevPreviousNo;
+
+      if (!nextOfficialNo || nextOfficialNo.length < 2) {
+        return res.status(400).json({ error: "Official Historical Cadet Number must be at least 2 characters." });
+      }
+      if (!nextCurrentNo || nextCurrentNo.length < 2) {
+        return res.status(400).json({ error: "Current Profile Cadet Number must be at least 2 characters." });
+      }
+      if (!officialChanged && !currentChanged && !previousChanged) {
+        return res.status(400).json({
+          error: "No changes detected across Official Historical, Current Profile, or Previous Profile Cadet Numbers.",
+        });
+      }
+
+      const candidates = [
+        ...(officialChanged ? [{ label: "Official Historical Cadet No.", upper: nextOfficialNo.toUpperCase(), raw: nextOfficialNo }] : []),
+        ...(currentChanged ? [{ label: "Current Profile Cadet No.", upper: nextCurrentNo.toUpperCase(), raw: nextCurrentNo }] : []),
+      ];
+
+      const sysStore = readCadetSystemStore();
+      const linkedUid = rec.claimedByUserId || "";
+      for (const candidate of candidates) {
+        const centralConflict = store.records.find((other) => {
+          if (other.internalRecordId === recordId) return false;
+          return (
+            cleanRawCell(other.cadetNumber).toUpperCase() === candidate.upper ||
+            cleanRawCell(other.officialCadetNumber).toUpperCase() === candidate.upper ||
+            cleanRawCell(other.linkedProfileCadetNumber).toUpperCase() === candidate.upper
+          );
+        });
+        if (centralConflict) {
+          return res.status(409).json({
+            error: `${candidate.label} "${candidate.raw}" is already assigned to ${centralConflict.fullName} (${centralConflict.internalRecordId}).`,
+          });
+        }
+        const profileConflict = sysStore.cadetProfiles.find((cp: any) => {
+          if (linkedUid && cp.userId === linkedUid) return false;
+          if (cp.centralRecordId === recordId) return false;
+          return (
+            String(cp.cadetNumber || "").trim().toUpperCase() === candidate.upper ||
+            String(cp.currentProfileCadetNumber || "").trim().toUpperCase() === candidate.upper ||
+            String(cp.officialCadetNumber || "").trim().toUpperCase() === candidate.upper
+          );
+        });
+        if (profileConflict) {
+          return res.status(409).json({
+            error: `${candidate.label} "${candidate.raw}" is already assigned to ${profileConflict.fullNameEnglish}.`,
+          });
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const actorUid = actor.uid || actor.id;
+      const actorName = actor.name || actor.email || "Administrator";
+
+      store.records[recIdx] = {
+        ...rec,
+        cadetNumber: nextOfficialNo,
+        officialCadetNumber: nextOfficialNo,
+        linkedProfileCadetNumber: nextCurrentNo,
+        previousProfileCadetNumber: nextPreviousNo,
+        updatedAt: nowIso,
+      };
+
+      const changeSummary: string[] = [];
+      if (officialChanged) changeSummary.push(`Official: ${prevOfficialNo} -> ${nextOfficialNo}`);
+      if (currentChanged) changeSummary.push(`Current Profile: ${prevCurrentNo} -> ${nextCurrentNo}`);
+      if (previousChanged) changeSummary.push(`Previous Profile: ${prevPreviousNo || "None"} -> ${nextPreviousNo || "None"}`);
+
+      store.history.unshift({
+        id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+        cadetRecordId: recordId,
+        cadetNumber: nextOfficialNo,
+        action: officialChanged ? "HISTORICAL_NUMBER_CORRECTED" : "CADET_NUMBER_CHANGED",
+        actorUid,
+        actorName,
+        source: "admin_dual_number_edit",
+        details: `Updated Cadet Numbers (${changeSummary.join(" | ")}). Reason: ${changeReason}`,
+        changedFields: {
+          ...(officialChanged ? { officialCadetNumber: { before: prevOfficialNo, after: nextOfficialNo } } : {}),
+          ...(currentChanged ? { linkedProfileCadetNumber: { before: prevCurrentNo, after: nextCurrentNo } } : {}),
+          ...(previousChanged ? { previousProfileCadetNumber: { before: prevPreviousNo, after: nextPreviousNo } } : {}),
+        },
+        timestamp: nowIso,
+      });
+
+      store.profileLinks = store.profileLinks.map((l) =>
+        l.cadetRecordId === recordId && l.status === "ACTIVE"
+          ? { ...l, cadetNumber: nextCurrentNo, officialCadetNumber: nextOfficialNo }
+          : l
+      );
+
+      let updatedCadetProfile = null;
+      let numberEntry = null;
+      if (linkedUid) {
+        const cpIdx = sysStore.cadetProfiles.findIndex((c: any) => c.userId === linkedUid);
+        if (cpIdx >= 0) {
+          const prevCp = sysStore.cadetProfiles[cpIdx];
+          updatedCadetProfile = {
+            ...prevCp,
+            officialCadetNumber: nextOfficialNo,
+            currentProfileCadetNumber: nextCurrentNo,
+            previousProfileCadetNumber: nextPreviousNo,
+            cadetNumber: nextCurrentNo,
+            publicVerificationId: `BNCC-VRF-${nextCurrentNo.replace(/[^A-Z0-9-]/gi, "").toUpperCase()}`,
+            cadetNumberChangeReason: changeReason,
+            cadetNumberChangedBy: actorName,
+            cadetNumberChangedAt: nowIso,
+            updatedAt: nowIso,
+          };
+          sysStore.cadetProfiles[cpIdx] = updatedCadetProfile;
+        }
+        const uIdx = sysStore.users.findIndex((u: any) => u.uid === linkedUid);
+        if (uIdx >= 0) {
+          sysStore.users[uIdx] = {
+            ...sysStore.users[uIdx],
+            cadetNumber: nextCurrentNo,
+            officialCadetNumber: nextOfficialNo,
+            currentProfileCadetNumber: nextCurrentNo,
+            updatedAt: nowIso,
+          };
+        }
+      }
+
+      if (!Array.isArray(sysStore.numberHistory)) sysStore.numberHistory = [];
+      numberEntry = {
+        id: `cnh_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+        userId: linkedUid || recordId,
+        permanentUserId: rec.claimedByPermanentUserId || "CENTRAL-ARCHIVE",
+        centralRecordId: recordId,
+        officialCadetNumber: nextOfficialNo,
+        previousProfileCadetNumber: nextPreviousNo || prevCurrentNo || "None",
+        newProfileCadetNumber: nextCurrentNo,
+        actionType: officialChanged && !currentChanged ? "HISTORICAL_NUMBER_CORRECTION" : "PROFILE_NUMBER_UPDATE",
+        changeReason,
+        changedBy: actorName,
+        changedByUid: actorUid,
+        changedAt: nowIso,
+      };
+      sysStore.numberHistory.unshift(numberEntry);
+
+      sysStore.auditLogs.unshift(
+        makeCadetSystemAuditEntry({
+          actor,
+          action: "CENTRAL_CADET_NUMBERS_UPDATED",
+          targetUserId: linkedUid || undefined,
+          targetCadetNumber: nextCurrentNo,
+          details: `Admin updated Central Cadet Numbers for ${rec.fullName} (${changeSummary.join(" | ")}). Reason: ${changeReason}`,
+        })
+      );
+
+      writeCentralStore(store);
+      writeCadetSystemStore(sysStore);
+
+      return res.json({
+        success: true,
+        record: store.records[recIdx],
+        cadetProfile: updatedCadetProfile,
+        numberEntry,
+      });
+    }
+  );
+
   return {
     centralCadetsFilePath: CENTRAL_CADETS_FILE,
     readCentralStore,
@@ -3075,6 +3287,8 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       userId: string;
       centralRecordId?: string;
       officialCadetNumber: string;
+      previousOfficialCadetNumber?: string;
+      officialChanged?: boolean;
       previousProfileCadetNumber: string;
       newProfileCadetNumber: string;
       changeReason: string;
@@ -3090,27 +3304,36 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       );
       if (recIdx >= 0) {
         const rec = store.records[recIdx];
-        const origNo = rec.officialCadetNumber || rec.cadetNumber;
-        // CRITICAL: Never overwrite historical rec.cadetNumber or rec.officialCadetNumber!
+        const prevOrigNo = params.previousOfficialCadetNumber || rec.officialCadetNumber || rec.cadetNumber;
+        const nextOrigNo = params.officialChanged ? params.officialCadetNumber : prevOrigNo;
         store.records[recIdx] = {
           ...rec,
-          officialCadetNumber: origNo,
+          cadetNumber: nextOrigNo,
+          officialCadetNumber: nextOrigNo,
           linkedProfileCadetNumber: params.newProfileCadetNumber,
+          previousProfileCadetNumber: params.previousProfileCadetNumber,
           updatedAt: nowIso,
         };
         store.history.unshift({
           id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
           cadetRecordId: rec.internalRecordId,
-          cadetNumber: origNo,
-          action: "CADET_NUMBER_CHANGED",
+          cadetNumber: nextOrigNo,
+          action: params.officialChanged ? "HISTORICAL_NUMBER_CORRECTED" : "CADET_NUMBER_CHANGED",
           actorUid: params.actorUid,
           actorName: params.actorName,
           source: "admin_cadet_number_update",
-          details: `Updated active Profile Cadet No. ${params.previousProfileCadetNumber} -> ${params.newProfileCadetNumber} (Historical Official No. ${origNo} preserved). Reason: ${params.changeReason}`,
+          details: `Updated Cadet Numbers (Official: ${prevOrigNo} -> ${nextOrigNo} | Current Profile -> ${params.newProfileCadetNumber} | Previous Profile -> ${params.previousProfileCadetNumber || "None"}). Reason: ${params.changeReason}`,
           changedFields: {
+            ...(params.officialChanged
+              ? { officialCadetNumber: { before: prevOrigNo, after: nextOrigNo } }
+              : {}),
             linkedProfileCadetNumber: {
-              before: params.previousProfileCadetNumber,
+              before: rec.linkedProfileCadetNumber || prevOrigNo,
               after: params.newProfileCadetNumber,
+            },
+            previousProfileCadetNumber: {
+              before: rec.previousProfileCadetNumber || "",
+              after: params.previousProfileCadetNumber,
             },
           },
           timestamp: nowIso,
@@ -3122,7 +3345,9 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           ? {
               ...l,
               cadetNumber: params.newProfileCadetNumber,
-              officialCadetNumber: l.officialCadetNumber || params.officialCadetNumber,
+              officialCadetNumber: params.officialChanged
+                ? params.officialCadetNumber
+                : l.officialCadetNumber || params.officialCadetNumber,
             }
           : l
       );

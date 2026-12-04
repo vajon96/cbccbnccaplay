@@ -5974,12 +5974,20 @@ app.patch("/api/cadet-system/admin/cadet/:userId/cadet-number", requireAuth(FULL
   }
   const actor = (req as any).serverUser as ServerSessionUser;
   const userId = safeCleanText(req.params.userId, 128);
-  const newCadetNumber = safeCleanText(req.body?.newCadetNumber || "", 64).trim();
+  const rawOfficial =
+    req.body?.officialCadetNumber !== undefined
+      ? safeCleanText(req.body.officialCadetNumber, 64).trim()
+      : undefined;
+  const rawCurrent =
+    req.body?.currentProfileCadetNumber !== undefined || req.body?.newCadetNumber !== undefined
+      ? safeCleanText(req.body?.currentProfileCadetNumber ?? req.body?.newCadetNumber ?? "", 64).trim()
+      : undefined;
+  const rawPrevious =
+    req.body?.previousProfileCadetNumber !== undefined
+      ? safeCleanText(req.body.previousProfileCadetNumber, 64).trim()
+      : undefined;
   const changeReason = safeCleanText(req.body?.changeReason || "", 400).trim();
 
-  if (!newCadetNumber || newCadetNumber.length < 2) {
-    return res.status(400).json({ error: "Valid new Profile Cadet Number is required." });
-  }
   if (!changeReason || changeReason.length < 3) {
     return res.status(400).json({ error: "Change Reason is required for Cadet Number updates." });
   }
@@ -5991,45 +5999,89 @@ app.patch("/api/cadet-system/admin/cadet/:userId/cadet-number", requireAuth(FULL
   }
 
   const prev = store.cadetProfiles[cIdx];
-  const officialNo = String(prev.officialCadetNumber || prev.cadetNumber).trim();
+  const prevOfficialNo = String(prev.officialCadetNumber || prev.cadetNumber).trim();
   const prevCurrentNo = String(prev.currentProfileCadetNumber || prev.cadetNumber).trim();
-  const candidateUpper = newCadetNumber.toUpperCase();
+  const prevPreviousNo = String(prev.previousProfileCadetNumber || "").trim();
 
-  if (candidateUpper === prevCurrentNo.toUpperCase()) {
-    return res.status(400).json({ error: "New Cadet Number matches the existing Current Profile Cadet Number." });
+  const nextOfficialNo = rawOfficial !== undefined ? rawOfficial : prevOfficialNo;
+  const nextCurrentNo = rawCurrent !== undefined ? rawCurrent : prevCurrentNo;
+  const currentChanged = nextCurrentNo.toUpperCase() !== prevCurrentNo.toUpperCase();
+  const officialChanged = nextOfficialNo.toUpperCase() !== prevOfficialNo.toUpperCase();
+
+  let nextPreviousNo = prevPreviousNo;
+  if (rawPrevious !== undefined) {
+    nextPreviousNo = rawPrevious;
+  } else if (currentChanged) {
+    nextPreviousNo = prevCurrentNo;
   }
+  const previousChanged = nextPreviousNo !== prevPreviousNo;
 
-  // Enforce global uniqueness across all OTHER cadets' active and official numbers
-  const profileConflict = store.cadetProfiles.find((c) => {
-    if (c.userId === userId) return false;
-    return (
-      String(c.cadetNumber || "").trim().toUpperCase() === candidateUpper ||
-      String(c.currentProfileCadetNumber || "").trim().toUpperCase() === candidateUpper ||
-      String(c.officialCadetNumber || "").trim().toUpperCase() === candidateUpper
-    );
-  });
-  if (profileConflict) {
-    return res.status(409).json({
-      error: `Cadet Number "${newCadetNumber}" is already assigned to ${profileConflict.fullNameEnglish} (${profileConflict.permanentUserId}).`,
+  if (!nextOfficialNo || nextOfficialNo.length < 2) {
+    return res.status(400).json({ error: "Official Historical Cadet Number must be at least 2 characters." });
+  }
+  if (!nextCurrentNo || nextCurrentNo.length < 2) {
+    return res.status(400).json({ error: "Current Profile Cadet Number must be at least 2 characters." });
+  }
+  if (!officialChanged && !currentChanged && !previousChanged) {
+    return res.status(400).json({
+      error: "No changes detected across Official Historical, Current Profile, or Previous Profile Cadet Numbers.",
     });
   }
-  if (centralCadetApi?.hasActiveNumberConflict?.(candidateUpper, userId)) {
-    return res.status(409).json({
-      error: `Cadet Number "${newCadetNumber}" belongs to another record in the Central Cadet Database.`,
+
+  const candidatesToCheck: Array<{ label: string; upper: string; raw: string }> = [];
+  if (officialChanged) {
+    candidatesToCheck.push({
+      label: "Official Historical Cadet Number",
+      upper: nextOfficialNo.toUpperCase(),
+      raw: nextOfficialNo,
     });
+  }
+  if (currentChanged && nextCurrentNo.toUpperCase() !== nextOfficialNo.toUpperCase()) {
+    candidatesToCheck.push({
+      label: "Current Profile Cadet Number",
+      upper: nextCurrentNo.toUpperCase(),
+      raw: nextCurrentNo,
+    });
+  } else if (currentChanged && !officialChanged) {
+    candidatesToCheck.push({
+      label: "Current Profile Cadet Number",
+      upper: nextCurrentNo.toUpperCase(),
+      raw: nextCurrentNo,
+    });
+  }
+
+  for (const candidate of candidatesToCheck) {
+    const profileConflict = store.cadetProfiles.find((c) => {
+      if (c.userId === userId) return false;
+      return (
+        String(c.cadetNumber || "").trim().toUpperCase() === candidate.upper ||
+        String(c.currentProfileCadetNumber || "").trim().toUpperCase() === candidate.upper ||
+        String(c.officialCadetNumber || "").trim().toUpperCase() === candidate.upper
+      );
+    });
+    if (profileConflict) {
+      return res.status(409).json({
+        error: `${candidate.label} "${candidate.raw}" is already assigned to ${profileConflict.fullNameEnglish} (${profileConflict.permanentUserId}).`,
+      });
+    }
+    if (centralCadetApi?.hasActiveNumberConflict?.(candidate.upper, userId)) {
+      return res.status(409).json({
+        error: `${candidate.label} "${candidate.raw}" belongs to another record in the Central Cadet Database.`,
+      });
+    }
   }
 
   const nowIso = new Date().toISOString();
   const actorName = actor.name || actor.email || "Administrator";
   const actorUid = actor.uid || actor.id;
-  const newVerificationId = `BNCC-VRF-${newCadetNumber.replace(/[^A-Z0-9-]/gi, "").toUpperCase()}`;
+  const newVerificationId = `BNCC-VRF-${nextCurrentNo.replace(/[^A-Z0-9-]/gi, "").toUpperCase()}`;
 
   const updated = {
     ...prev,
-    officialCadetNumber: officialNo,
-    previousProfileCadetNumber: prevCurrentNo,
-    currentProfileCadetNumber: newCadetNumber,
-    cadetNumber: newCadetNumber,
+    officialCadetNumber: nextOfficialNo,
+    previousProfileCadetNumber: nextPreviousNo,
+    currentProfileCadetNumber: nextCurrentNo,
+    cadetNumber: nextCurrentNo,
     publicVerificationId: newVerificationId,
     cadetNumberChangeReason: changeReason,
     cadetNumberChangedBy: actorName,
@@ -6042,9 +6094,9 @@ app.patch("/api/cadet-system/admin/cadet/:userId/cadet-number", requireAuth(FULL
   if (uIdx >= 0) {
     store.users[uIdx] = {
       ...store.users[uIdx],
-      cadetNumber: newCadetNumber,
-      officialCadetNumber: officialNo,
-      currentProfileCadetNumber: newCadetNumber,
+      cadetNumber: nextCurrentNo,
+      officialCadetNumber: nextOfficialNo,
+      currentProfileCadetNumber: nextCurrentNo,
       updatedAt: nowIso,
     };
   }
@@ -6054,9 +6106,13 @@ app.patch("/api/cadet-system/admin/cadet/:userId/cadet-number", requireAuth(FULL
     userId,
     permanentUserId: prev.permanentUserId || makePermanentUserId(userId),
     centralRecordId: prev.centralRecordId || "",
-    officialCadetNumber: officialNo,
-    previousProfileCadetNumber: prevCurrentNo,
-    newProfileCadetNumber: newCadetNumber,
+    officialCadetNumber: nextOfficialNo,
+    previousProfileCadetNumber: nextPreviousNo || prevCurrentNo || "None",
+    newProfileCadetNumber: nextCurrentNo,
+    actionType:
+      officialChanged && !currentChanged
+        ? ("HISTORICAL_NUMBER_CORRECTION" as const)
+        : ("PROFILE_NUMBER_UPDATE" as const),
     changeReason,
     changedBy: actorName,
     changedByUid: actorUid,
@@ -6065,13 +6121,19 @@ app.patch("/api/cadet-system/admin/cadet/:userId/cadet-number", requireAuth(FULL
   if (!Array.isArray(store.numberHistory)) store.numberHistory = [];
   store.numberHistory.unshift(numberEntry);
 
+  const changeParts: string[] = [];
+  if (officialChanged) changeParts.push(`Official Historical: ${prevOfficialNo} -> ${nextOfficialNo}`);
+  if (currentChanged) changeParts.push(`Current Profile: ${prevCurrentNo} -> ${nextCurrentNo}`);
+  if (previousChanged) changeParts.push(`Previous Profile: ${prevPreviousNo || "None"} -> ${nextPreviousNo || "None"}`);
+  const summaryText = changeParts.join(" | ");
+
   store.serviceRecords.unshift({
     id: `srv_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
     userId,
     cadetProfileId: userId,
     eventType: "CADET_NUMBER_ASSIGNED",
-    title: `Profile Cadet Number Updated: ${prevCurrentNo} -> ${newCadetNumber}`,
-    description: `Official Historical Cadet No. (${officialNo}) preserved read-only. Reason: ${changeReason}`,
+    title: `Cadet Number Governance Updated`,
+    description: `${summaryText}. Reason: ${changeReason}`,
     effectiveDate: nowIso.slice(0, 10),
     recordedByUid: actorUid,
     recordedByName: actorName,
@@ -6083,10 +6145,18 @@ app.patch("/api/cadet-system/admin/cadet/:userId/cadet-number", requireAuth(FULL
       actor,
       action: "CADET_NUMBER_UPDATED",
       targetUserId: userId,
-      targetCadetNumber: newCadetNumber,
-      details: `Updated active Profile Cadet No. ${prevCurrentNo} -> ${newCadetNumber} (Historical Official No. ${officialNo} untouched). Reason: ${changeReason}`,
-      beforeState: { officialCadetNumber: officialNo, currentProfileCadetNumber: prevCurrentNo },
-      afterState: { officialCadetNumber: officialNo, currentProfileCadetNumber: newCadetNumber },
+      targetCadetNumber: nextCurrentNo,
+      details: `${summaryText}. Reason: ${changeReason}`,
+      beforeState: {
+        officialCadetNumber: prevOfficialNo,
+        currentProfileCadetNumber: prevCurrentNo,
+        previousProfileCadetNumber: prevPreviousNo,
+      },
+      afterState: {
+        officialCadetNumber: nextOfficialNo,
+        currentProfileCadetNumber: nextCurrentNo,
+        previousProfileCadetNumber: nextPreviousNo,
+      },
     })
   );
 
@@ -6096,9 +6166,11 @@ app.patch("/api/cadet-system/admin/cadet/:userId/cadet-number", requireAuth(FULL
     centralCadetApi?.syncProfileCadetNumberChange?.({
       userId,
       centralRecordId: prev.centralRecordId,
-      officialCadetNumber: officialNo,
-      previousProfileCadetNumber: prevCurrentNo,
-      newProfileCadetNumber: newCadetNumber,
+      officialCadetNumber: nextOfficialNo,
+      previousOfficialCadetNumber: prevOfficialNo,
+      officialChanged,
+      previousProfileCadetNumber: nextPreviousNo,
+      newProfileCadetNumber: nextCurrentNo,
       changeReason,
       actorUid,
       actorName,
@@ -6112,7 +6184,7 @@ app.patch("/api/cadet-system/admin/cadet/:userId/cadet-number", requireAuth(FULL
     publicVerification: buildPublicCadetProjection(updated),
     officialProjection: buildPublicCadetProjection({
       ...updated,
-      publicVerificationId: `BNCC-VRF-${officialNo.replace(/[^A-Z0-9-]/gi, "").toUpperCase()}`,
+      publicVerificationId: `BNCC-VRF-${nextOfficialNo.replace(/[^A-Z0-9-]/gi, "").toUpperCase()}`,
     }),
   });
 });

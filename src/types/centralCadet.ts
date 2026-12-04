@@ -75,6 +75,7 @@ export interface CentralCadetRecord {
   cadetNumber: string;
   officialCadetNumber?: string;
   linkedProfileCadetNumber?: string;
+  previousProfileCadetNumber?: string;
   exCadetNumber: string;
 
   // Claim & Linking State (1-to-1 with User Account once Approved)

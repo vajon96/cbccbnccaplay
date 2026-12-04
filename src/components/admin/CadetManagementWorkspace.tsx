@@ -25,6 +25,8 @@ import {
   CreditCard,
   Trash2,
   UserX,
+  Edit3,
+  X,
 } from "lucide-react";
 import {
   AdminAuditLogRecord,
@@ -187,8 +189,11 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
   }>({ cadetStatus: "Active Cadet", endDate: "", reason: "" });
 
   const [numberForm, setNumberForm] = useState({
-    newCadetNumber: "",
+    officialCadetNumber: "",
+    currentProfileCadetNumber: "",
+    previousProfileCadetNumber: "",
     changeReason: "",
+    editingField: null as null | "all" | "official" | "current" | "previous",
   });
 
   const [promoteForm, setPromoteForm] = useState({
@@ -444,11 +449,18 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
           reason: bundle.cadetProfile.revocationReason || "",
         });
         setNumberForm({
-          newCadetNumber:
+          officialCadetNumber:
+            bundle.cadetProfile.officialCadetNumber ||
+            bundle.cadetProfile.cadetNumber ||
+            "",
+          currentProfileCadetNumber:
             bundle.cadetProfile.currentProfileCadetNumber ||
             bundle.cadetProfile.cadetNumber ||
             "",
+          previousProfileCadetNumber:
+            bundle.cadetProfile.previousProfileCadetNumber || "",
           changeReason: "",
+          editingField: null,
         });
         setPromoteForm({
           rank: bundle.cadetProfile.currentRank || orgConfig.ranks[0] || "Cadet",
@@ -497,14 +509,16 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
     try {
       const res = await adminUpdateCadetProfileNumber({
         userId: activeBundle.user.uid,
-        newCadetNumber: numberForm.newCadetNumber.trim(),
+        officialCadetNumber: numberForm.officialCadetNumber.trim(),
+        currentProfileCadetNumber: numberForm.currentProfileCadetNumber.trim(),
+        previousProfileCadetNumber: numberForm.previousProfileCadetNumber.trim(),
         changeReason: numberForm.changeReason.trim(),
       });
       notify(
         "success",
-        `Current Profile Cadet No. updated to ${res.cadetProfile.currentProfileCadetNumber}. Official Historical No. (${res.cadetProfile.officialCadetNumber}) remains preserved.`
+        `Cadet Numbers updated: Official (${res.cadetProfile.officialCadetNumber}) · Current Profile (${res.cadetProfile.currentProfileCadetNumber}) · Previous (${res.cadetProfile.previousProfileCadetNumber || "None"}).`
       );
-      setNumberForm((prev) => ({ ...prev, changeReason: "" }));
+      setNumberForm((prev) => ({ ...prev, changeReason: "", editingField: null }));
       await refreshActiveBundle();
     } catch (err: any) {
       notify("error", err?.message || "Cadet Number update failed.");
@@ -1732,37 +1746,156 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
 
                   {/* Dual Cadet Number Management (Admin Only) */}
                   <div className="border-t border-white/10 pt-5 space-y-4">
-                    <div>
-                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#C5A059]">
-                        Cadet Number Management (Dual-Number Governance)
-                      </h4>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
-                        Only authorized Administrators can update the Current Profile Cadet Number. The Official Historical Cadet Number remains permanently read-only and searchable.
-                      </p>
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#C5A059]">
+                          Cadet Number Management (Dual-Number Governance)
+                        </h4>
+                        <p className="text-[11px] text-slate-400 mt-0.5">
+                          Only authorized Administrators can edit Official Historical, Current Profile, and Previous Profile Cadet Numbers. Every update requires an audit reason and preserves full history.
+                        </p>
+                      </div>
+                      {numberForm.editingField === null && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setNumberForm({
+                              officialCadetNumber:
+                                activeBundle.cadetProfile!.officialCadetNumber ||
+                                activeBundle.cadetProfile!.cadetNumber ||
+                                "",
+                              currentProfileCadetNumber:
+                                activeBundle.cadetProfile!.currentProfileCadetNumber ||
+                                activeBundle.cadetProfile!.cadetNumber ||
+                                "",
+                              previousProfileCadetNumber:
+                                activeBundle.cadetProfile!.previousProfileCadetNumber || "",
+                              changeReason: "",
+                              editingField: "all",
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-lg bg-[#C5A059]/15 hover:bg-[#C5A059]/25 border border-[#C5A059]/40 text-[#C5A059] text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Edit3 size={12} /> Edit Numbers
+                        </button>
+                      )}
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-                      <div className="p-3 rounded-xl bg-[#020B18] border border-amber-500/25">
-                        <p className="text-[10px] font-bold uppercase text-amber-300">
-                          Official Historical Cadet No. (READ ONLY)
-                        </p>
-                        <p className="font-mono font-extrabold text-white mt-0.5">
+                      <div
+                        className={`p-3 rounded-xl bg-[#020B18] border ${
+                          numberForm.editingField === "official"
+                            ? "border-[#C5A059] ring-1 ring-[#C5A059]/50"
+                            : "border-amber-500/25"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[10px] font-bold uppercase text-amber-300">
+                            Official Historical Cadet No.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNumberForm({
+                                officialCadetNumber:
+                                  activeBundle.cadetProfile!.officialCadetNumber ||
+                                  activeBundle.cadetProfile!.cadetNumber ||
+                                  "",
+                                currentProfileCadetNumber:
+                                  activeBundle.cadetProfile!.currentProfileCadetNumber ||
+                                  activeBundle.cadetProfile!.cadetNumber ||
+                                  "",
+                                previousProfileCadetNumber:
+                                  activeBundle.cadetProfile!.previousProfileCadetNumber || "",
+                                changeReason: numberForm.changeReason,
+                                editingField: "official",
+                              })
+                            }
+                            className="px-2 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/30 text-amber-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                            title="Edit Official Historical Cadet No."
+                          >
+                            <Edit3 size={10} /> Edit
+                          </button>
+                        </div>
+                        <p className="font-mono font-extrabold text-white mt-1">
                           {activeBundle.cadetProfile.officialCadetNumber || activeBundle.cadetProfile.cadetNumber}
                         </p>
                       </div>
-                      <div className="p-3 rounded-xl bg-[#020B18] border border-emerald-500/25">
-                        <p className="text-[10px] font-bold uppercase text-emerald-300">
-                          Current Profile Cadet No.
-                        </p>
-                        <p className="font-mono font-extrabold text-white mt-0.5">
+                      <div
+                        className={`p-3 rounded-xl bg-[#020B18] border ${
+                          numberForm.editingField === "current"
+                            ? "border-[#C5A059] ring-1 ring-[#C5A059]/50"
+                            : "border-emerald-500/25"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[10px] font-bold uppercase text-emerald-300">
+                            Current Profile Cadet No.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNumberForm({
+                                officialCadetNumber:
+                                  activeBundle.cadetProfile!.officialCadetNumber ||
+                                  activeBundle.cadetProfile!.cadetNumber ||
+                                  "",
+                                currentProfileCadetNumber:
+                                  activeBundle.cadetProfile!.currentProfileCadetNumber ||
+                                  activeBundle.cadetProfile!.cadetNumber ||
+                                  "",
+                                previousProfileCadetNumber:
+                                  activeBundle.cadetProfile!.previousProfileCadetNumber || "",
+                                changeReason: numberForm.changeReason,
+                                editingField: "current",
+                              })
+                            }
+                            className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/30 text-emerald-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                            title="Edit Current Profile Cadet No."
+                          >
+                            <Edit3 size={10} /> Edit
+                          </button>
+                        </div>
+                        <p className="font-mono font-extrabold text-white mt-1">
                           {activeBundle.cadetProfile.currentProfileCadetNumber || activeBundle.cadetProfile.cadetNumber}
                         </p>
                       </div>
-                      <div className="p-3 rounded-xl bg-[#020B18] border border-white/10">
-                        <p className="text-[10px] font-bold uppercase text-slate-400">
-                          Previous Profile Cadet No.
-                        </p>
-                        <p className="font-mono text-slate-200 mt-0.5">
+                      <div
+                        className={`p-3 rounded-xl bg-[#020B18] border ${
+                          numberForm.editingField === "previous"
+                            ? "border-[#C5A059] ring-1 ring-[#C5A059]/50"
+                            : "border-white/10"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[10px] font-bold uppercase text-slate-400">
+                            Previous Profile Cadet No.
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setNumberForm({
+                                officialCadetNumber:
+                                  activeBundle.cadetProfile!.officialCadetNumber ||
+                                  activeBundle.cadetProfile!.cadetNumber ||
+                                  "",
+                                currentProfileCadetNumber:
+                                  activeBundle.cadetProfile!.currentProfileCadetNumber ||
+                                  activeBundle.cadetProfile!.cadetNumber ||
+                                  "",
+                                previousProfileCadetNumber:
+                                  activeBundle.cadetProfile!.previousProfileCadetNumber || "",
+                                changeReason: numberForm.changeReason,
+                                editingField: "previous",
+                              })
+                            }
+                            className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 border border-white/15 text-slate-200 text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                            title="Edit Previous Profile Cadet No."
+                          >
+                            <Edit3 size={10} /> Edit
+                          </button>
+                        </div>
+                        <p className="font-mono text-slate-200 mt-1">
                           {activeBundle.cadetProfile.previousProfileCadetNumber || "None"}
                         </p>
                       </div>
@@ -1770,49 +1903,124 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                         <p className="text-[10px] font-bold uppercase text-slate-400">
                           Changed By / Date
                         </p>
-                        <p className="text-slate-200 mt-0.5 truncate">
+                        <p className="text-slate-200 mt-1 truncate">
                           {activeBundle.cadetProfile.cadetNumberChangedBy || "Initial Record"}
                         </p>
                       </div>
                     </div>
 
-                    <form onSubmit={handleUpdateCadetProfileNumber} className="grid grid-cols-1 md:grid-cols-12 gap-3 text-xs items-end">
-                      <div className="md:col-span-4">
-                        <label className="block font-bold text-slate-300 mb-1">
-                          New Current Profile Cadet Number *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={numberForm.newCadetNumber}
-                          onChange={(e) => setNumberForm({ ...numberForm, newCadetNumber: e.target.value })}
-                          placeholder="e.g., 25154352"
-                          className="w-full bg-[#020B18] border border-white/15 rounded-xl px-3 py-2.5 text-white font-mono"
-                        />
-                      </div>
-                      <div className="md:col-span-5">
-                        <label className="block font-bold text-slate-300 mb-1">
-                          Reason for Change *
-                        </label>
-                        <input
-                          type="text"
-                          required
-                          value={numberForm.changeReason}
-                          onChange={(e) => setNumberForm({ ...numberForm, changeReason: e.target.value })}
-                          placeholder="Required audit reason for Cadet Number change"
-                          className="w-full bg-[#020B18] border border-white/15 rounded-xl px-3 py-2.5 text-white"
-                        />
-                      </div>
-                      <div className="md:col-span-3">
-                        <button
-                          type="submit"
-                          disabled={actionBusy}
-                          className="w-full py-2.5 px-4 rounded-xl bg-[#C5A059] text-[#002147] font-extrabold cursor-pointer disabled:opacity-50"
-                        >
-                          Update Cadet Number
-                        </button>
-                      </div>
-                    </form>
+                    {numberForm.editingField !== null && (
+                      <form
+                        onSubmit={handleUpdateCadetProfileNumber}
+                        className="p-4 rounded-xl bg-[#020B18] border border-[#C5A059]/40 space-y-3 text-xs"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="font-bold text-[#C5A059]">
+                            Admin Cadet Number Editor
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => setNumberForm((p) => ({ ...p, editingField: null }))}
+                            className="text-slate-400 hover:text-white flex items-center gap-1 text-[11px] cursor-pointer"
+                          >
+                            <X size={13} /> Cancel
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                          <div>
+                            <label className="block font-bold text-amber-300 mb-1">
+                              Official Historical Cadet No. *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              autoFocus={numberForm.editingField === "official"}
+                              value={numberForm.officialCadetNumber}
+                              onChange={(e) =>
+                                setNumberForm({ ...numberForm, officialCadetNumber: e.target.value })
+                              }
+                              placeholder="e.g., 23154352"
+                              className={`w-full bg-[#061830] border rounded-xl px-3 py-2.5 text-white font-mono outline-none ${
+                                numberForm.editingField === "official"
+                                  ? "border-[#C5A059]"
+                                  : "border-white/15 focus:border-[#C5A059]"
+                              }`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-bold text-emerald-300 mb-1">
+                              Current Profile Cadet No. *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              autoFocus={numberForm.editingField === "current"}
+                              value={numberForm.currentProfileCadetNumber}
+                              onChange={(e) =>
+                                setNumberForm({
+                                  ...numberForm,
+                                  currentProfileCadetNumber: e.target.value,
+                                })
+                              }
+                              placeholder="e.g., 25154352"
+                              className={`w-full bg-[#061830] border rounded-xl px-3 py-2.5 text-white font-mono outline-none ${
+                                numberForm.editingField === "current"
+                                  ? "border-[#C5A059]"
+                                  : "border-white/15 focus:border-[#C5A059]"
+                              }`}
+                            />
+                          </div>
+                          <div>
+                            <label className="block font-bold text-slate-300 mb-1">
+                              Previous Profile Cadet No.
+                            </label>
+                            <input
+                              type="text"
+                              autoFocus={numberForm.editingField === "previous"}
+                              value={numberForm.previousProfileCadetNumber}
+                              onChange={(e) =>
+                                setNumberForm({
+                                  ...numberForm,
+                                  previousProfileCadetNumber: e.target.value,
+                                })
+                              }
+                              placeholder="Leave empty or enter previous no."
+                              className={`w-full bg-[#061830] border rounded-xl px-3 py-2.5 text-white font-mono outline-none ${
+                                numberForm.editingField === "previous"
+                                  ? "border-[#C5A059]"
+                                  : "border-white/15 focus:border-[#C5A059]"
+                              }`}
+                            />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+                          <div className="md:col-span-8">
+                            <label className="block font-bold text-slate-300 mb-1">
+                              Reason for Change *
+                            </label>
+                            <input
+                              type="text"
+                              required
+                              value={numberForm.changeReason}
+                              onChange={(e) =>
+                                setNumberForm({ ...numberForm, changeReason: e.target.value })
+                              }
+                              placeholder="Required audit reason for Cadet Number update"
+                              className="w-full bg-[#061830] border border-white/15 rounded-xl px-3 py-2.5 text-white outline-none focus:border-[#C5A059]"
+                            />
+                          </div>
+                          <div className="md:col-span-4 flex gap-2">
+                            <button
+                              type="submit"
+                              disabled={actionBusy}
+                              className="flex-1 py-2.5 px-4 rounded-xl bg-[#C5A059] hover:bg-[#d4b068] text-[#002147] font-extrabold cursor-pointer disabled:opacity-50"
+                            >
+                              {actionBusy ? "Saving..." : "Save Changes"}
+                            </button>
+                          </div>
+                        </div>
+                      </form>
+                    )}
 
                     {activeBundle.numberHistory && activeBundle.numberHistory.length > 0 && (
                       <div className="space-y-2 pt-2">

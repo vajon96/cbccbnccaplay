@@ -1130,20 +1130,47 @@ export async function updateCadetLifecycleStatus(
 
 export async function adminUpdateCadetProfileNumber(payload: {
   userId: string;
-  newCadetNumber: string;
+  officialCadetNumber?: string;
+  newCadetNumber?: string;
+  currentProfileCadetNumber?: string;
+  previousProfileCadetNumber?: string;
   changeReason: string;
 }): Promise<{
   cadetProfile: CadetProfileRecord;
   numberEntry: CadetNumberHistoryEntry;
 }> {
-  const newNo = String(payload.newCadetNumber || "").trim();
+  const officialInput =
+    payload.officialCadetNumber !== undefined
+      ? String(payload.officialCadetNumber).trim()
+      : undefined;
+  const currentRaw =
+    payload.currentProfileCadetNumber !== undefined
+      ? payload.currentProfileCadetNumber
+      : payload.newCadetNumber;
+  const currentInput = currentRaw !== undefined ? String(currentRaw).trim() : undefined;
+  const previousInput =
+    payload.previousProfileCadetNumber !== undefined
+      ? String(payload.previousProfileCadetNumber).trim()
+      : undefined;
   const reason = String(payload.changeReason || "").trim();
-  if (!newNo || newNo.length < 2) {
-    throw new Error("Please enter a valid new Profile Cadet Number.");
+
+  if (officialInput !== undefined && officialInput.length < 2) {
+    throw new Error("Official Historical Cadet Number must be at least 2 characters.");
+  }
+  if (currentInput !== undefined && currentInput.length < 2) {
+    throw new Error("Current Profile Cadet Number must be at least 2 characters.");
   }
   if (!reason || reason.length < 3) {
     throw new Error("Change Reason is required when updating Cadet Number.");
   }
+
+  const requestBody: Record<string, string> = { changeReason: reason };
+  if (officialInput !== undefined) requestBody.officialCadetNumber = officialInput;
+  if (currentInput !== undefined) {
+    requestBody.currentProfileCadetNumber = currentInput;
+    requestBody.newCadetNumber = currentInput;
+  }
+  if (previousInput !== undefined) requestBody.previousProfileCadetNumber = previousInput;
 
   const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
   const res = await apiFetch(
@@ -1152,7 +1179,7 @@ export async function adminUpdateCadetProfileNumber(payload: {
       method: "PATCH",
       headers,
       credentials: "include",
-      body: JSON.stringify({ newCadetNumber: newNo, changeReason: reason }),
+      body: JSON.stringify(requestBody),
     }
   ).catch(() => null);
 
@@ -1169,19 +1196,23 @@ export async function adminUpdateCadetProfileNumber(payload: {
     if (hasLiveFirebaseUser()) {
       const cp = serverData.cadetProfile as CadetProfileRecord;
       const ne = serverData.numberEntry as CadetNumberHistoryEntry;
+      const nowIso = new Date().toISOString();
       await Promise.all([
         setDoc(doc(db, "cadet_profiles", payload.userId), cp, { merge: true }).catch(() => {}),
         updateDoc(doc(db, "users", payload.userId), {
           cadetNumber: cp.cadetNumber,
           officialCadetNumber: cp.officialCadetNumber || cp.cadetNumber,
           currentProfileCadetNumber: cp.currentProfileCadetNumber || cp.cadetNumber,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso,
         }).catch(() => {}),
         setDoc(doc(db, "cadet_profile_number_history", ne.id), ne, { merge: true }).catch(() => {}),
         cp.centralRecordId
           ? updateDoc(doc(db, "central_cadet_records", cp.centralRecordId), {
+              cadetNumber: cp.officialCadetNumber || cp.cadetNumber,
+              officialCadetNumber: cp.officialCadetNumber || cp.cadetNumber,
               linkedProfileCadetNumber: cp.currentProfileCadetNumber || cp.cadetNumber,
-              updatedAt: new Date().toISOString(),
+              previousProfileCadetNumber: cp.previousProfileCadetNumber || "",
+              updatedAt: nowIso,
             }).catch(() => {})
           : Promise.resolve(),
         syncPublicCadetProjectionToFirestore(cp),
@@ -1204,25 +1235,52 @@ export async function adminUpdateCadetProfileNumber(payload: {
     throw new Error("Cadet profile not found in database.");
   }
   const prev = profSnap.data() as CadetProfileRecord;
-  const available = await isCadetNumberAvailable(newNo, payload.userId);
-  if (!available) {
-    throw new Error(`Cadet Number "${newNo}" is already assigned to another Cadet.`);
+  const prevOfficialNo = String(prev.officialCadetNumber || prev.cadetNumber).trim();
+  const prevCurrentNo = String(prev.currentProfileCadetNumber || prev.cadetNumber).trim();
+  const prevPreviousNo = String(prev.previousProfileCadetNumber || "").trim();
+
+  const nextOfficialNo = officialInput !== undefined ? officialInput : prevOfficialNo;
+  const nextCurrentNo = currentInput !== undefined ? currentInput : prevCurrentNo;
+  const officialChanged = nextOfficialNo.toUpperCase() !== prevOfficialNo.toUpperCase();
+  const currentChanged = nextCurrentNo.toUpperCase() !== prevCurrentNo.toUpperCase();
+
+  let nextPreviousNo = prevPreviousNo;
+  if (previousInput !== undefined) {
+    nextPreviousNo = previousInput;
+  } else if (currentChanged) {
+    nextPreviousNo = prevCurrentNo;
+  }
+  const previousChanged = nextPreviousNo !== prevPreviousNo;
+
+  if (!officialChanged && !currentChanged && !previousChanged) {
+    throw new Error("No changes detected across Cadet Number fields.");
+  }
+
+  if (officialChanged) {
+    const officialAvailable = await isCadetNumberAvailable(nextOfficialNo, payload.userId);
+    if (!officialAvailable) {
+      throw new Error(`Official Historical Cadet Number "${nextOfficialNo}" is already assigned to another Cadet.`);
+    }
+  }
+  if (currentChanged && (!officialChanged || nextCurrentNo.toUpperCase() !== nextOfficialNo.toUpperCase())) {
+    const currentAvailable = await isCadetNumberAvailable(nextCurrentNo, payload.userId);
+    if (!currentAvailable) {
+      throw new Error(`Current Profile Cadet Number "${nextCurrentNo}" is already assigned to another Cadet.`);
+    }
   }
 
   const nowIso = new Date().toISOString();
   const session = getSession();
   const actorName = session?.name || session?.email || "Administrator";
   const actorUid = session?.uid || session?.id || "admin";
-  const officialNo = prev.officialCadetNumber || prev.cadetNumber;
-  const prevCurrentNo = prev.currentProfileCadetNumber || prev.cadetNumber;
 
   const updatedProfile: CadetProfileRecord = {
     ...prev,
-    officialCadetNumber: officialNo,
-    previousProfileCadetNumber: prevCurrentNo,
-    currentProfileCadetNumber: newNo,
-    cadetNumber: newNo,
-    publicVerificationId: `BNCC-VRF-${sanitizeDocKey(newNo)}`,
+    officialCadetNumber: nextOfficialNo,
+    previousProfileCadetNumber: nextPreviousNo,
+    currentProfileCadetNumber: nextCurrentNo,
+    cadetNumber: nextCurrentNo,
+    publicVerificationId: `BNCC-VRF-${sanitizeDocKey(nextCurrentNo)}`,
     cadetNumberChangeReason: reason,
     cadetNumberChangedBy: actorName,
     cadetNumberChangedAt: nowIso,
@@ -1234,27 +1292,39 @@ export async function adminUpdateCadetProfileNumber(payload: {
     userId: payload.userId,
     permanentUserId: prev.permanentUserId || derivePermanentUserId(payload.userId),
     centralRecordId: prev.centralRecordId || "",
-    officialCadetNumber: officialNo,
-    previousProfileCadetNumber: prevCurrentNo,
-    newProfileCadetNumber: newNo,
+    officialCadetNumber: nextOfficialNo,
+    previousProfileCadetNumber: nextPreviousNo || prevCurrentNo || "None",
+    newProfileCadetNumber: nextCurrentNo,
+    actionType:
+      officialChanged && !currentChanged
+        ? "HISTORICAL_NUMBER_CORRECTION"
+        : "PROFILE_NUMBER_UPDATE",
     changeReason: reason,
     changedBy: actorName,
     changedByUid: actorUid,
     changedAt: nowIso,
   };
 
+  const changeParts: string[] = [];
+  if (officialChanged) changeParts.push(`Official: ${prevOfficialNo} -> ${nextOfficialNo}`);
+  if (currentChanged) changeParts.push(`Current Profile: ${prevCurrentNo} -> ${nextCurrentNo}`);
+  if (previousChanged) changeParts.push(`Previous Profile: ${prevPreviousNo || "None"} -> ${nextPreviousNo || "None"}`);
+
   await Promise.all([
     setDoc(profRef, updatedProfile, { merge: true }),
     updateDoc(doc(db, "users", payload.userId), {
-      cadetNumber: newNo,
-      officialCadetNumber: officialNo,
-      currentProfileCadetNumber: newNo,
+      cadetNumber: nextCurrentNo,
+      officialCadetNumber: nextOfficialNo,
+      currentProfileCadetNumber: nextCurrentNo,
       updatedAt: nowIso,
     }).catch(() => {}),
     setDoc(doc(db, "cadet_profile_number_history", numberEntry.id), numberEntry),
     prev.centralRecordId
       ? updateDoc(doc(db, "central_cadet_records", prev.centralRecordId), {
-          linkedProfileCadetNumber: newNo,
+          cadetNumber: nextOfficialNo,
+          officialCadetNumber: nextOfficialNo,
+          linkedProfileCadetNumber: nextCurrentNo,
+          previousProfileCadetNumber: nextPreviousNo,
           updatedAt: nowIso,
         }).catch(() => {})
       : Promise.resolve(),
@@ -1265,8 +1335,8 @@ export async function adminUpdateCadetProfileNumber(payload: {
       actorRole: session?.role || "admin",
       action: "CADET_NUMBER_UPDATED",
       targetUserId: payload.userId,
-      targetCadetNumber: newNo,
-      details: `Updated active Profile Cadet No. ${prevCurrentNo} -> ${newNo} (Official Historical No. ${officialNo} preserved). Reason: ${reason}`,
+      targetCadetNumber: nextCurrentNo,
+      details: `Updated Cadet Numbers (${changeParts.join(" | ")}). Reason: ${reason}`,
     }),
   ]);
 
