@@ -5704,6 +5704,8 @@ app.post("/api/cadet-system/admin/designate-cadet", requireAuth(FULL_ADMIN_ROLES
   const initialRank = safeCleanText(body.initialRank || body.currentRank || "Cadet", 80);
   const initialAppointment = safeCleanText(body.currentAppointment || "General Cadet", 100);
   const cadetStatus = safeCleanText(body.cadetStatus || "Active Cadet", 40);
+  const forceAssign = Boolean(body.forceAssign);
+  const transferFromExisting = Boolean(body.transferFromExisting);
 
   if (!userId || !cadetNumber || !wing || !regiment || !battalion || !institution || !joiningDate) {
     return res.status(400).json({ error: "Required Cadet designation fields are missing." });
@@ -5720,14 +5722,42 @@ app.post("/api/cadet-system/admin/designate-cadet", requireAuth(FULL_ADMIN_ROLES
       error: "এই ব্যবহারকারীর নামে ইতিমধ্যেই একটি Cadet Profile যুক্ত রয়েছে। ডুপ্লিকেট প্রোফাইল তৈরি করা যাবে না।",
     });
   }
-  // Prevent duplicate Cadet Number globally
-  const duplicateNumber = store.cadetProfiles.find(
-    (c) => String(c.cadetNumber || "").trim().toUpperCase() === cadetNumber
-  );
-  if (duplicateNumber) {
+  // Check Cadet Number conflicts unless admin explicitly overrides
+  const conflictingProfiles = store.cadetProfiles.filter((c) => {
+    const num = String(c.cadetNumber || "").trim().toUpperCase();
+    const curr = String(c.currentProfileCadetNumber || "").trim().toUpperCase();
+    const off = String(c.officialCadetNumber || "").trim().toUpperCase();
+    return num === cadetNumber || curr === cadetNumber || off === cadetNumber;
+  });
+  if (conflictingProfiles.length > 0 && !forceAssign) {
     return res.status(409).json({
-      error: `Cadet Number "${cadetNumber}" ইতিমধ্যেই অন্য ক্যাডেটকে প্রদান করা হয়েছে। অনুগ্রহ করে স্বতন্ত্র নম্বর দিন।`,
+      error: `Cadet Number "${cadetNumber}" ইতিমধ্যেই অন্য ক্যাডেটকে প্রদান করা হয়েছে (${conflictingProfiles[0].fullNameEnglish})।`,
     });
+  }
+  if (conflictingProfiles.length > 0 && forceAssign && transferFromExisting) {
+    const actorName = actor.name || actor.email || "Administrator";
+    const nowIsoTransfer = new Date().toISOString();
+    for (const dup of conflictingProfiles) {
+      const reassignedTag = `REASSIGNED-${String(dup.permanentUserId || dup.userId)
+        .slice(-6)
+        .toUpperCase()}`.slice(0, 64);
+      dup.previousProfileCadetNumber = cadetNumber;
+      dup.currentProfileCadetNumber = reassignedTag;
+      dup.cadetNumber = reassignedTag;
+      dup.cadetNumberChangeReason = `Reassigned ${cadetNumber} via Admin Override`;
+      dup.cadetNumberChangedBy = actorName;
+      dup.cadetNumberChangedAt = nowIsoTransfer;
+      dup.updatedAt = nowIsoTransfer;
+      const dupUserIdx = store.users.findIndex((u) => u.uid === dup.userId);
+      if (dupUserIdx >= 0) {
+        store.users[dupUserIdx] = {
+          ...store.users[dupUserIdx],
+          cadetNumber: reassignedTag,
+          currentProfileCadetNumber: reassignedTag,
+          updatedAt: nowIsoTransfer,
+        };
+      }
+    }
   }
 
   const uIdx = store.users.findIndex((u) => u.uid === userId);
@@ -5857,10 +5887,10 @@ app.post("/api/cadet-system/admin/designate-cadet", requireAuth(FULL_ADMIN_ROLES
   store.auditLogs.unshift(
     makeCadetSystemAuditEntry({
       actor,
-      action: "CADET_DESIGNATED",
+      action: forceAssign ? "CADET_DESIGNATED_OVERRIDE" : "CADET_DESIGNATED",
       targetUserId: userId,
       targetCadetNumber: cadetNumber,
-      details: `Designated ${fullNameEnglish} (${permId}) as ${cadetStatus} [${cadetNumber}] in ${wing} Wing / ${battalion}.`,
+      details: `Designated ${fullNameEnglish} (${permId}) as ${cadetStatus} [${cadetNumber}] in ${wing} Wing / ${battalion}.${forceAssign ? " (Admin Override)" : ""}`,
       afterState: newCadetProfile,
     })
   );

@@ -44,11 +44,12 @@ import {
   addCadetCertificate,
   addCadetTraining,
   adminUpdateCadetProfileNumber,
+  CadetNumberConflictInfo,
   designateUserAsCadet,
   getCadetAdminAuditLogs,
   getCadetOrgConfig,
   getDynamicProfileBundle,
-  isCadetNumberAvailable,
+  inspectCadetNumberConflict,
   listRegisteredUsersAndCadets,
   promoteOrAppointCadet,
   recordCadetAttendance,
@@ -147,6 +148,9 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
   const [cadetNumberStatus, setCadetNumberStatus] = useState<
     "idle" | "checking" | "available" | "taken"
   >("idle");
+  const [cadetNumberConflict, setCadetNumberConflict] = useState<CadetNumberConflictInfo | null>(null);
+  const [allowDuplicateOverride, setAllowDuplicateOverride] = useState(false);
+  const [transferFromExisting, setTransferFromExisting] = useState(true);
   const [designating, setDesignating] = useState(false);
 
   const [desigForm, setDesigForm] = useState({
@@ -360,17 +364,22 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
     setMarkingAsCadet(false);
     setVerifyStep(false);
     setCadetNumberStatus("idle");
+    setCadetNumberConflict(null);
+    setAllowDuplicateOverride(false);
   };
 
   const checkCadetNumber = async (num: string) => {
     const clean = num.trim();
     if (!clean) {
       setCadetNumberStatus("idle");
+      setCadetNumberConflict(null);
+      setAllowDuplicateOverride(false);
       return;
     }
     setCadetNumberStatus("checking");
-    const ok = await isCadetNumberAvailable(clean, selectedUser?.uid);
-    setCadetNumberStatus(ok ? "available" : "taken");
+    const info = await inspectCadetNumberConflict(clean, selectedUser?.uid);
+    setCadetNumberConflict(info);
+    setCadetNumberStatus(info.available ? "available" : "taken");
   };
 
   const handleConfirmDesignation = async () => {
@@ -381,10 +390,16 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
     }
     setDesignating(true);
     try {
-      const available = await isCadetNumberAvailable(desigForm.cadetNumber, selectedUser.uid);
-      if (!available) {
+      const info = await inspectCadetNumberConflict(desigForm.cadetNumber, selectedUser.uid);
+      setCadetNumberConflict(info);
+      if (!info.available && !allowDuplicateOverride) {
         setCadetNumberStatus("taken");
-        notify("error", `Cadet Number "${desigForm.cadetNumber}" is already assigned.`);
+        notify(
+          "error",
+          `Cadet Number "${desigForm.cadetNumber}" is already assigned${
+            info.conflictName ? ` to ${info.conflictName}` : ""
+          }. Enable Admin Override to assign it anyway.`
+        );
         setDesignating(false);
         return;
       }
@@ -409,6 +424,8 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
         cadetStatus: desigForm.cadetStatus,
         publicPhotoApproved: desigForm.publicPhotoApproved,
         previousUnitInfo: desigForm.previousUnitInfo,
+        forceAssign: !info.available && allowDuplicateOverride,
+        transferFromExisting: !info.available && allowDuplicateOverride && transferFromExisting,
       });
 
       notify(
@@ -417,6 +434,8 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
       );
       setMarkingAsCadet(false);
       setVerifyStep(false);
+      setAllowDuplicateOverride(false);
+      setCadetNumberConflict(null);
       setDesigForm((p) => ({ ...p, cadetNumber: "", previousUnitInfo: "" }));
       await loadAllData();
       setSelectedUser((prev) =>
@@ -1004,6 +1023,8 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                             onChange={(e) => {
                               setDesigForm({ ...desigForm, cadetNumber: e.target.value.toUpperCase() });
                               setCadetNumberStatus("idle");
+                              setCadetNumberConflict(null);
+                              setAllowDuplicateOverride(false);
                             }}
                             placeholder="e.g., BNCC-CBCC-2026-001"
                             className="flex-1 bg-[#020B18] border border-white/15 rounded-xl px-3.5 py-2.5 text-white font-mono uppercase outline-none focus:border-[#C5A059]"
@@ -1022,12 +1043,30 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                         {cadetNumberStatus === "available" && (
                           <p className="text-[11px] text-emerald-300 mt-1 font-bold">
                             Cadet Number is available.
+                            {cadetNumberConflict?.centralMatch
+                              ? ` (Matches Central Archive: ${cadetNumberConflict.centralMatch.fullName} · ${cadetNumberConflict.centralMatch.claimStatus})`
+                              : ""}
                           </p>
                         )}
                         {cadetNumberStatus === "taken" && (
-                          <p className="text-[11px] text-rose-300 mt-1 font-bold">
-                            Duplicate Cadet Number detected — choose another number.
-                          </p>
+                          <div className="mt-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/35 text-[11px] text-amber-200 space-y-1.5">
+                            <p className="font-bold text-rose-300">
+                              Currently assigned to:{" "}
+                              {cadetNumberConflict?.conflictName || "Existing Cadet"}
+                              {cadetNumberConflict?.conflictStatus
+                                ? ` (${cadetNumberConflict.conflictStatus})`
+                                : ""}
+                            </p>
+                            <label className="flex items-center gap-2 cursor-pointer text-amber-100">
+                              <input
+                                type="checkbox"
+                                checked={allowDuplicateOverride}
+                                onChange={(e) => setAllowDuplicateOverride(e.target.checked)}
+                                className="accent-[#C5A059]"
+                              />
+                              <span>Admin Override: Assign this Cadet Number anyway</span>
+                            </label>
+                          </div>
                         )}
                       </div>
 
@@ -1263,9 +1302,55 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                       </div>
 
                       {cadetNumberStatus === "taken" && (
-                        <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-300 font-bold flex items-center gap-2">
-                          <AlertTriangle size={15} />
-                          <span>This Cadet Number is already assigned. Go back and edit.</span>
+                        <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs text-rose-200 space-y-2.5">
+                          <div className="flex items-start gap-2 font-bold text-rose-300">
+                            <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                            <div>
+                              <p>
+                                This Cadet Number is currently assigned to{" "}
+                                <span className="text-white">
+                                  {cadetNumberConflict?.conflictName || "another record"}
+                                </span>
+                                {cadetNumberConflict?.conflictStatus
+                                  ? ` (${cadetNumberConflict.conflictStatus})`
+                                  : ""}
+                                .
+                              </p>
+                              {cadetNumberConflict?.conflictUserId && (
+                                <p className="text-[11px] font-mono text-rose-200/80 mt-0.5">
+                                  Linked ID: {cadetNumberConflict.conflictUserId}
+                                </p>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="pt-2 border-t border-rose-500/25 space-y-2">
+                            <label className="flex items-center gap-2 cursor-pointer font-bold text-amber-200">
+                              <input
+                                type="checkbox"
+                                checked={allowDuplicateOverride}
+                                onChange={(e) => setAllowDuplicateOverride(e.target.checked)}
+                                className="accent-[#C5A059]"
+                              />
+                              <span>
+                                Admin Override: Give this Cadet Number to {selectedUser.displayName} anyway
+                              </span>
+                            </label>
+                            {allowDuplicateOverride &&
+                              cadetNumberConflict?.conflictSource === "cadet_profile" && (
+                                <label className="flex items-center gap-2 pl-5 cursor-pointer text-[11px] text-slate-200">
+                                  <input
+                                    type="checkbox"
+                                    checked={transferFromExisting}
+                                    onChange={(e) => setTransferFromExisting(e.target.checked)}
+                                    className="accent-[#C5A059]"
+                                  />
+                                  <span>
+                                    Transfer / mark previous holder&apos;s active slot as reassigned
+                                  </span>
+                                </label>
+                              )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -1280,7 +1365,7 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                       </button>
                       <button
                         type="button"
-                        disabled={designating || cadetNumberStatus === "taken"}
+                        disabled={designating || (cadetNumberStatus === "taken" && !allowDuplicateOverride)}
                         onClick={() => void handleConfirmDesignation()}
                         className="min-h-[42px] px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-extrabold flex items-center gap-2 cursor-pointer"
                       >
@@ -1289,7 +1374,11 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                         ) : (
                           <Check size={15} />
                         )}
-                        <span>Confirm Cadet Designation</span>
+                        <span>
+                          {cadetNumberStatus === "taken" && allowDuplicateOverride
+                            ? "Confirm Override & Assign Cadet"
+                            : "Confirm Cadet Designation"}
+                        </span>
                       </button>
                     </div>
                   </div>

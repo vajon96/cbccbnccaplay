@@ -17,6 +17,7 @@ import { PUBLIC_CENTRAL_CADET_REGISTRY, PublicCentralCadetEntry } from "../data/
 import { searchLocalCadets } from "./cadetLocalStore";
 import { LocalCadetRecord } from "../types/cadetSync";
 import {
+  SUPER_ADMIN_EMAIL,
   derivePermanentUserId,
   getServerAuthHeaders,
   getServerAuthToken,
@@ -55,6 +56,25 @@ async function ensureFirebaseAuthHydrated(): Promise<void> {
   try {
     if (typeof (auth as any).authStateReady === "function") {
       await (auth as any).authStateReady();
+    } else {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          unsub();
+          resolve();
+        }, 1200);
+        const unsub = auth.onAuthStateChanged(
+          () => {
+            clearTimeout(timer);
+            unsub();
+            resolve();
+          },
+          () => {
+            clearTimeout(timer);
+            unsub();
+            resolve();
+          }
+        );
+      });
     }
   } catch {
     // ignore hydration errors
@@ -64,6 +84,34 @@ async function ensureFirebaseAuthHydrated(): Promise<void> {
 async function waitForLiveFirebaseUser(): Promise<boolean> {
   await ensureFirebaseAuthHydrated();
   return hasLiveFirebaseUser();
+}
+
+function isBackendOfflineError(err: unknown): boolean {
+  if (err instanceof CentralCadetApiError) {
+    return err.code === "BACKEND_UNAVAILABLE";
+  }
+  const msg = String((err as any)?.message || "").toLowerCase();
+  return (
+    msg.includes("failed to fetch") ||
+    msg.includes("networkerror") ||
+    msg.includes("network error") ||
+    msg.includes("load failed") ||
+    msg.includes("unavailable")
+  );
+}
+
+async function assertFirebaseAdminFallbackOrThrow(err: unknown): Promise<void> {
+  if (!isBackendOfflineError(err)) {
+    throw err;
+  }
+  const hasFb = await waitForLiveFirebaseUser();
+  if (!hasFb) {
+    throw new CentralCadetApiError(
+      "Static hosting mode: please sign in with your Firebase Admin email & password to manage records directly in Firestore.",
+      401,
+      "FIREBASE_AUTH_REQUIRED"
+    );
+  }
 }
 
 function sanitizeDocKey(input: string): string {
@@ -1257,15 +1305,88 @@ export async function adminPreviewCentralImport(records: CentralCadetRecord[]): 
   newRecordsPreview: CentralCadetRecord[];
   conflicts: CadetImportConflict[];
 }> {
-  const res = await centralApiFetchWithRecovery(
-    "/api/admin/central-cadets/import/preview",
-    {
-      method: "POST",
-      body: JSON.stringify({ records }),
-    },
-    { "Content-Type": "application/json" }
-  );
-  return parseCentralResponseJson(res, "Import preview failed.");
+  try {
+    const res = await centralApiFetchWithRecovery(
+      "/api/admin/central-cadets/import/preview",
+      {
+        method: "POST",
+        body: JSON.stringify({ records }),
+      },
+      { "Content-Type": "application/json" }
+    );
+    return await parseCentralResponseJson(res, "Import preview failed.");
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    const recordsSnap = await getDocs(collection(db, "central_cadet_records")).catch(() => null);
+    const existingList: CentralCadetRecord[] = [];
+    PUBLIC_CENTRAL_CADET_REGISTRY.forEach((e) => existingList.push(buildCentralRecordFromStaticEntry(e)));
+    recordsSnap?.docs.forEach((d) => {
+      existingList.push({ ...(d.data() as CentralCadetRecord), internalRecordId: d.id });
+    });
+
+    const existingNums = new Set<string>();
+    const existingById = new Map<string, CentralCadetRecord>();
+    existingList.forEach((r) => {
+      if (r.internalRecordId) existingById.set(r.internalRecordId, r);
+      [r.cadetNumber, r.officialCadetNumber, r.linkedProfileCadetNumber]
+        .filter(Boolean)
+        .forEach((n) => existingNums.add(String(n).trim().toUpperCase()));
+    });
+
+    const seenInBatch = new Set<string>();
+    const newRecordsPreview: CentralCadetRecord[] = [];
+    const conflicts: CadetImportConflict[] = [];
+
+    records.forEach((row, idx) => {
+      const cleanNo = String(row.cadetNumber || "").trim();
+      const upperNo = cleanNo.toUpperCase();
+      const recId = row.internalRecordId || `CDR-IMP-${sanitizeDocKey(cleanNo || String(idx + 1))}`;
+      if (!cleanNo || !String(row.fullName || "").trim()) {
+        conflicts.push({
+          rowIndex: idx + 1,
+          cadetNumber: cleanNo || "MISSING",
+          fullName: String(row.fullName || "MISSING"),
+          reason: "Missing required Cadet Number or Full Name.",
+          actionTaken: "skipped",
+        });
+        return;
+      }
+      if (existingNums.has(upperNo) || existingById.has(recId) || seenInBatch.has(upperNo)) {
+        const match = existingList.find(
+          (e) =>
+            String(e.cadetNumber || "").trim().toUpperCase() === upperNo ||
+            e.internalRecordId === recId
+        );
+        conflicts.push({
+          rowIndex: idx + 1,
+          cadetNumber: cleanNo,
+          fullName: row.fullName,
+          reason: seenInBatch.has(upperNo)
+            ? "Duplicate Cadet Number inside uploaded file."
+            : `Cadet Number ${cleanNo} already exists in Central Database.`,
+          existingRecordId: match?.internalRecordId,
+          actionTaken: "skipped",
+        });
+        return;
+      }
+      seenInBatch.add(upperNo);
+      newRecordsPreview.push({
+        ...row,
+        internalRecordId: recId,
+        cadetNumber: cleanNo,
+        officialCadetNumber: row.officialCadetNumber || cleanNo,
+        claimStatus: row.claimStatus || "UNCLAIMED",
+      });
+    });
+
+    return {
+      totalRows: records.length,
+      insertableCount: newRecordsPreview.length,
+      conflictCount: conflicts.length,
+      newRecordsPreview,
+      conflicts,
+    };
+  }
 }
 
 export async function adminCommitCentralImport(params: {
@@ -1273,21 +1394,89 @@ export async function adminCommitCentralImport(params: {
   sourceType: CentralCadetRecord["dataSource"];
   fileName: string;
 }): Promise<{ importLog: CadetImportLog; stats: CentralCadetOverviewStats }> {
-  const res = await centralApiFetchWithRecovery(
-    "/api/admin/central-cadets/import/commit",
-    {
-      method: "POST",
-      body: JSON.stringify(params),
-    },
-    { "Content-Type": "application/json" }
-  );
-  const data = await parseCentralResponseJson(res, "Import commit failed.");
-  if (hasLiveFirebaseUser() && data?.importLog) {
-    await setDoc(doc(db, "cadet_import_logs", data.importLog.id), data.importLog, {
-      merge: true,
-    }).catch(() => {});
+  try {
+    const res = await centralApiFetchWithRecovery(
+      "/api/admin/central-cadets/import/commit",
+      {
+        method: "POST",
+        body: JSON.stringify(params),
+      },
+      { "Content-Type": "application/json" }
+    );
+    const data = await parseCentralResponseJson(res, "Import commit failed.");
+    if (hasLiveFirebaseUser() && data?.importLog) {
+      await setDoc(doc(db, "cadet_import_logs", data.importLog.id), data.importLog, {
+        merge: true,
+      }).catch(() => {});
+    }
+    return data;
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    const preview = await adminPreviewCentralImport(params.records);
+    const nowIso = new Date().toISOString();
+    const session = getSession();
+    const actorUid = auth.currentUser?.uid || session?.uid || "admin";
+    const actorName = session?.name || session?.email || "Administrator";
+    const batchId = makeFallbackId("IMP-BATCH");
+
+    let batch = writeBatch(db);
+    let ops = 0;
+    for (const rec of preview.newRecordsPreview) {
+      const docData: CentralCadetRecord = {
+        ...rec,
+        dataSource: params.sourceType,
+        importBatchId: batchId,
+        importedAt: nowIso,
+        importedBy: actorName,
+        createdAt: rec.createdAt || nowIso,
+        updatedAt: nowIso,
+      };
+      batch.set(doc(db, "central_cadet_records", docData.internalRecordId), docData, { merge: true });
+      ops += 1;
+      if (ops >= 350) {
+        await batch.commit();
+        batch = writeBatch(db);
+        ops = 0;
+      }
+    }
+    if (ops > 0) {
+      await batch.commit();
+    }
+
+    const importLog: CadetImportLog = {
+      id: makeFallbackId("implog"),
+      batchId,
+      sourceType: params.sourceType,
+      fileName: params.fileName,
+      importedBy: actorName,
+      importedByUid: actorUid,
+      importedAt: nowIso,
+      totalRows: params.records.length,
+      insertedCount: preview.insertableCount,
+      conflictCount: preview.conflictCount,
+      skippedCount: preview.conflictCount,
+      conflicts: preview.conflicts.slice(0, 100),
+    };
+    await setDoc(doc(db, "cadet_import_logs", importLog.id), importLog).catch(() => {});
+
+    const [recordsSnap, claimsSnap] = await Promise.all([
+      getDocs(collection(db, "central_cadet_records")).catch(() => null),
+      getDocs(collection(db, "cadet_claim_requests")).catch(() => null),
+    ]);
+    const recordMap = new Map<string, CentralCadetRecord>();
+    PUBLIC_CENTRAL_CADET_REGISTRY.forEach((e) => recordMap.set(e.id, buildCentralRecordFromStaticEntry(e)));
+    recordsSnap?.docs.forEach((d) => {
+      const r = d.data() as CentralCadetRecord;
+      recordMap.set(d.id, { ...r, internalRecordId: d.id });
+    });
+    const claims = (claimsSnap?.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) ||
+      []) as CadetClaimRequest[];
+
+    return {
+      importLog,
+      stats: computeOverviewStatsFromLists(Array.from(recordMap.values()), claims),
+    };
   }
-  return data;
 }
 
 export async function adminFetchCentralClaims(status?: string): Promise<{
@@ -2049,48 +2238,413 @@ async function cleanupFirestoreAccountData(params: {
   return errors.length > 0 ? errors.join("; ") : undefined;
 }
 
+function makeFirestoreDeletionRefId(prefix: string): string {
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const rand = Math.random().toString(36).slice(2, 8).toUpperCase();
+  return `${prefix}-${stamp}-${rand}`;
+}
+
+function isProtectedAdminAccount(
+  userRec: any,
+  resolvedUid: string | null
+): { isProtected: boolean; reason?: string } {
+  const actorUid = auth.currentUser?.uid || getSession()?.uid || "";
+  const emailLower = String(userRec?.email || "").trim().toLowerCase();
+  const roleLower = String(userRec?.role || "").trim().toLowerCase();
+  if (resolvedUid && actorUid && resolvedUid === actorUid) {
+    return {
+      isProtected: true,
+      reason: "You cannot delete the currently signed-in Administrator account.",
+    };
+  }
+  if (roleLower === "super_admin" || (emailLower && emailLower === SUPER_ADMIN_EMAIL)) {
+    return {
+      isProtected: true,
+      reason: "Primary Super Admin accounts are protected from portal deletion.",
+    };
+  }
+  return { isProtected: false };
+}
+
+async function safeQueryDocs(
+  collectionName: string,
+  fieldName: string,
+  fieldValue?: string | null
+) {
+  if (!fieldValue) return [];
+  const snap = await getDocs(
+    query(collection(db, collectionName), where(fieldName, "==", fieldValue))
+  ).catch(() => null);
+  return snap ? snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) : [];
+}
+
+function dedupeByDocId<T extends { id?: string }>(items: T[]): T[] {
+  const map = new Map<string, T>();
+  for (const item of items) {
+    const key = String(item?.id || Math.random());
+    if (!map.has(key)) map.set(key, item);
+  }
+  return Array.from(map.values());
+}
+
+async function buildFirestoreDeletionPreview(
+  targetType: DeletionTargetType,
+  targetId: string
+): Promise<DeletionPreviewResponse> {
+  let centralRecord: CentralCadetRecord | null = null;
+  let resolvedUid: string | null = null;
+
+  if (targetType === "central_record") {
+    const recSnap = await getDoc(doc(db, "central_cadet_records", targetId)).catch(() => null);
+    if (recSnap?.exists()) {
+      centralRecord = { ...(recSnap.data() as CentralCadetRecord), internalRecordId: recSnap.id };
+    } else {
+      const staticEntry = PUBLIC_CENTRAL_CADET_REGISTRY.find((e) => e.id === targetId);
+      if (staticEntry) centralRecord = buildCentralRecordFromStaticEntry(staticEntry);
+    }
+    resolvedUid = centralRecord?.claimedByUserId || null;
+  } else {
+    resolvedUid = targetId;
+  }
+
+  const [userSnap, userProfSnap, cadetProfSnap, claimedByUidDocs] = await Promise.all([
+    resolvedUid ? getDoc(doc(db, "users", resolvedUid)).catch(() => null) : Promise.resolve(null),
+    resolvedUid ? getDoc(doc(db, "user_profiles", resolvedUid)).catch(() => null) : Promise.resolve(null),
+    resolvedUid ? getDoc(doc(db, "cadet_profiles", resolvedUid)).catch(() => null) : Promise.resolve(null),
+    !centralRecord && resolvedUid
+      ? safeQueryDocs("central_cadet_records", "claimedByUserId", resolvedUid)
+      : Promise.resolve([]),
+  ]);
+
+  const userRec = userSnap?.exists() ? { id: userSnap.id, ...(userSnap.data() as any) } : null;
+  const userProfile = userProfSnap?.exists()
+    ? { id: userProfSnap.id, ...(userProfSnap.data() as any) }
+    : null;
+  const cadetProfile = cadetProfSnap?.exists()
+    ? { id: cadetProfSnap.id, ...(cadetProfSnap.data() as any) }
+    : null;
+
+  if (!centralRecord && claimedByUidDocs.length > 0) {
+    const first = claimedByUidDocs[0];
+    centralRecord = { ...first, internalRecordId: first.internalRecordId || first.id };
+  } else if (!centralRecord && cadetProfile?.centralRecordId) {
+    const cSnap = await getDoc(doc(db, "central_cadet_records", cadetProfile.centralRecordId)).catch(
+      () => null
+    );
+    if (cSnap?.exists()) {
+      centralRecord = { ...(cSnap.data() as CentralCadetRecord), internalRecordId: cSnap.id };
+    }
+  }
+
+  const applicantDocSnap =
+    !userRec && !cadetProfile && !centralRecord && targetType !== "central_record"
+      ? await getDoc(doc(db, "applicants", targetId)).catch(() => null)
+      : null;
+  const ownerApplicants = resolvedUid
+    ? await safeQueryDocs("applicants", "ownerUid", resolvedUid)
+    : [];
+  const matchedApplicants = dedupeByDocId([
+    ...ownerApplicants,
+    ...(applicantDocSnap?.exists()
+      ? [{ id: applicantDocSnap.id, ...(applicantDocSnap.data() as any) }]
+      : []),
+  ]);
+
+  if (!centralRecord && !cadetProfile && !userRec && !userProfile && matchedApplicants.length === 0) {
+    throw new Error("Target user or cadet record was not found in Firestore.");
+  }
+
+  const centralId = centralRecord?.internalRecordId || null;
+
+  const [
+    claimsByUser,
+    claimsByCentral,
+    linksByUser,
+    linksByCentral,
+    numHistByUser,
+    numHistByCentral,
+    photoHistByUser,
+    photoHistByCentral,
+    serviceRecords,
+    trainingRecords,
+    attendance,
+    certificates,
+    achievements,
+    documents,
+    activities,
+  ] = await Promise.all([
+    safeQueryDocs("cadet_claim_requests", "submittedUserId", resolvedUid),
+    safeQueryDocs("cadet_claim_requests", "cadetRecordId", centralId),
+    safeQueryDocs("cadet_profile_links", "userId", resolvedUid),
+    safeQueryDocs("cadet_profile_links", "cadetRecordId", centralId),
+    safeQueryDocs("cadet_profile_number_history", "userId", resolvedUid),
+    safeQueryDocs("cadet_profile_number_history", "centralRecordId", centralId),
+    safeQueryDocs("cadet_photo_history", "userId", resolvedUid),
+    safeQueryDocs("cadet_photo_history", "cadetRecordId", centralId),
+    safeQueryDocs("cadet_service_records", "userId", resolvedUid),
+    safeQueryDocs("cadet_training_records", "userId", resolvedUid),
+    safeQueryDocs("cadet_attendance", "userId", resolvedUid),
+    safeQueryDocs("cadet_certificates", "userId", resolvedUid),
+    safeQueryDocs("cadet_achievements", "userId", resolvedUid),
+    safeQueryDocs("cadet_documents", "userId", resolvedUid),
+    safeQueryDocs("cadet_activities", "userId", resolvedUid),
+  ]);
+
+  const claimRequests = dedupeByDocId([...claimsByUser, ...claimsByCentral]);
+  const profileLinks = dedupeByDocId([...linksByUser, ...linksByCentral]);
+  const numberHistory = dedupeByDocId([...numHistByUser, ...numHistByCentral]);
+  const photoHistory = dedupeByDocId([...photoHistByUser, ...photoHistByCentral]);
+
+  const protection = isProtectedAdminAccount(userRec, resolvedUid);
+  const uniquePhotos = new Set<string>();
+  for (const p of photoHistory) {
+    if (p?.photoUrl) uniquePhotos.add(p.photoUrl);
+  }
+  if (cadetProfile?.currentPhotoUrl) uniquePhotos.add(cadetProfile.currentPhotoUrl);
+  if (cadetProfile?.photoUrl) uniquePhotos.add(cadetProfile.photoUrl);
+  if (centralRecord?.originalPhotoUrl) uniquePhotos.add(centralRecord.originalPhotoUrl);
+  if (centralRecord?.profilePhotoUrl) uniquePhotos.add(centralRecord.profilePhotoUrl);
+  if (userProfile?.photoURL) uniquePhotos.add(userProfile.photoURL);
+  if (userRec?.photoURL) uniquePhotos.add(userRec.photoURL);
+
+  const userUploadedCount = photoHistory.filter((p) => p?.photoType === "USER_UPLOADED").length;
+  const session = getSession();
+  const canDeletePerm =
+    session?.role === "super_admin" ||
+    String(auth.currentUser?.email || "").trim().toLowerCase() === SUPER_ADMIN_EMAIL ||
+    Boolean(session?.permissions?.canDelete);
+
+  const officialNo =
+    cadetProfile?.officialCadetNumber ||
+    centralRecord?.officialCadetNumber ||
+    centralRecord?.cadetNumber ||
+    userRec?.officialCadetNumber ||
+    "Not Assigned";
+  const currentProfileNo =
+    cadetProfile?.currentProfileCadetNumber ||
+    cadetProfile?.cadetNumber ||
+    centralRecord?.linkedProfileCadetNumber ||
+    userRec?.currentProfileCadetNumber ||
+    userRec?.cadetNumber ||
+    "None";
+
+  return {
+    targetType,
+    targetId,
+    cadetName:
+      cadetProfile?.fullNameEnglish ||
+      centralRecord?.fullName ||
+      userProfile?.fullNameEnglish ||
+      userRec?.displayName ||
+      matchedApplicants[0]?.fullNameEnglish ||
+      "Unnamed Record",
+    email:
+      userRec?.email ||
+      userProfile?.email ||
+      centralRecord?.emailAddress ||
+      matchedApplicants[0]?.studentEmail ||
+      "",
+    userId: resolvedUid,
+    permanentUserId:
+      cadetProfile?.permanentUserId ||
+      userRec?.permanentUserId ||
+      centralRecord?.claimedByPermanentUserId ||
+      (resolvedUid ? derivePermanentUserId(resolvedUid) : null),
+    centralRecordId: centralId,
+    officialCadetNumber: officialNo,
+    currentProfileCadetNumber: currentProfileNo,
+    idCardNumber:
+      cadetProfile?.idCardNumber || centralRecord?.idCardNumber || userRec?.idCardNumber || "",
+    accountStatus: resolvedUid
+      ? userRec?.accountStatus || (userRec?.isActive === false ? "Suspended" : "Active")
+      : "No Linked User Account",
+    linkedProfileStatus: centralRecord
+      ? `${centralRecord.claimStatus}${cadetProfile ? ` · ${cadetProfile.cadetStatus}` : ""}`
+      : cadetProfile
+      ? cadetProfile.cadetStatus
+      : "Unlinked Profile",
+    associatedPhotoCount: uniquePhotos.size,
+    userUploadedPhotoCount: userUploadedCount,
+    originalHistoricalPhotoPresent: Boolean(
+      centralRecord?.originalPhotoUrl || centralRecord?.profilePhotoUrl
+    ),
+    dependentCounts: {
+      cadetProfiles: cadetProfile ? 1 : 0,
+      claimRequests: claimRequests.length,
+      profileLinks: profileLinks.length,
+      numberHistory: numberHistory.length,
+      serviceRecords: serviceRecords.length,
+      trainingRecords: trainingRecords.length,
+      attendance: attendance.length,
+      certificates: certificates.length,
+      achievements: achievements.length,
+      documents: documents.length,
+      activities: activities.length,
+      applicants: matchedApplicants.length,
+    },
+    canDeleteUserAccount: !protection.isProtected && Boolean(resolvedUid),
+    canPermanentDelete:
+      !protection.isProtected &&
+      canDeletePerm &&
+      Boolean(centralRecord || cadetProfile || resolvedUid),
+    isProtectedAdmin: protection.isProtected,
+    protectionReason: protection.reason,
+    deletionCategoriesAccountOnly: [
+      "User login identity & authentication revocation",
+      "User Personal Profile & Portal User account",
+      "Linked active Cadet Profile & service/rank/training/attendance/certificates/documents",
+      "Verification claim requests, 1-to-1 profile links & number change logs",
+      "User-uploaded replacement profile photographs",
+      centralRecord
+        ? "Reverts Central Historical Record back to UNCLAIMED (Original historical archive & original photo are PRESERVED)"
+        : "No historical Central Cadet archive record affected",
+    ],
+    deletionCategoriesPermanent: [
+      "Historical record in Central Cadet Database (IRREVERSIBLE)",
+      "Original Historical Photograph metadata & versioned photo history",
+      "User login identity, personal profile, portal account & applicant dossier",
+      "Linked Cadet Profile & all service/rank/training/attendance/certificates/documents",
+      "All claim requests, profile links & number history",
+    ],
+  };
+}
+
 export async function adminFetchDeletionPreview(
   targetType: DeletionTargetType,
   targetId: string
 ): Promise<DeletionPreviewResponse> {
-  const res = await centralApiFetchWithRecovery(
-    `/api/admin/deletion-preview?targetType=${encodeURIComponent(
-      targetType
-    )}&targetId=${encodeURIComponent(targetId)}`
-  );
-  return parseCentralResponseJson(res, "Failed to load deletion preview.");
+  try {
+    const res = await centralApiFetchWithRecovery(
+      `/api/admin/deletion-preview?targetType=${encodeURIComponent(
+        targetType
+      )}&targetId=${encodeURIComponent(targetId)}`
+    );
+    return await parseCentralResponseJson(res, "Failed to load deletion preview.");
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    return buildFirestoreDeletionPreview(targetType, targetId);
+  }
 }
 
 export async function adminDeleteUserAccount(
   uid: string,
   reason?: string
 ): Promise<DeletionExecutionResponse> {
-  const res = await centralApiFetchWithRecovery(
-    `/api/admin/users/${encodeURIComponent(uid)}/delete-account`,
-    {
-      method: "POST",
-      body: JSON.stringify({ reason: reason || "Admin account removal" }),
-    },
-    { "Content-Type": "application/json" }
-  );
-  const data = (await parseCentralResponseJson(
-    res,
-    "Failed to delete user account."
-  )) as DeletionExecutionResponse;
-
-  const warning = await cleanupFirestoreAccountData({
-    uid: data.deletedUserId || uid,
-    centralRecordId: data.unlinkedCentralRecordId || undefined,
-    permanentDeleteCentral: false,
-  });
-
-  if (data.auditRecord && hasLiveFirebaseUser()) {
-    await setDoc(doc(db, "admin_deletion_audit_logs", data.auditRecord.deletionRefId), data.auditRecord).catch(
-      () => {}
+  let data: DeletionExecutionResponse | null = null;
+  let usedFirestoreOnly = false;
+  try {
+    const res = await centralApiFetchWithRecovery(
+      `/api/admin/users/${encodeURIComponent(uid)}/delete-account`,
+      {
+        method: "POST",
+        body: JSON.stringify({ reason: reason || "Admin account removal" }),
+      },
+      { "Content-Type": "application/json" }
     );
+    data = (await parseCentralResponseJson(
+      res,
+      "Failed to delete user account."
+    )) as DeletionExecutionResponse;
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    usedFirestoreOnly = true;
+
+    const preview = await buildFirestoreDeletionPreview("user", uid);
+    if (preview.isProtectedAdmin) {
+      throw new Error(preview.protectionReason || "Protected administrator account cannot be deleted.");
+    }
+
+    // Delete USER_UPLOADED photo history entries while keeping ORIGINAL historical photos
+    const userPhotoSnap = await getDocs(
+      query(collection(db, "cadet_photo_history"), where("userId", "==", uid))
+    ).catch(() => null);
+    let removedUserPhotos = 0;
+    if (userPhotoSnap && !userPhotoSnap.empty) {
+      for (const d of userPhotoSnap.docs) {
+        if ((d.data() as any)?.photoType === "USER_UPLOADED") {
+          await deleteDoc(d.ref).catch(() => {});
+          removedUserPhotos += 1;
+        }
+      }
+    }
+
+    const warning = await cleanupFirestoreAccountData({
+      uid,
+      centralRecordId: preview.centralRecordId || undefined,
+      permanentDeleteCentral: false,
+    });
+
+    const nowIso = new Date().toISOString();
+    const deletionRefId = makeFirestoreDeletionRefId("DEL-USR");
+    const session = getSession();
+    const actorUid = auth.currentUser?.uid || session?.uid || "admin";
+    const actorRole = session?.role || "admin";
+    const removedCounts: Record<string, number> = {
+      users: 1,
+      cadetProfiles: preview.dependentCounts.cadetProfiles,
+      claimRequests: preview.dependentCounts.claimRequests,
+      profileLinks: preview.dependentCounts.profileLinks,
+      numberHistory: preview.dependentCounts.numberHistory,
+      serviceRecords: preview.dependentCounts.serviceRecords,
+      trainingRecords: preview.dependentCounts.trainingRecords,
+      attendance: preview.dependentCounts.attendance,
+      certificates: preview.dependentCounts.certificates,
+      achievements: preview.dependentCounts.achievements,
+      documents: preview.dependentCounts.documents,
+      activities: preview.dependentCounts.activities,
+      applicants: preview.dependentCounts.applicants,
+      userUploadedPhotos: removedUserPhotos,
+    };
+    const auditRecord: AdminDeletionAuditRecord = {
+      id: deletionRefId,
+      deletionRefId,
+      operation: "DELETE_USER_ACCOUNT",
+      targetType: "user",
+      actorUid,
+      actorRole,
+      timestamp: nowIso,
+      removedCountsSummary: removedCounts,
+    };
+
+    await setDoc(doc(db, "admin_deletion_audit_logs", deletionRefId), auditRecord).catch(() => {});
+
+    return {
+      success: true,
+      operation: "DELETE_USER_ACCOUNT",
+      deletionRefId,
+      deletedUserId: uid,
+      unlinkedCentralRecordId: preview.centralRecordId || null,
+      deletedEmail: preview.email || null,
+      removedCategories: preview.deletionCategoriesAccountOnly,
+      removedCounts,
+      deletedFilesCount: removedUserPhotos,
+      historicalRecordPreserved: Boolean(preview.centralRecordId),
+      auditRecord,
+      firestoreSyncWarning: warning,
+      message: preview.centralRecordId
+        ? "User account and profile removed from Firestore; Central Historical Record preserved as UNCLAIMED."
+        : "User account and linked profile records removed from Firestore.",
+    };
   }
 
-  return warning ? { ...data, firestoreSyncWarning: warning } : data;
+  if (!usedFirestoreOnly && data) {
+    const warning = await cleanupFirestoreAccountData({
+      uid: data.deletedUserId || uid,
+      centralRecordId: data.unlinkedCentralRecordId || undefined,
+      permanentDeleteCentral: false,
+    });
+
+    if (data.auditRecord && hasLiveFirebaseUser()) {
+      await setDoc(
+        doc(db, "admin_deletion_audit_logs", data.auditRecord.deletionRefId),
+        data.auditRecord
+      ).catch(() => {});
+    }
+
+    return warning ? { ...data, firestoreSyncWarning: warning } : data;
+  }
+
+  throw new Error("Failed to delete user account.");
 }
 
 export async function adminPermanentDeleteRecord(
@@ -2107,51 +2661,251 @@ export async function adminPermanentDeleteRecord(
       ? `/api/admin/central-cadets/${encodeURIComponent(targetId)}/permanent-delete`
       : `/api/admin/cadet-records/${encodeURIComponent(targetId)}/permanent-delete`;
 
-  const res = await centralApiFetchWithRecovery(
-    endpoint,
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-    { "Content-Type": "application/json" }
-  );
-  const data = (await parseCentralResponseJson(
-    res,
-    "Failed to permanently delete Cadet record."
-  )) as DeletionExecutionResponse;
+  let data: DeletionExecutionResponse | null = null;
+  let usedFirestoreOnly = false;
 
-  const warning = await cleanupFirestoreAccountData({
-    uid: data.deletedUserId || (targetType === "cadet_profile" ? targetId : ""),
-    centralRecordId:
-      data.deletedCentralRecordId || (targetType === "central_record" ? targetId : undefined),
-    permanentDeleteCentral: true,
-  });
-
-  if (data.auditRecord && hasLiveFirebaseUser()) {
-    await setDoc(doc(db, "admin_deletion_audit_logs", data.auditRecord.deletionRefId), data.auditRecord).catch(
-      () => {}
+  try {
+    const res = await centralApiFetchWithRecovery(
+      endpoint,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      { "Content-Type": "application/json" }
     );
+    data = (await parseCentralResponseJson(
+      res,
+      "Failed to permanently delete Cadet record."
+    )) as DeletionExecutionResponse;
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    usedFirestoreOnly = true;
+
+    if (!payload.confirmPermanent || !payload.secondConfirmation) {
+      throw new Error("Dual confirmation checkboxes are required for permanent deletion.");
+    }
+    if (!payload.reason || payload.reason.trim().length < 3) {
+      throw new Error("Deletion reason is required for permanent erasure.");
+    }
+
+    const preview = await buildFirestoreDeletionPreview(targetType, targetId);
+    if (preview.isProtectedAdmin) {
+      throw new Error(preview.protectionReason || "Protected administrator account cannot be deleted.");
+    }
+
+    const warning = await cleanupFirestoreAccountData({
+      uid: preview.userId || (targetType === "cadet_profile" ? targetId : ""),
+      centralRecordId:
+        preview.centralRecordId || (targetType === "central_record" ? targetId : undefined),
+      permanentDeleteCentral: true,
+    });
+
+    if (preview.centralRecordId) {
+      await deleteFirestoreQueryMatches(
+        "cadet_profile_number_history",
+        "centralRecordId",
+        preview.centralRecordId
+      ).catch(() => {});
+    }
+
+    const nowIso = new Date().toISOString();
+    const deletionRefId = makeFirestoreDeletionRefId("DEL-PRM");
+    const session = getSession();
+    const actorUid = auth.currentUser?.uid || session?.uid || "admin";
+    const actorRole = session?.role || "admin";
+    const removedCounts: Record<string, number> = {
+      centralRecords: preview.centralRecordId ? 1 : 0,
+      users: preview.userId ? 1 : 0,
+      cadetProfiles: preview.dependentCounts.cadetProfiles,
+      claimRequests: preview.dependentCounts.claimRequests,
+      profileLinks: preview.dependentCounts.profileLinks,
+      numberHistory: preview.dependentCounts.numberHistory,
+      serviceRecords: preview.dependentCounts.serviceRecords,
+      trainingRecords: preview.dependentCounts.trainingRecords,
+      attendance: preview.dependentCounts.attendance,
+      certificates: preview.dependentCounts.certificates,
+      achievements: preview.dependentCounts.achievements,
+      documents: preview.dependentCounts.documents,
+      activities: preview.dependentCounts.activities,
+      applicants: preview.dependentCounts.applicants,
+    };
+    const auditRecord: AdminDeletionAuditRecord = {
+      id: deletionRefId,
+      deletionRefId,
+      operation: "PERMANENT_DELETE_RECORD",
+      targetType: targetType === "central_record" ? "central_record" : "cadet_profile",
+      actorUid,
+      actorRole,
+      timestamp: nowIso,
+      removedCountsSummary: removedCounts,
+    };
+
+    await setDoc(doc(db, "admin_deletion_audit_logs", deletionRefId), auditRecord).catch(() => {});
+
+    return {
+      success: true,
+      operation: "PERMANENT_DELETE_RECORD",
+      deletionRefId,
+      deletedUserId: preview.userId || null,
+      deletedCentralRecordId: preview.centralRecordId || null,
+      deletedEmail: preview.email || null,
+      removedCategories: preview.deletionCategoriesPermanent,
+      removedCounts,
+      deletedFilesCount: preview.associatedPhotoCount,
+      historicalRecordPreserved: false,
+      auditRecord,
+      firestoreSyncWarning: warning,
+      message: "Cadet record, linked user account, and associated collections permanently removed from Firestore.",
+    };
   }
 
-  return warning ? { ...data, firestoreSyncWarning: warning } : data;
+  if (!usedFirestoreOnly && data) {
+    const warning = await cleanupFirestoreAccountData({
+      uid: data.deletedUserId || (targetType === "cadet_profile" ? targetId : ""),
+      centralRecordId:
+        data.deletedCentralRecordId || (targetType === "central_record" ? targetId : undefined),
+      permanentDeleteCentral: true,
+    });
+
+    if (data.auditRecord && hasLiveFirebaseUser()) {
+      await setDoc(
+        doc(db, "admin_deletion_audit_logs", data.auditRecord.deletionRefId),
+        data.auditRecord
+      ).catch(() => {});
+    }
+
+    return warning ? { ...data, firestoreSyncWarning: warning } : data;
+  }
+
+  throw new Error("Failed to permanently delete Cadet record.");
 }
 
 export async function adminFetchDeletionAuditLogs(): Promise<AdminDeletionAuditRecord[]> {
-  const res = await centralApiFetchWithRecovery("/api/admin/deletion-audit-logs");
-  const data = await parseCentralResponseJson(res, "Failed to load deletion audit logs.");
-  return Array.isArray(data?.logs) ? data.logs : [];
+  try {
+    const res = await centralApiFetchWithRecovery("/api/admin/deletion-audit-logs");
+    const data = await parseCentralResponseJson(res, "Failed to load deletion audit logs.");
+    return Array.isArray(data?.logs) ? data.logs : [];
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    const snap = await getDocs(collection(db, "admin_deletion_audit_logs")).catch(() => null);
+    const logs = (snap?.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) ||
+      []) as AdminDeletionAuditRecord[];
+    logs.sort((a, b) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")));
+    return logs;
+  }
 }
 
 // =========================================================================
 // CADET ID CORRECTION, ID CARD NUMBER & DUAL-ADMIN REASSIGNMENT CLIENT API
 // =========================================================================
 
+function toFirestoreIdentityRequestDoc(req: CadetIdentityCorrectionRequest) {
+  return {
+    ...req,
+    requestType: req.requestType === "REASSIGN_NUMBER" ? "ACCOUNT_REASSIGNMENT" : req.requestType,
+    status: req.status === "PENDING_SECOND_APPROVAL" ? "PENDING_SECOND_ADMIN" : req.status,
+    createdAt: req.requestedAt || new Date().toISOString(),
+  };
+}
+
+function fromFirestoreIdentityRequestDoc(raw: any): CadetIdentityCorrectionRequest {
+  return {
+    ...raw,
+    requestType:
+      raw?.requestType === "ACCOUNT_REASSIGNMENT"
+        ? "REASSIGN_NUMBER"
+        : raw?.requestType || "REASSIGN_NUMBER",
+    status:
+      raw?.status === "PENDING_SECOND_ADMIN"
+        ? "PENDING_SECOND_APPROVAL"
+        : raw?.status || "PENDING_SECOND_APPROVAL",
+    requestedAt: raw?.requestedAt || raw?.createdAt || new Date().toISOString(),
+  };
+}
+
 export async function adminSearchIdentityCorrections(
   queryStr: string
 ): Promise<IdentityCorrectionSearchResult> {
   const qs = queryStr ? `?q=${encodeURIComponent(queryStr)}` : "";
-  const res = await centralApiFetchWithRecovery(`/api/admin/identity-corrections/search${qs}`);
-  return parseCentralResponseJson(res, "Failed to search Cadet identity records.");
+  try {
+    const res = await centralApiFetchWithRecovery(`/api/admin/identity-corrections/search${qs}`);
+    return await parseCentralResponseJson(res, "Failed to search Cadet identity records.");
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    const [cpSnap, crSnap, usrSnap, reqSnap, histSnap] = await Promise.all([
+      getDocs(collection(db, "cadet_profiles")).catch(() => null),
+      getDocs(collection(db, "central_cadet_records")).catch(() => null),
+      getDocs(collection(db, "users")).catch(() => null),
+      getDocs(collection(db, "cadet_identity_correction_requests")).catch(() => null),
+      getDocs(collection(db, "cadet_profile_number_history")).catch(() => null),
+    ]);
+
+    const qLower = queryStr.trim().toLowerCase();
+    const matchesQuery = (parts: Array<any>) => {
+      if (!qLower) return true;
+      return parts.map((p) => String(p || "").toLowerCase()).join(" ").includes(qLower);
+    };
+
+    const cadetProfiles = (cpSnap?.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) || []).filter((c) =>
+      matchesQuery([
+        c.userId,
+        c.fullNameEnglish,
+        c.cadetNumber,
+        c.officialCadetNumber,
+        c.currentProfileCadetNumber,
+        c.idCardNumber,
+      ])
+    );
+
+    const centralMap = new Map<string, CentralCadetRecord>();
+    PUBLIC_CENTRAL_CADET_REGISTRY.forEach((e) =>
+      centralMap.set(e.id, buildCentralRecordFromStaticEntry(e))
+    );
+    crSnap?.docs.forEach((d) => {
+      centralMap.set(d.id, { ...(d.data() as CentralCadetRecord), internalRecordId: d.id });
+    });
+    const centralRecords = Array.from(centralMap.values()).filter((r) =>
+      matchesQuery([
+        r.internalRecordId,
+        r.fullName,
+        r.cadetNumber,
+        r.officialCadetNumber,
+        r.linkedProfileCadetNumber,
+        r.idCardNumber,
+        r.claimedByUserId,
+      ])
+    );
+
+    const users = (usrSnap?.docs.map((d) => ({ id: d.id, uid: d.id, ...(d.data() as any) })) || []).filter(
+      (u) =>
+        matchesQuery([
+          u.uid,
+          u.displayName,
+          u.email,
+          u.cadetNumber,
+          u.officialCadetNumber,
+          u.currentProfileCadetNumber,
+          u.idCardNumber,
+        ])
+    );
+
+    const pendingRequests = (
+      reqSnap?.docs.map((d) => fromFirestoreIdentityRequestDoc({ id: d.id, ...(d.data() as any) })) || []
+    ).sort((a, b) => String(b.requestedAt || "").localeCompare(String(a.requestedAt || "")));
+
+    const history = (
+      (histSnap?.docs.map((d) => ({ id: d.id, ...(d.data() as any) })) || []) as CadetNumberHistoryEntry[]
+    ).sort((a, b) => String(b.changedAt || "").localeCompare(String(a.changedAt || "")));
+
+    return {
+      cadetProfiles,
+      centralRecords,
+      users,
+      pendingRequests,
+      history,
+      conflicts: [],
+    };
+  }
 }
 
 export async function adminUpdateIdentityProfileAndIdCard(payload: {
@@ -2166,18 +2920,115 @@ export async function adminUpdateIdentityProfileAndIdCard(payload: {
   centralRecord?: CentralCadetRecord | null;
   historyEntry?: CadetNumberHistoryEntry | null;
 }> {
-  const res = await centralApiFetchWithRecovery(
-    "/api/admin/identity-corrections/profile",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-    { "Content-Type": "application/json" }
-  );
-  const data = await parseCentralResponseJson(
-    res,
-    "Failed to update Profile Cadet Number / ID Card Number."
-  );
+  let data: any = null;
+  try {
+    const res = await centralApiFetchWithRecovery(
+      "/api/admin/identity-corrections/profile",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      { "Content-Type": "application/json" }
+    );
+    data = await parseCentralResponseJson(
+      res,
+      "Failed to update Profile Cadet Number / ID Card Number."
+    );
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    const reason = String(payload.reason || "").trim();
+    if (!reason || reason.length < 3) {
+      throw new Error("Change reason (minimum 3 characters) is required.");
+    }
+    const nowIso = new Date().toISOString();
+    const session = getSession();
+    const actorUid = auth.currentUser?.uid || session?.uid || "admin";
+    const actorName = session?.name || session?.email || "Administrator";
+
+    const cpSnap = payload.userId
+      ? await getDoc(doc(db, "cadet_profiles", payload.userId)).catch(() => null)
+      : null;
+    const prevCp = cpSnap?.exists() ? ({ id: cpSnap.id, ...(cpSnap.data() as any) } as any) : null;
+    const targetCentralId = payload.centralRecordId || prevCp?.centralRecordId || "";
+    const crSnap = targetCentralId
+      ? await getDoc(doc(db, "central_cadet_records", targetCentralId)).catch(() => null)
+      : null;
+    const prevCr = crSnap?.exists()
+      ? ({ ...(crSnap.data() as CentralCadetRecord), internalRecordId: crSnap.id } as CentralCadetRecord)
+      : null;
+
+    if (!prevCp && !prevCr) {
+      throw new Error("No matching Cadet Profile or Central Record found in Firestore.");
+    }
+
+    const nextProfileNo =
+      payload.newProfileCadetNumber?.trim() ||
+      prevCp?.currentProfileCadetNumber ||
+      prevCp?.cadetNumber ||
+      prevCr?.linkedProfileCadetNumber ||
+      prevCr?.cadetNumber ||
+      "";
+    const prevProfileNo =
+      prevCp?.currentProfileCadetNumber || prevCp?.cadetNumber || prevCr?.linkedProfileCadetNumber || "";
+    const nextIdCard =
+      payload.idCardNumber !== undefined
+        ? payload.idCardNumber.trim()
+        : prevCp?.idCardNumber || prevCr?.idCardNumber || "";
+
+    const updatedCp = prevCp
+      ? {
+          ...prevCp,
+          currentProfileCadetNumber: nextProfileNo,
+          cadetNumber: nextProfileNo,
+          previousProfileCadetNumber:
+            nextProfileNo !== prevProfileNo ? prevProfileNo : prevCp.previousProfileCadetNumber || "",
+          publicVerificationId: `BNCC-VRF-${sanitizeDocKey(nextProfileNo)}`,
+          idCardNumber: nextIdCard,
+          idCardUpdatedAt: nowIso,
+          idCardUpdatedBy: actorName,
+          cadetNumberChangeReason: reason,
+          cadetNumberChangedBy: actorName,
+          cadetNumberChangedAt: nowIso,
+          updatedAt: nowIso,
+        }
+      : null;
+
+    const updatedCr = prevCr
+      ? {
+          ...prevCr,
+          linkedProfileCadetNumber: nextProfileNo,
+          idCardNumber: nextIdCard,
+          idCardUpdatedAt: nowIso,
+          idCardUpdatedBy: actorName,
+          updatedAt: nowIso,
+        }
+      : null;
+
+    const historyEntry: CadetNumberHistoryEntry = {
+      id: makeFallbackId("cnh"),
+      userId: prevCp?.userId || payload.userId || targetCentralId,
+      permanentUserId: prevCp?.permanentUserId || prevCr?.claimedByPermanentUserId || "CENTRAL-ARCHIVE",
+      centralRecordId: targetCentralId,
+      officialCadetNumber:
+        prevCp?.officialCadetNumber || prevCr?.officialCadetNumber || prevCr?.cadetNumber || nextProfileNo,
+      previousProfileCadetNumber: prevProfileNo || "None",
+      newProfileCadetNumber: nextProfileNo || "None",
+      previousIdCardNumber: prevCp?.idCardNumber || prevCr?.idCardNumber || "",
+      newIdCardNumber: nextIdCard,
+      actionType: payload.newProfileCadetNumber ? "PROFILE_NUMBER_UPDATE" : "ID_CARD_UPDATE",
+      changeReason: reason,
+      changedBy: actorName,
+      changedByUid: actorUid,
+      changedAt: nowIso,
+    };
+
+    data = {
+      success: true,
+      cadetProfile: updatedCp,
+      centralRecord: updatedCr,
+      historyEntry,
+    };
+  }
 
   if (hasLiveFirebaseUser()) {
     if (data?.cadetProfile?.userId) {
@@ -2217,15 +3068,64 @@ export async function adminUnlinkIdentityAccount(payload: {
   unlinkedUserId?: string;
   centralRecord?: CentralCadetRecord | null;
 }> {
-  const res = await centralApiFetchWithRecovery(
-    "/api/admin/identity-corrections/unlink",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-    { "Content-Type": "application/json" }
-  );
-  const data = await parseCentralResponseJson(res, "Failed to unlink account.");
+  let data: any = null;
+  try {
+    const res = await centralApiFetchWithRecovery(
+      "/api/admin/identity-corrections/unlink",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      { "Content-Type": "application/json" }
+    );
+    data = await parseCentralResponseJson(res, "Failed to unlink account.");
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    const reason = String(payload.reason || "").trim();
+    if (!reason || reason.length < 3) {
+      throw new Error("Unlink reason is required.");
+    }
+    const nowIso = new Date().toISOString();
+    let targetCentralId = payload.centralRecordId || "";
+    let unlinkedUid = payload.userId || "";
+
+    if (!targetCentralId && unlinkedUid) {
+      const claimedDocs = await safeQueryDocs("central_cadet_records", "claimedByUserId", unlinkedUid);
+      if (claimedDocs[0]?.id) targetCentralId = claimedDocs[0].id;
+    }
+
+    let updatedCentral: CentralCadetRecord | null = null;
+    if (targetCentralId) {
+      const crSnap = await getDoc(doc(db, "central_cadet_records", targetCentralId)).catch(() => null);
+      if (crSnap?.exists()) {
+        const prev = crSnap.data() as CentralCadetRecord;
+        if (!unlinkedUid && prev.claimedByUserId) unlinkedUid = prev.claimedByUserId;
+        const origPhoto = prev.originalPhotoUrl || prev.profilePhotoUrl || "";
+        updatedCentral = {
+          ...prev,
+          internalRecordId: crSnap.id,
+          claimStatus: "UNCLAIMED",
+          claimedByUserId: null,
+          claimedByPermanentUserId: null,
+          linkedCadetProfileId: null,
+          linkedProfileCadetNumber: undefined,
+          claimedAt: null,
+          claimApprovedBy: null,
+          claimApprovedByName: null,
+          currentPhotoUrl: origPhoto,
+          photoVersion: 1,
+          updatedAt: nowIso,
+        };
+      }
+    }
+
+    data = {
+      success: true,
+      unlinkedUserId: unlinkedUid || undefined,
+      centralRecord: updatedCentral,
+    };
+  }
+
   if (hasLiveFirebaseUser()) {
     const nowIso = new Date().toISOString();
     if (data?.centralRecord?.internalRecordId) {
@@ -2261,15 +3161,106 @@ export async function adminLinkVerifiedAccount(payload: {
   centralRecord?: CentralCadetRecord;
   cadetProfile?: any;
 }> {
-  const res = await centralApiFetchWithRecovery(
-    "/api/admin/identity-corrections/link",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-    { "Content-Type": "application/json" }
-  );
-  const data = await parseCentralResponseJson(res, "Failed to link verified account.");
+  let data: any = null;
+  try {
+    const res = await centralApiFetchWithRecovery(
+      "/api/admin/identity-corrections/link",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      { "Content-Type": "application/json" }
+    );
+    data = await parseCentralResponseJson(res, "Failed to link verified account.");
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    const nowIso = new Date().toISOString();
+    const session = getSession();
+    const actorUid = auth.currentUser?.uid || session?.uid || "admin";
+    const actorName = session?.name || session?.email || "Administrator";
+
+    const [crSnap, usrSnap] = await Promise.all([
+      getDoc(doc(db, "central_cadet_records", payload.centralRecordId)).catch(() => null),
+      getDoc(doc(db, "users", payload.userId)).catch(() => null),
+    ]);
+    const prevCr: CentralCadetRecord | null = crSnap?.exists()
+      ? ({ ...(crSnap.data() as CentralCadetRecord), internalRecordId: crSnap.id } as CentralCadetRecord)
+      : (() => {
+          const s = PUBLIC_CENTRAL_CADET_REGISTRY.find((e) => e.id === payload.centralRecordId);
+          return s ? buildCentralRecordFromStaticEntry(s) : null;
+        })();
+    if (!prevCr) {
+      throw new Error("Central Cadet record not found in Firestore.");
+    }
+    if (!usrSnap?.exists()) {
+      throw new Error("Target User account not found in Firestore.");
+    }
+    const usr = usrSnap.data() as any;
+    const permUid = usr.permanentUserId || derivePermanentUserId(payload.userId);
+    const officialNo = prevCr.officialCadetNumber || prevCr.cadetNumber;
+    const profileNo = prevCr.linkedProfileCadetNumber || officialNo;
+    const idCard = payload.idCardNumber?.trim() || prevCr.idCardNumber || "";
+
+    const updatedCr: CentralCadetRecord = {
+      ...prevCr,
+      claimStatus: "CLAIMED",
+      claimedByUserId: payload.userId,
+      claimedByPermanentUserId: permUid,
+      linkedCadetProfileId: payload.userId,
+      linkedProfileCadetNumber: profileNo,
+      idCardNumber: idCard,
+      claimedAt: nowIso,
+      claimApprovedBy: actorUid,
+      claimApprovedByName: actorName,
+      updatedAt: nowIso,
+    };
+
+    const cadetProfile = {
+      id: payload.userId,
+      userId: payload.userId,
+      permanentUserId: permUid,
+      centralRecordId: prevCr.internalRecordId,
+      cadetNumber: profileNo,
+      officialCadetNumber: officialNo,
+      currentProfileCadetNumber: profileNo,
+      idCardNumber: idCard,
+      publicVerificationId: `BNCC-VRF-${sanitizeDocKey(profileNo)}`,
+      fullNameEnglish: prevCr.fullName || usr.displayName || "BNCC Cadet",
+      fullNameBangla: prevCr.banglaName || "",
+      photoUrl: prevCr.currentPhotoUrl || prevCr.originalPhotoUrl || prevCr.profilePhotoUrl || "",
+      originalPhotoUrl: prevCr.originalPhotoUrl || prevCr.profilePhotoUrl || "",
+      publicPhotoApproved: true,
+      wing: prevCr.wing || "Army Wing",
+      regiment: "Karnaphuli Regiment",
+      battalion: prevCr.batch || "4 BNCC Battalion",
+      company: "City College Company",
+      institution: prevCr.institution || "Cox's Bazar City College",
+      platoon: prevCr.platoonResponsibility || "Cox's Bazar City College Platoon",
+      joiningDate: prevCr.batch || nowIso.slice(0, 10),
+      currentRank: prevCr.rank || "Cadet",
+      currentAppointment: prevCr.currentOrFormerStatus || "General Cadet",
+      cadetStatus: prevCr.isFormerCadet ? "Ex-Cadet" : "Active Cadet",
+      verificationStatus: "Verified",
+      approvedByUid: actorUid,
+      approvedByName: actorName,
+      approvedAt: nowIso,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    await updateDoc(doc(db, "users", payload.userId), {
+      cadetStatus: cadetProfile.cadetStatus,
+      cadetProfileId: payload.userId,
+      cadetNumber: profileNo,
+      officialCadetNumber: officialNo,
+      currentProfileCadetNumber: profileNo,
+      idCardNumber: idCard,
+      updatedAt: nowIso,
+    }).catch(() => {});
+
+    data = { success: true, centralRecord: updatedCr, cadetProfile };
+  }
+
   if (hasLiveFirebaseUser()) {
     if (data?.centralRecord?.internalRecordId) {
       await setDoc(
@@ -2301,22 +3292,55 @@ export async function adminSubmitIdentityReassignment(payload: {
   request: CadetIdentityCorrectionRequest;
   message: string;
 }> {
-  const res = await centralApiFetchWithRecovery(
-    "/api/admin/identity-corrections/reassign",
-    {
-      method: "POST",
-      body: JSON.stringify(payload),
-    },
-    { "Content-Type": "application/json" }
-  );
-  const data = await parseCentralResponseJson(
-    res,
-    "Failed to queue high-risk identity correction request."
-  );
+  let data: any = null;
+  try {
+    const res = await centralApiFetchWithRecovery(
+      "/api/admin/identity-corrections/reassign",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      { "Content-Type": "application/json" }
+    );
+    data = await parseCentralResponseJson(
+      res,
+      "Failed to queue high-risk identity correction request."
+    );
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    const nowIso = new Date().toISOString();
+    const session = getSession();
+    const actorUid = auth.currentUser?.uid || session?.uid || "admin";
+    const actorName = session?.name || session?.email || "Administrator";
+    const reqItem: CadetIdentityCorrectionRequest = {
+      id: makeFallbackId("icr"),
+      requestType: payload.requestType,
+      status: "PENDING_SECOND_APPROVAL",
+      centralRecordId: payload.centralRecordId,
+      previousCadetNumber: "",
+      newCadetNumber: payload.newCadetNumber || "",
+      newIdCardNumber: payload.newIdCardNumber || "",
+      previousUserId: payload.previousUserId,
+      newUserId: payload.newUserId,
+      reason: payload.reason.trim(),
+      evidenceRef: payload.evidenceRef?.trim(),
+      conflictFlags: [],
+      requestedByUid: actorUid,
+      requestedByName: actorName,
+      requestedByRole: String(session?.role || "admin"),
+      requestedAt: nowIso,
+    };
+    data = {
+      success: true,
+      request: reqItem,
+      message: "High-risk identity correction queued in Firestore for second-administrator approval.",
+    };
+  }
+
   if (hasLiveFirebaseUser() && data?.request?.id) {
     await setDoc(
       doc(db, "cadet_identity_correction_requests", data.request.id),
-      data.request,
+      toFirestoreIdentityRequestDoc(data.request),
       { merge: true }
     ).catch(() => {});
   }
@@ -2331,19 +3355,48 @@ export async function adminReviewIdentityCorrectionRequest(
   success: boolean;
   request: CadetIdentityCorrectionRequest;
 }> {
-  const res = await centralApiFetchWithRecovery(
-    `/api/admin/identity-corrections/requests/${encodeURIComponent(requestId)}/review`,
-    {
-      method: "POST",
-      body: JSON.stringify({ decision, reviewNote }),
-    },
-    { "Content-Type": "application/json" }
-  );
-  const data = await parseCentralResponseJson(res, "Failed to review identity correction request.");
+  let data: any = null;
+  try {
+    const res = await centralApiFetchWithRecovery(
+      `/api/admin/identity-corrections/requests/${encodeURIComponent(requestId)}/review`,
+      {
+        method: "POST",
+        body: JSON.stringify({ decision, reviewNote }),
+      },
+      { "Content-Type": "application/json" }
+    );
+    data = await parseCentralResponseJson(res, "Failed to review identity correction request.");
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    const reqRef = doc(db, "cadet_identity_correction_requests", requestId);
+    const snap = await getDoc(reqRef);
+    if (!snap.exists()) {
+      throw new Error("Identity correction request not found in Firestore.");
+    }
+    const prev = fromFirestoreIdentityRequestDoc({ id: snap.id, ...(snap.data() as any) });
+    const actorUid = auth.currentUser?.uid || getSession()?.uid || "admin";
+    const actorName = getSession()?.name || getSession()?.email || "Administrator";
+    if (decision === "approve" && prev.requestedByUid === actorUid) {
+      throw new Error(
+        "Dual-admin approval required: the administrator who submitted this request cannot approve it."
+      );
+    }
+    const nowIso = new Date().toISOString();
+    const updated: CadetIdentityCorrectionRequest = {
+      ...prev,
+      status: decision === "approve" ? "APPROVED" : "REJECTED",
+      reviewedByUid: actorUid,
+      reviewedByName: actorName,
+      reviewedAt: nowIso,
+      reviewNote: reviewNote || "",
+    };
+    data = { success: true, request: updated };
+  }
+
   if (hasLiveFirebaseUser() && data?.request?.id) {
     await setDoc(
       doc(db, "cadet_identity_correction_requests", data.request.id),
-      data.request,
+      toFirestoreIdentityRequestDoc(data.request),
       { merge: true }
     ).catch(() => {});
   }

@@ -771,11 +771,32 @@ export async function savePersonalProfile(
   return fullPayload;
 }
 
-export async function isCadetNumberAvailable(cadetNumber: string, excludeUserId?: string): Promise<boolean> {
+export interface CadetNumberConflictInfo {
+  available: boolean;
+  conflictSource?: "cadet_profile" | "public_verification" | "central_claimed";
+  conflictName?: string;
+  conflictUserId?: string;
+  conflictStatus?: string;
+  staleProjectionCleared?: boolean;
+  centralMatch?: {
+    id: string;
+    fullName: string;
+    claimStatus: string;
+    batch?: string;
+  } | null;
+}
+
+export async function inspectCadetNumberConflict(
+  cadetNumber: string,
+  excludeUserId?: string
+): Promise<CadetNumberConflictInfo> {
   const clean = sanitizeDocKey(cadetNumber);
-  if (!clean) return false;
+  if (!clean) {
+    return { available: false, conflictStatus: "Empty Cadet Number" };
+  }
+
   const { cadetProfiles } = await listRegisteredUsersAndCadets();
-  const conflict = cadetProfiles.some((c) => {
+  const profileConflict = cadetProfiles.find((c) => {
     if (c.userId === excludeUserId) return false;
     return (
       sanitizeDocKey(c.cadetNumber) === clean ||
@@ -783,19 +804,113 @@ export async function isCadetNumberAvailable(cadetNumber: string, excludeUserId?
       (c.officialCadetNumber && sanitizeDocKey(c.officialCadetNumber) === clean)
     );
   });
-  if (conflict) return false;
 
+  let centralMatch: CadetNumberConflictInfo["centralMatch"] = null;
+  let claimedCentralConflict: CentralCadetRecord | null = null;
+  if (hasLiveFirebaseUser()) {
+    try {
+      const centralSnap = await getDocs(collection(db, "central_cadet_records"));
+      centralSnap.docs.forEach((d) => {
+        const r = { ...(d.data() as CentralCadetRecord), internalRecordId: d.id };
+        const matchesNo =
+          sanitizeDocKey(r.cadetNumber) === clean ||
+          (r.officialCadetNumber && sanitizeDocKey(r.officialCadetNumber) === clean) ||
+          (r.linkedProfileCadetNumber && sanitizeDocKey(r.linkedProfileCadetNumber) === clean);
+        if (!matchesNo) return;
+        centralMatch = {
+          id: r.internalRecordId || d.id,
+          fullName: r.fullName,
+          claimStatus: r.claimStatus,
+          batch: r.batch,
+        };
+        if (
+          r.claimStatus === "CLAIMED" &&
+          r.claimedByUserId &&
+          r.claimedByUserId !== excludeUserId
+        ) {
+          claimedCentralConflict = r;
+        }
+      });
+    } catch {
+      // Ignore if rules block or offline
+    }
+  }
+
+  if (profileConflict) {
+    return {
+      available: false,
+      conflictSource: "cadet_profile",
+      conflictName: profileConflict.fullNameEnglish || "Existing Cadet",
+      conflictUserId: profileConflict.userId,
+      conflictStatus: profileConflict.cadetStatus || "Active Cadet",
+      centralMatch,
+    };
+  }
+
+  if (claimedCentralConflict) {
+    const rec: CentralCadetRecord = claimedCentralConflict;
+    return {
+      available: false,
+      conflictSource: "central_claimed",
+      conflictName: rec.fullName || "Claimed Central Cadet",
+      conflictUserId: rec.claimedByUserId || undefined,
+      conflictStatus: "CLAIMED (Central Archive)",
+      centralMatch,
+    };
+  }
+
+  let staleProjectionCleared = false;
   if (hasLiveFirebaseUser()) {
     try {
       const pubSnap = await getDoc(doc(db, "public_cadet_verifications", clean));
-      if (pubSnap.exists() && pubSnap.data()?.cadetProfileId !== excludeUserId) {
-        return false;
+      if (pubSnap.exists()) {
+        const pubData = pubSnap.data() as Partial<PublicCadetVerificationRecord>;
+        const pubProfileId = pubData?.cadetProfileId || "";
+        if (pubProfileId && pubProfileId !== excludeUserId) {
+          const ownerProfile = cadetProfiles.find(
+            (c) => c.userId === pubProfileId || c.id === pubProfileId
+          );
+          const ownerStillUsesNumber = ownerProfile
+            ? sanitizeDocKey(ownerProfile.cadetNumber) === clean ||
+              (ownerProfile.currentProfileCadetNumber &&
+                sanitizeDocKey(ownerProfile.currentProfileCadetNumber) === clean) ||
+              (ownerProfile.officialCadetNumber &&
+                sanitizeDocKey(ownerProfile.officialCadetNumber) === clean)
+            : false;
+
+          if (ownerProfile && ownerStillUsesNumber) {
+            return {
+              available: false,
+              conflictSource: "public_verification",
+              conflictName:
+                pubData.fullNameEnglish || ownerProfile.fullNameEnglish || "Verified Cadet",
+              conflictUserId: pubProfileId,
+              conflictStatus: pubData.cadetStatus || ownerProfile.cadetStatus || "Verified",
+              centralMatch,
+            };
+          }
+          // Stale or orphaned projection (profile deleted, unlinked, or changed number)
+          staleProjectionCleared = true;
+        }
       }
     } catch {
       // Ignore if rules block or offline
     }
   }
-  return true;
+
+  return {
+    available: true,
+    staleProjectionCleared,
+    centralMatch,
+  };
+}
+
+export async function isCadetNumberAvailable(
+  cadetNumber: string,
+  excludeUserId?: string
+): Promise<boolean> {
+  const result = await inspectCadetNumberConflict(cadetNumber, excludeUserId);
+  return result.available;
 }
 
 async function syncPublicCadetProjectionToFirestore(cadet: CadetProfileRecord) {
@@ -883,6 +998,8 @@ export async function designateUserAsCadet(input: {
   currentAppointment: string;
   cadetStatus: CadetLifecycleStatus;
   previousUnitInfo?: string;
+  forceAssign?: boolean;
+  transferFromExisting?: boolean;
 }): Promise<CadetProfileRecord> {
   const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
   const cleanNumber = input.cadetNumber.trim().toUpperCase();
@@ -891,6 +1008,8 @@ export async function designateUserAsCadet(input: {
   const session = getSession();
   const actorUid = session?.uid || session?.id || "admin";
   const actorName = session?.name || session?.email || "Administrator";
+  const forceAssign = Boolean(input.forceAssign);
+  const transferFromExisting = Boolean(input.transferFromExisting);
 
   let created: CadetProfileRecord = {
     id: input.userId,
@@ -898,6 +1017,8 @@ export async function designateUserAsCadet(input: {
     permanentUserId: permId,
     applicantId: input.applicantId || "",
     cadetNumber: cleanNumber,
+    officialCadetNumber: cleanNumber,
+    currentProfileCadetNumber: cleanNumber,
     publicVerificationId: `BNCC-VRF-${cleanNumber.replace(/[^A-Z0-9-]/g, "")}`,
     fullNameEnglish: input.fullNameEnglish,
     fullNameBangla: input.fullNameBangla || "",
@@ -926,7 +1047,12 @@ export async function designateUserAsCadet(input: {
     method: "POST",
     headers,
     credentials: "include",
-    body: JSON.stringify({ ...input, cadetNumber: cleanNumber }),
+    body: JSON.stringify({
+      ...input,
+      cadetNumber: cleanNumber,
+      forceAssign,
+      transferFromExisting,
+    }),
   }).catch(() => null);
 
   if (res && isJsonResponse(res)) {
@@ -946,9 +1072,40 @@ export async function designateUserAsCadet(input: {
     if (existingSnap?.exists()) {
       throw new Error("এই ব্যবহারকারীর নামে ইতিমধ্যেই একটি Cadet Profile রয়েছে।");
     }
-    const available = await isCadetNumberAvailable(cleanNumber, input.userId);
-    if (!available) {
-      throw new Error(`Cadet Number "${cleanNumber}" ইতিমধ্যেই ব্যবহৃত হয়েছে।`);
+    if (!forceAssign) {
+      const available = await isCadetNumberAvailable(cleanNumber, input.userId);
+      if (!available) {
+        throw new Error(`Cadet Number "${cleanNumber}" ইতিমধ্যেই ব্যবহৃত হয়েছে।`);
+      }
+    } else if (transferFromExisting) {
+      const { cadetProfiles } = await listRegisteredUsersAndCadets();
+      const cleanKey = sanitizeDocKey(cleanNumber);
+      const conflictingProfiles = cadetProfiles.filter((c) => {
+        if (c.userId === input.userId) return false;
+        return (
+          sanitizeDocKey(c.cadetNumber) === cleanKey ||
+          (c.currentProfileCadetNumber && sanitizeDocKey(c.currentProfileCadetNumber) === cleanKey)
+        );
+      });
+      for (const prevHolder of conflictingProfiles) {
+        const reassignedTag = `REASSIGNED-${String(prevHolder.permanentUserId || prevHolder.userId)
+          .slice(-6)
+          .toUpperCase()}`.slice(0, 64);
+        await updateDoc(doc(db, "cadet_profiles", prevHolder.userId), {
+          previousProfileCadetNumber: cleanNumber,
+          currentProfileCadetNumber: reassignedTag,
+          cadetNumber: reassignedTag,
+          cadetNumberChangeReason: `Reassigned ${cleanNumber} to ${input.fullNameEnglish} (${permId}) via Admin Override`,
+          cadetNumberChangedBy: actorName,
+          cadetNumberChangedAt: nowIso,
+          updatedAt: nowIso,
+        }).catch(() => {});
+        await updateDoc(doc(db, "users", prevHolder.userId), {
+          cadetNumber: reassignedTag,
+          currentProfileCadetNumber: reassignedTag,
+          updatedAt: nowIso,
+        }).catch(() => {});
+      }
     }
 
     await setDoc(doc(db, "cadet_profiles", input.userId), created);
@@ -967,6 +1124,8 @@ export async function designateUserAsCadet(input: {
         cadetStatus: created.cadetStatus,
         cadetProfileId: input.userId,
         cadetNumber: created.cadetNumber,
+        officialCadetNumber: created.officialCadetNumber || created.cadetNumber,
+        currentProfileCadetNumber: created.currentProfileCadetNumber || created.cadetNumber,
         profileUrl: `/profile/${input.userId}`,
         role: keepStaffRole ? existingRole : created.cadetStatus === "Active Cadet" ? "cadet" : "user",
         accountStatus: "Active",
@@ -1024,10 +1183,10 @@ export async function designateUserAsCadet(input: {
         actorUid,
         actorName,
         actorRole: session?.role || "admin",
-        action: "CADET_DESIGNATED",
+        action: forceAssign ? "CADET_DESIGNATED_OVERRIDE" : "CADET_DESIGNATED",
         targetUserId: input.userId,
         targetCadetNumber: created.cadetNumber,
-        details: `Designated ${created.fullNameEnglish} as ${created.cadetStatus} [${created.cadetNumber}]`,
+        details: `Designated ${created.fullNameEnglish} as ${created.cadetStatus} [${created.cadetNumber}]${forceAssign ? " (Admin Override)" : ""}`,
       }),
     ]);
   }
