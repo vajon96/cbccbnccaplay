@@ -4,6 +4,7 @@ import {
   computeMissingFields,
   detectDuplicateFlags,
 } from "../lib/centralCadetImport";
+import { build2026BatchCentralCadets } from "./cadets2026Seed";
 
 /**
  * Exact verbatim 46-line historical TSV dataset supplied for Cox's Bazar City College BNCC Platoon:
@@ -514,6 +515,8 @@ export function buildHistoricalCentralCadetsSeed(): CentralCadetRecord[] {
       records.push(rec);
     }
   }
+
+  records.push(...build2026BatchCentralCadets());
 
   return detectDuplicateFlags(records);
 }

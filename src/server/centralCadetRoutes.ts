@@ -349,6 +349,82 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         }
       }
     }
+
+    // Merge any newly added historical seed entries (e.g. 2026 recruitment batch) without overwriting edits or deleted records
+    let deletedIds = new Set<string>();
+    try {
+      const deletedFile = path.join(dataRootDir, "deleted-accounts.json");
+      if (fs.existsSync(deletedFile)) {
+        const deletedRaw = JSON.parse(fs.readFileSync(deletedFile, "utf8"));
+        if (Array.isArray(deletedRaw)) {
+          for (const d of deletedRaw) {
+            if (d?.centralRecordId) deletedIds.add(String(d.centralRecordId));
+            if (d?.targetRecordId) deletedIds.add(String(d.targetRecordId));
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable deletion archive
+    }
+
+    const existingIds = new Set(store.records.map((r) => r.internalRecordId));
+    const seedCandidates = buildHistoricalCentralCadetsSeed();
+    const newlyAdded: CentralCadetRecord[] = [];
+    for (const candidate of seedCandidates) {
+      if (existingIds.has(candidate.internalRecordId)) continue;
+      if (deletedIds.has(candidate.internalRecordId)) continue;
+      const hydrated: CentralCadetRecord = {
+        ...candidate,
+        originalPhotoUrl: candidate.originalPhotoUrl || candidate.profilePhotoUrl || "",
+        originalPhotoRef:
+          candidate.originalPhotoRef || (candidate.profilePhotoUrl ? "historical_import_url" : ""),
+        currentPhotoUrl: candidate.currentPhotoUrl || candidate.profilePhotoUrl || "",
+        currentPhotoRef:
+          candidate.currentPhotoRef || (candidate.profilePhotoUrl ? "historical_import_url" : ""),
+        photoVersion: candidate.photoVersion ?? (candidate.profilePhotoUrl ? 1 : 0),
+        photoApprovalStatus:
+          candidate.photoApprovalStatus ||
+          (candidate.profilePhotoUrl ? ("APPROVED" as PhotoApprovalStatus) : undefined),
+      };
+      store.records.push(hydrated);
+      existingIds.add(hydrated.internalRecordId);
+      newlyAdded.push(hydrated);
+      store.history.push({
+        id: `hist_${hydrated.internalRecordId}`,
+        cadetRecordId: hydrated.internalRecordId,
+        cadetNumber: hydrated.cadetNumber,
+        action: "IMPORTED",
+        actorUid: "system",
+        actorName: "System Historical Import",
+        source: hydrated.dataSource || "legacy_import_2026",
+        details: `Imported historical record (${hydrated.batch || "Unknown Batch"}) preserving ${Object.keys(hydrated.rawImportedFields || {}).length} source fields verbatim.`,
+        timestamp: hydrated.importedAt || new Date().toISOString(),
+      });
+      dirty = true;
+    }
+
+    if (newlyAdded.length > 0) {
+      store.records = detectDuplicateFlags(store.records);
+      const hasBatchLog = store.importLogs.some((l) => l.batchId === "IMP-RECRUITMENT-2026");
+      const added2026 = newlyAdded.filter((r) => r.batch === "2026 Batch");
+      if (added2026.length > 0 && !hasBatchLog) {
+        store.importLogs.unshift({
+          id: "implog_recruitment_2026",
+          batchId: "IMP-RECRUITMENT-2026",
+          sourceType: "legacy_import_2026",
+          fileName: "CBCC BNCC 2026 Recruitment Batch (20 Cadets)",
+          importedBy: "System Historical Seed (2026 Batch)",
+          importedByUid: "system",
+          importedAt: new Date().toISOString(),
+          totalRows: added2026.length,
+          insertedCount: added2026.length,
+          conflictCount: 0,
+          skippedCount: 0,
+          conflicts: [],
+        });
+      }
+    }
+
     return dirty;
   }
 
@@ -3389,10 +3465,16 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       const currentNo = rec.linkedProfileCadetNumber || rec.cadetNumber;
       const origPhoto = getOriginalPhotoUrl(rec);
       const isClaimedAndVerified = rec.claimStatus === "CLAIMED";
+      const isPublicHistoricalPhoto =
+        rec.originalPhotoRef === "historical_import_url" && Boolean(origPhoto);
       const activePhoto =
-        isClaimedAndVerified && rec.photoApprovalStatus !== "REJECTED"
+        rec.photoApprovalStatus !== "REJECTED" &&
+        (isClaimedAndVerified || isPublicHistoricalPhoto)
           ? rec.currentPhotoUrl || origPhoto
           : "";
+      const isPendingEntry =
+        !rec.isFormerCadet &&
+        /^(pending|roster entry)/i.test(String(rec.currentOrFormerStatus || "").trim());
       return {
         id: rec.internalRecordId,
         cadetProfileId: rec.linkedCadetProfileId || rec.internalRecordId,
@@ -3419,12 +3501,16 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         currentRank:
           rec.rank || rec.previousDesignation || (rec.isFormerCadet ? "Ex-Cadet" : "Cadet"),
         currentAppointment:
+          rec.currentOrFormerStatus ||
           rec.platoonResponsibility ||
           rec.previousDesignation ||
-          rec.currentOrFormerStatus ||
           "",
-        cadetStatus: rec.isFormerCadet ? "Ex-Cadet" : "Active Cadet",
-        verificationStatus: "Verified",
+        cadetStatus: rec.isFormerCadet
+          ? "Ex-Cadet"
+          : isPendingEntry
+          ? "Pending Cadet Verification"
+          : "Active Cadet",
+        verificationStatus: isPendingEntry ? "Pending" : "Verified",
         joiningDate: rec.servicePeriod || rec.batch || "Historical Archive",
         endDate: rec.isFormerCadet ? "Completed" : "",
         updatedAt: rec.updatedAt || new Date().toISOString(),

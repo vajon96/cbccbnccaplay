@@ -294,10 +294,10 @@ export function CadetClaimWorkflow({
               onChange={(e) => setQueryText(e.target.value)}
               placeholder={
                 searchBy === "cadet_number"
-                  ? "e.g. 23154352, 24154353, 25154351"
+                  ? "e.g. 23154352, 24154353, 25154351, 26154351"
                   : searchBy === "ex_cadet_number"
-                  ? "e.g. 22154351"
-                  : "Enter Full Name (e.g. Sajon Dey)"
+                  ? "e.g. 22154351, 23153917"
+                  : "Enter Full Name (e.g. Sajon Dey, Orpi Dev)"
               }
               className="w-full px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-xs text-slate-900 focus:border-[#002147] outline-none"
             />
@@ -306,7 +306,7 @@ export function CadetClaimWorkflow({
             type="text"
             value={batchFilter}
             onChange={(e) => setBatchFilter(e.target.value)}
-            placeholder="Batch (optional: 2023/2024/2025)"
+            placeholder="Batch (optional: 2023/2024/2025/2026)"
             className="w-full px-3 py-2.5 rounded-xl bg-white border border-slate-300 text-xs text-slate-900 focus:border-[#002147] outline-none"
           />
         </div>

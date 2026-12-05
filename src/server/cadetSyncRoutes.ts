@@ -330,6 +330,54 @@ export function registerCadetSyncRoutes(deps: CadetSyncRoutesDeps): CadetSyncRou
 
   const DIST_DATA_DIR = path.join(process.cwd(), "dist", "data");
 
+  function mergeMissingSeedRecords(store: ProtectedSyncStore): ProtectedSyncStore {
+    let deletedIds = new Set<string>();
+    try {
+      const deletedFile = path.join(dataRootDir, "deleted-accounts.json");
+      if (fs.existsSync(deletedFile)) {
+        const deletedRaw = JSON.parse(fs.readFileSync(deletedFile, "utf8"));
+        if (Array.isArray(deletedRaw)) {
+          for (const d of deletedRaw) {
+            if (d?.centralRecordId) deletedIds.add(String(d.centralRecordId));
+            if (d?.targetRecordId) deletedIds.add(String(d.targetRecordId));
+          }
+        }
+      }
+    } catch {
+      // Ignore unreadable deletion archive
+    }
+
+    const existingIds = new Set(store.records.map((r) => String(r.id || "")));
+    let added = false;
+    const nextRecords = [...store.records];
+    for (const entry of PUBLIC_CENTRAL_CADET_REGISTRY) {
+      if (existingIds.has(entry.id) || deletedIds.has(entry.id)) continue;
+      const clean = buildPublicSafeLocalRecord({
+        ...entry,
+        sourceCollection: "seed_registry",
+      });
+      if (clean) {
+        nextRecords.push(clean);
+        existingIds.add(clean.id);
+        added = true;
+      }
+    }
+
+    if (!added) return store;
+
+    const updatedDataset: LocalCadetDataset = {
+      metadata: buildMetadata(
+        nextRecords,
+        Number(store.metadata?.dataVersion || 1),
+        store.metadata?.lastSyncTrigger || "seed",
+        store.metadata?.lastSyncedAt || new Date().toISOString()
+      ),
+      records: nextRecords,
+    };
+    writeStoreAtomically(updatedDataset);
+    return updatedDataset;
+  }
+
   function ensureLocalStoreInitialized(): ProtectedSyncStore {
     fs.mkdirSync(dataRootDir, { recursive: true });
     fs.mkdirSync(BACKUPS_DIR, { recursive: true });
@@ -339,7 +387,7 @@ export function registerCadetSyncRoutes(deps: CadetSyncRoutesDeps): CadetSyncRou
       try {
         const parsed = JSON.parse(fs.readFileSync(PROTECTED_STORE_FILE, "utf8"));
         if (parsed && Array.isArray(parsed.records) && parsed.metadata) {
-          return parsed as ProtectedSyncStore;
+          return mergeMissingSeedRecords(parsed as ProtectedSyncStore);
         }
       } catch {
         // Re-seed if corrupted
@@ -356,7 +404,7 @@ export function registerCadetSyncRoutes(deps: CadetSyncRoutesDeps): CadetSyncRou
             records: pubParsed.records,
           };
           fs.writeFileSync(PROTECTED_STORE_FILE, JSON.stringify(store, null, 2), "utf8");
-          return store;
+          return mergeMissingSeedRecords(store);
         }
       } catch {
         // Fallback to seed
