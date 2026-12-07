@@ -29,6 +29,7 @@ import {
   where,
   onSnapshot,
   getDocFromServer,
+  enableNetwork,
   Timestamp,
   serverTimestamp,
   addDoc,
@@ -78,7 +79,7 @@ function initFirestoreDb(): Firestore {
     return initializeFirestore(
       app,
       {
-        experimentalAutoDetectLongPolling: true,
+        experimentalForceLongPolling: true,
         localCache: memoryLocalCache(),
         ignoreUndefinedProperties: true,
       },
@@ -198,6 +199,32 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
+async function verifyFirestoreConfigReachable(): Promise<"valid" | "invalid_config" | "network_error"> {
+  try {
+    const databaseId = resolvedFirebaseConfig.firestoreDatabaseId || "(default)";
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      resolvedFirebaseConfig.projectId
+    )}/databases/${encodeURIComponent(databaseId)}/documents/test/connection?key=${encodeURIComponent(
+      resolvedFirebaseConfig.apiKey
+    )}`;
+    const res = await fetch(url, { method: "GET", cache: "no-store" });
+    if (res.ok || res.status === 403) return "valid";
+    const bodyText = await res.text().catch(() => "");
+    if (res.status === 404) {
+      if (/database|project/i.test(bodyText) && !/documents\/test\/connection/i.test(bodyText)) {
+        return "invalid_config";
+      }
+      return "valid";
+    }
+    if (res.status === 400 || res.status === 401) {
+      return "invalid_config";
+    }
+    return "network_error";
+  } catch {
+    return "network_error";
+  }
+}
+
 // Test connection
 async function testConnection() {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
@@ -208,16 +235,26 @@ async function testConnection() {
     await getDocFromServer(ref);
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      // Retry once after cold-boot module loading settles before flagging config failure
       await new Promise((resolve) => setTimeout(resolve, 2500));
       try {
+        await enableNetwork(db).catch(() => {});
         await getDocFromServer(ref);
       } catch (retryError) {
         if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
-          console.error("Please check your Firebase configuration.");
+          const probe = await verifyFirestoreConfigReachable();
+          if (probe === "invalid_config") {
+            console.error("Please check your Firebase configuration.");
+          }
         }
       }
     }
   }
 }
-testConnection();
+
+if (typeof window !== "undefined") {
+  window.addEventListener("online", () => {
+    void enableNetwork(db).catch(() => {});
+  });
+}
+
+void testConnection();

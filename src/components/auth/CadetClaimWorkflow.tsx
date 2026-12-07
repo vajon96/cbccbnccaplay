@@ -62,12 +62,14 @@ export function CadetClaimWorkflow({
   );
   const [searchSource, setSearchSource] = useState<"local_store" | "live_api">("local_store");
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [localRecordCount, setLocalRecordCount] = useState<number | null>(null);
   const [isOutdated, setIsOutdated] = useState(false);
 
   useEffect(() => {
     void loadLocalCadetStore(false)
       .then((store) => {
         setLastSyncedAt(store.metadata.lastSyncedAt);
+        setLocalRecordCount(store.metadata.recordCount ?? store.records.length);
         setIsOutdated(store.isOutdated);
       })
       .catch(() => {});
@@ -99,11 +101,30 @@ export function CadetClaimWorkflow({
   const [submittedClaim, setSubmittedClaim] = useState<CadetClaimRequest | null>(null);
 
   const executeSearch = async (preferLive = false) => {
-    if (!queryText.trim() || queryText.trim().length < 2) {
+    const cleanQ = queryText.trim();
+    const cleanBatch = batchFilter.trim();
+
+    if (preferLive && !cleanQ && !cleanBatch) {
+      setSearching(true);
+      setSearchError("");
+      try {
+        const refreshed = await loadLocalCadetStore(true);
+        setLastSyncedAt(refreshed.metadata.lastSyncedAt);
+        setLocalRecordCount(refreshed.metadata.recordCount ?? refreshed.records.length);
+        setIsOutdated(refreshed.isOutdated);
+      } catch (err: any) {
+        setSearchError(err?.message || "Refresh failed.");
+      } finally {
+        setSearching(false);
+      }
+      return;
+    }
+
+    if (cleanQ.length < 2 && cleanBatch.length < 2) {
       setSearchError(
         lang === "bn"
-          ? "কমপক্ষে ২ অক্ষরের Cadet Number বা পূর্ণ নাম লিখুন।"
-          : "Enter at least 2 characters (Cadet Number or Full Name)."
+          ? "কমপক্ষে ২ অক্ষরের Cadet Number, পূর্ণ নাম বা ব্যাচ (যেমন 2026) লিখুন।"
+          : "Enter at least 2 characters (Cadet Number, Full Name, or Batch such as 2026)."
       );
       return;
     }
@@ -113,9 +134,9 @@ export function CadetClaimWorkflow({
     setSubmittedClaim(null);
     try {
       const res = await searchCentralCadetsMasked({
-        query: queryText.trim(),
+        query: cleanQ,
         searchBy,
-        batch: batchFilter.trim() || undefined,
+        batch: cleanBatch || undefined,
         accountType: claimType,
         preferLive,
       });
@@ -245,6 +266,7 @@ export function CadetClaimWorkflow({
             <span className="font-mono text-slate-600 flex items-center gap-1">
               <Database size={11} className="text-[#C5A059]" />
               {searchSource === "live_api" ? "Live Refresh" : "Local Store"}
+              {localRecordCount !== null ? ` • ${localRecordCount} records` : ""}
               {lastSyncedAt ? ` (${new Date(lastSyncedAt).toLocaleDateString()})` : ""}
             </span>
             {isOutdated && (
@@ -518,7 +540,7 @@ export function CadetClaimWorkflow({
                 type="text"
                 value={batchInput}
                 onChange={(e) => setBatchInput(e.target.value)}
-                placeholder="e.g. 2023, 2024, 2025"
+                placeholder="e.g. 2023, 2024, 2025, 2026"
                 className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs outline-none focus:border-[#002147]"
               />
             </div>

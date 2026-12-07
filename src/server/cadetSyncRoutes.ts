@@ -363,7 +363,30 @@ export function registerCadetSyncRoutes(deps: CadetSyncRoutesDeps): CadetSyncRou
       }
     }
 
-    if (!added) return store;
+    if (!added) {
+      let publicOutOfSync = !fs.existsSync(PUBLIC_CADETS_FILE);
+      if (!publicOutOfSync) {
+        try {
+          const pubRaw = JSON.parse(fs.readFileSync(PUBLIC_CADETS_FILE, "utf8"));
+          if (
+            !pubRaw?.metadata ||
+            pubRaw.metadata.checksum !== store.metadata?.checksum ||
+            (Array.isArray(pubRaw.records) ? pubRaw.records.length : 0) !== store.records.length
+          ) {
+            publicOutOfSync = true;
+          }
+        } catch {
+          publicOutOfSync = true;
+        }
+      }
+      if (publicOutOfSync) {
+        writeStoreAtomically({
+          metadata: store.metadata,
+          records: store.records,
+        });
+      }
+      return store;
+    }
 
     const updatedDataset: LocalCadetDataset = {
       metadata: buildMetadata(
@@ -815,7 +838,7 @@ export function registerCadetSyncRoutes(deps: CadetSyncRoutesDeps): CadetSyncRou
     const store = ensureLocalStoreInitialized();
     const staleInfo = isOutdatedMetadata(store.metadata);
 
-    if (!q) {
+    if (!q && !batch) {
       return res.json({
         found: false,
         matches: [],
@@ -828,13 +851,19 @@ export function registerCadetSyncRoutes(deps: CadetSyncRoutesDeps): CadetSyncRou
     }
 
     const qLower = q.toLowerCase();
-    const exactMatch = findMatchForLookup(store.records, q);
+    const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
+    const exactMatch = q ? findMatchForLookup(store.records, q) : null;
     const matches: Array<{ record: LocalCadetRecord; matchReason: string }> = [];
 
     for (const rec of store.records) {
       if (batch) {
         const batchBlob = `${rec.battalion} ${rec.joiningDate || ""} ${rec.platoon}`.toLowerCase();
         if (!batchBlob.includes(batch)) continue;
+      }
+
+      if (!qLower) {
+        matches.push({ record: rec, matchReason: `${rec.battalion || batch} Batch match` });
+        continue;
       }
 
       const cNum = (rec.cadetNumber || "").toLowerCase();
@@ -851,6 +880,8 @@ export function registerCadetSyncRoutes(deps: CadetSyncRoutesDeps): CadetSyncRou
       if (mode === "cadet_number") {
         if (cNum === qLower || offNum === qLower || curNum === qLower || idCard === qLower) {
           reason = "Exact Cadet Number match";
+        } else if (exNum && exNum === qLower) {
+          reason = "Ex-Cadet Number match";
         } else if (cNum.includes(qLower) || offNum.includes(qLower) || curNum.includes(qLower)) {
           reason = "Partial Cadet Number match";
         }
@@ -859,7 +890,11 @@ export function registerCadetSyncRoutes(deps: CadetSyncRoutesDeps): CadetSyncRou
           reason = "Ex-Cadet Number match";
         }
       } else if (mode === "full_name") {
-        if (en.includes(qLower) || bn.includes(qLower)) {
+        if (
+          en.includes(qLower) ||
+          bn.includes(qLower) ||
+          (qTokens.length > 0 && qTokens.every((t) => en.includes(t) || bn.includes(t)))
+        ) {
           reason = "Full Name match";
         }
       } else {
@@ -869,7 +904,11 @@ export function registerCadetSyncRoutes(deps: CadetSyncRoutesDeps): CadetSyncRou
           reason = "Exact Ex-Cadet Number match";
         } else if (cNum.includes(qLower) || offNum.includes(qLower) || exNum.includes(qLower)) {
           reason = "Partial Cadet Number match";
-        } else if (en.includes(qLower) || bn.includes(qLower)) {
+        } else if (
+          en.includes(qLower) ||
+          bn.includes(qLower) ||
+          (qTokens.length > 0 && qTokens.every((t) => en.includes(t) || bn.includes(t)))
+        ) {
           reason = "Full Name match";
         }
       }

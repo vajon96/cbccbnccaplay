@@ -208,6 +208,38 @@ export function saveLocalSnapshotFromSync(dataset: LocalCadetDataset): void {
   }
 }
 
+function reconcileBrowserSeedCache(dataset: LocalCadetDataset): LocalCadetDataset {
+  if (
+    dataset.metadata.lastSyncTrigger !== "seed" ||
+    dataset.records.length >= PUBLIC_CENTRAL_CADET_REGISTRY.length
+  ) {
+    return dataset;
+  }
+  const seed = buildSeedFallbackDataset();
+  const existingIds = new Set(dataset.records.map((r) => r.id));
+  const merged = [...dataset.records];
+  let added = false;
+  for (const rec of seed.records) {
+    if (!existingIds.has(rec.id)) {
+      merged.push(rec);
+      existingIds.add(rec.id);
+      added = true;
+    }
+  }
+  if (!added) return dataset;
+  return {
+    metadata: {
+      ...dataset.metadata,
+      recordCount: merged.length,
+      currentCadetCount: merged.filter((r) => !r.isFormerCadet).length,
+      exCadetCount: merged.filter((r) => r.isFormerCadet).length,
+      revokedCount: merged.filter((r) => r.verificationStatus === "Revoked").length,
+      lastSyncedAt: seed.metadata.lastSyncedAt,
+    },
+    records: merged,
+  };
+}
+
 export async function loadLocalCadetStore(forceRefresh = false): Promise<LocalStoreLoadResult> {
   if (!forceRefresh && inMemoryDataset) {
     const stale = isLocalDataOutdated(inMemoryDataset.metadata);
@@ -222,16 +254,17 @@ export async function loadLocalCadetStore(forceRefresh = false): Promise<LocalSt
 
   try {
     const url = assetUrl("/data/cadets.json");
-    const res = await fetch(url, { cache: forceRefresh ? "no-store" : "default" });
+    const res = await fetch(url, { cache: forceRefresh ? "no-store" : "no-cache" });
     const ct = String(res.headers.get("content-type") || "").toLowerCase();
     if (res.ok && ct.includes("application/json")) {
       const parsed = validateDatasetShape(await res.json());
       if (parsed) {
-        saveLocalSnapshotFromSync(parsed);
-        const stale = isLocalDataOutdated(parsed.metadata);
+        const reconciled = reconcileBrowserSeedCache(parsed);
+        saveLocalSnapshotFromSync(reconciled);
+        const stale = isLocalDataOutdated(reconciled.metadata);
         return {
-          metadata: parsed.metadata,
-          records: parsed.records,
+          metadata: reconciled.metadata,
+          records: reconciled.records,
           isOutdated: stale.isOutdated,
           outdatedReason: stale.reason,
           cacheSource: "local_json",
@@ -244,11 +277,12 @@ export async function loadLocalCadetStore(forceRefresh = false): Promise<LocalSt
 
   const cached = readBrowserCachedDataset();
   if (cached) {
-    inMemoryDataset = cached;
-    const stale = isLocalDataOutdated(cached.metadata);
+    const reconciled = reconcileBrowserSeedCache(cached);
+    inMemoryDataset = reconciled;
+    const stale = isLocalDataOutdated(reconciled.metadata);
     return {
-      metadata: cached.metadata,
-      records: cached.records,
+      metadata: reconciled.metadata,
+      records: reconciled.records,
       isOutdated: stale.isOutdated,
       outdatedReason: stale.reason,
       cacheSource: "browser_cache",
@@ -396,7 +430,7 @@ export async function searchLocalCadets(params: {
   const cleanBatch = String(params.batch || "").trim().toLowerCase();
 
   // Try Express local-store identify endpoint first if available (keeps server audit centralized)
-  if (!params.forceRefresh && cleanQ) {
+  if (!params.forceRefresh && (cleanQ || cleanBatch)) {
     try {
       const apiPath = `/api/local-cadets/identify?q=${encodeURIComponent(cleanQ)}&mode=${encodeURIComponent(mode)}&batch=${encodeURIComponent(cleanBatch)}&audit=${params.recordAudit === false ? "0" : "1"}`;
       const res = await apiFetch(apiPath, { cache: "no-store" });
@@ -420,12 +454,20 @@ export async function searchLocalCadets(params: {
 
   const store = await loadLocalCadetStore(Boolean(params.forceRefresh));
   const qLower = cleanQ.toLowerCase();
+  const qTokens = qLower.split(/\s+/).filter((t) => t.length >= 2);
   const matched: LocalCadetSearchMatch[] = [];
 
   for (const rec of store.records) {
     if (cleanBatch) {
       const batchBlob = `${rec.battalion} ${rec.joiningDate || ""} ${rec.platoon}`.toLowerCase();
       if (!batchBlob.includes(cleanBatch)) continue;
+    }
+
+    if (!qLower) {
+      if (cleanBatch) {
+        matched.push({ record: rec, matchReason: `${rec.battalion || cleanBatch} Batch match` });
+      }
+      continue;
     }
 
     const cNum = (rec.cadetNumber || "").toLowerCase();
@@ -442,6 +484,8 @@ export async function searchLocalCadets(params: {
     if (mode === "cadet_number") {
       if (cNum === qLower || offNum === qLower || curNum === qLower || idCard === qLower) {
         reason = "Exact Cadet Number match";
+      } else if (exNum && exNum === qLower) {
+        reason = "Ex-Cadet Number match";
       } else if (cNum.includes(qLower) || offNum.includes(qLower) || curNum.includes(qLower)) {
         reason = "Partial Cadet Number match";
       }
@@ -450,7 +494,11 @@ export async function searchLocalCadets(params: {
         reason = "Ex-Cadet Number match";
       }
     } else if (mode === "full_name") {
-      if (en.includes(qLower) || bn.includes(qLower)) {
+      if (
+        en.includes(qLower) ||
+        bn.includes(qLower) ||
+        (qTokens.length > 0 && qTokens.every((t) => en.includes(t) || bn.includes(t)))
+      ) {
         reason = "Full Name match";
       }
     } else {
@@ -460,7 +508,11 @@ export async function searchLocalCadets(params: {
         reason = "Exact Ex-Cadet Number match";
       } else if (cNum.includes(qLower) || offNum.includes(qLower) || exNum.includes(qLower)) {
         reason = "Partial Cadet Number match";
-      } else if (en.includes(qLower) || bn.includes(qLower)) {
+      } else if (
+        en.includes(qLower) ||
+        bn.includes(qLower) ||
+        (qTokens.length > 0 && qTokens.every((t) => en.includes(t) || bn.includes(t)))
+      ) {
         reason = "Full Name match";
       }
     }

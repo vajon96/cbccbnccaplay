@@ -535,9 +535,9 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     const batchFilter = safeCleanText(body.batch || "", 64).trim();
     const verification = body.verification && typeof body.verification === "object" ? body.verification : {};
 
-    if (!rawQuery || rawQuery.length < 2) {
+    if ((!rawQuery || rawQuery.length < 2) && (!batchFilter || batchFilter.length < 2)) {
       return res.status(400).json({
-        error: "অনুগ্রহ করে কমপক্ষে ২ অক্ষরের Cadet Number বা পূর্ণ নাম লিখুন।",
+        error: "অনুগ্রহ করে কমপক্ষে ২ অক্ষরের Cadet Number, পূর্ণ নাম বা ব্যাচ লিখুন।",
       });
     }
 
@@ -567,7 +567,11 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       let matchReason = "";
       let requiresManualReview = false;
 
-      if (searchBy === "cadet_number" || searchBy === "auto") {
+      if (!rawQuery && batchFilter) {
+        baseScore = 75;
+        matchReason = `${rec.batch || batchFilter} match`;
+        requiresManualReview = true;
+      } else if (searchBy === "cadet_number" || searchBy === "auto") {
         if (
           (cNo && cNo === qUpper) ||
           (offNo && offNo === qUpper) ||
@@ -578,6 +582,10 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
             linkedNo && linkedNo === qUpper && linkedNo !== cNo
               ? "Current Profile Cadet Number match"
               : "Exact Cadet Number match";
+        } else if (exNo && exNo === qUpper) {
+          baseScore = 88;
+          matchReason = "Ex-Cadet Number match";
+          requiresManualReview = Boolean((rec.duplicateFlags || []).some((f) => f.includes("SHARED_EX_CADET")));
         } else if (
           searchBy === "cadet_number" &&
           ((cNo && cNo.includes(qUpper)) || (linkedNo && linkedNo.includes(qUpper)))
@@ -632,7 +640,7 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     }
 
     scored.sort((a, b) => b.score - a.score);
-    const results = scored.slice(0, 10).map((s) => s.preview);
+    const results = scored.slice(0, batchFilter && !rawQuery ? 25 : 10).map((s) => s.preview);
     const ambiguousMultiple = results.length > 1;
 
     return res.json({
