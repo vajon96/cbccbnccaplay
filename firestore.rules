@@ -370,6 +370,7 @@ service cloud.firestore {
         && data.certificateType is string && data.certificateType.size() > 0 && data.certificateType.size() <= 120
         && data.purpose is string && data.purpose.size() > 0 && data.purpose.size() <= 240
         && data.draftData is map
+        && (!('missingRequiredFields' in data) || (data.missingRequiredFields is list && data.missingRequiredFields.size() <= 20 && (data.missingRequiredFields.size() == 0 || data.missingRequiredFields[0] is string)))
         && data.size() <= 40;
     }
 
@@ -543,10 +544,16 @@ service cloud.firestore {
     }
 
     match /cms_gallery/{id} {
-      allow get: if isValidId(id);
-      allow list: if true;
-      allow create, update: if isValidId(id) && isAdmin() && incoming().size() <= 30;
+      allow get: if isValidId(id) && (isAdmin() || !('visibility' in existing()) || existing().visibility != 'Private');
+      allow list: if isAdmin() || resource.data.visibility == 'Public';
+      allow create, update: if isValidId(id) && isAdmin() && incoming().size() <= 35;
       allow delete: if isValidId(id) && isAdmin();
+    }
+
+    match /cms_gallery_import_batches/{batchId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(batchId) && isAdmin() && incoming().size() <= 30;
+      allow delete: if isValidId(batchId) && isSuperAdmin();
     }
 
     match /cms_settings/{id} {
@@ -1269,14 +1276,6 @@ service cloud.firestore {
       allow delete: if isValidId(attemptId) && isSuperAdmin();
     }
 
-    function isEligibleCadetUser() {
-      return isAuthenticatedUser()
-        && exists(/databases/$(database)/documents/cadet_profiles/$(request.auth.uid))
-        && get(/databases/$(database)/documents/cadet_profiles/$(request.auth.uid)).data.cadetStatus in ['Active Cadet', 'Ex-Cadet']
-        && get(/databases/$(database)/documents/cadet_profiles/$(request.auth.uid)).data.cadetNumber is string
-        && get(/databases/$(database)/documents/cadet_profiles/$(request.auth.uid)).data.cadetNumber.size() > 0;
-    }
-
     // 16. Official BNCC Certificate Generation & Verification Subsystem
     match /certificate_applications/{appId} {
       allow get: if isValidId(appId) && (
@@ -1286,7 +1285,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (isAuthenticatedUser() && resource.data.ownerUid == request.auth.uid);
       allow create: if isValidId(appId) && isValidCertificateApplication(incoming()) && (
         isAdmin() ||
-        (isEligibleCadetUser()
+        (isAuthenticatedUser()
           && incoming().ownerUid == request.auth.uid
           && incoming().userId == request.auth.uid
           && incoming().submittedByUid == request.auth.uid
@@ -1298,7 +1297,7 @@ service cloud.firestore {
       );
       allow update: if isValidId(appId) && isValidCertificateApplication(incoming()) && (
         isAdmin() ||
-        (isEligibleCadetUser()
+        (isAuthenticatedUser()
           && existing().ownerUid == request.auth.uid
           && existing().status in ['Draft', 'Revision Required']
           && incoming().ownerUid == existing().ownerUid
@@ -1308,7 +1307,8 @@ service cloud.firestore {
           && incoming().permanentRankApplied == existing().permanentRankApplied
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'certificateType', 'purpose', 'additionalNotes', 'status',
-            'draftData', 'submittedAt', 'updatedAt'
+            'draftData', 'missingRequiredFields', 'cadetNumber',
+            'submittedAt', 'updatedAt'
           ]))
       );
       allow delete: if isValidId(appId) && isAdmin();

@@ -63,6 +63,7 @@ interface CMSContextType {
   deleteActivity: (id: string) => Promise<void>;
   saveGalleryItem: (item: CMSGalleryMediaItem) => Promise<void>;
   deleteGalleryItem: (id: string) => Promise<void>;
+  setGalleryItems: (items: CMSGalleryMediaItem[]) => void;
   exportBackup: () => Promise<CMSBackupData>;
   importBackup: (backup: CMSBackupData) => Promise<void>;
   resetToDefault: () => Promise<void>;
@@ -132,11 +133,15 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   useEffect(() => {
-    refreshAll();
-    const unsubSettings = onSnapshot(
-      doc(db, "system_settings", "portal_config"),
-      (snap) => {
-        if (snap.exists()) {
+    let active = true;
+    let unsubSettings = () => {};
+    void refreshAll();
+    const timer = setTimeout(() => {
+      if (!active) return;
+      unsubSettings = onSnapshot(
+        doc(db, "system_settings", "portal_config"),
+        (snap) => {
+          if (!active || !snap.exists()) return;
           const remote = snap.data() as Partial<CMSSiteSettings>;
           setSettings((prev) => {
             const prevTs = Date.parse(String(prev?.lastUpdated || "")) || 0;
@@ -144,13 +149,17 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (prevTs > remoteTs) return prev;
             return { ...DEFAULT_CMS_SETTINGS, ...prev, ...remote };
           });
+        },
+        () => {
+          // Fallback to cached/defaults if offline
         }
-      },
-      () => {
-        // Fallback to cached/defaults if offline
-      }
-    );
-    return () => unsubSettings();
+      );
+    }, 50);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      unsubSettings();
+    };
   }, [refreshAll]);
 
   // Index text items by id for O(1) lookup
@@ -302,6 +311,11 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     await CMSService.deleteGalleryItem(id);
   };
 
+  const setGalleryItems = useCallback((items: CMSGalleryMediaItem[]) => {
+    setGallery(items);
+    CMSService.invalidateGalleryCache(items);
+  }, []);
+
   const exportBackup = async () => {
     return await CMSService.exportBackup();
   };
@@ -353,6 +367,7 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deleteActivity,
     saveGalleryItem,
     deleteGalleryItem,
+    setGalleryItems,
     exportBackup,
     importBackup,
     resetToDefault,

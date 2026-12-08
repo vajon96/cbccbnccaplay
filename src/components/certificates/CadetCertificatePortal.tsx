@@ -23,6 +23,7 @@ import {
   CERTIFICATE_PURPOSES,
   DEFAULT_CERTIFICATE_TEMPLATE,
 } from "../../lib/certificateTemplates";
+import { resolveMediaUrl } from "../../lib/api";
 import {
   fetchStoredCertificatePdfBlob,
   getCadetCertificateRecords,
@@ -71,6 +72,9 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
   const [certificateType, setCertificateType] = useState("Certificate of Endorsement");
   const [purpose, setPurpose] = useState<string>(CERTIFICATE_PURPOSES[0]);
   const [additionalNotes, setAdditionalNotes] = useState("");
+  const [overrideNameEn, setOverrideNameEn] = useState("");
+  const [overrideCadetNumber, setOverrideCadetNumber] = useState("");
+  const [overrideBatch, setOverrideBatch] = useState("");
   const [editingAppId, setEditingAppId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -92,6 +96,9 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
     try {
       const data = await getCadetCertificateRecords(userId);
       setBundle(data.bundle);
+      setOverrideNameEn((prev) => prev || data.bundle.cadetNameEnglish || "");
+      setOverrideCadetNumber((prev) => prev || data.bundle.cadetNumber || "");
+      setOverrideBatch((prev) => prev || data.bundle.batch || "");
       setApplications(data.applications);
       setIssuedCertificates(data.issuedCertificates);
       setTemplate(data.template);
@@ -123,6 +130,11 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
         additionalNotes,
         status: targetStatus,
         applicationId: editingAppId || undefined,
+        profileOverrides: {
+          cadetNameEnglish: overrideNameEn,
+          cadetNumber: overrideCadetNumber,
+          batch: overrideBatch,
+        },
       });
       setConfirmOpen(false);
       setEditingAppId(null);
@@ -304,7 +316,7 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
         </div>
       )}
 
-      {/* ELIGIBILITY GATE NOTICE FOR NON-ELIGIBLE / UNLINKED ACCOUNTS */}
+      {/* SUSPENDED ACCOUNT NOTICE ONLY */}
       {!readOnly && bundle && !bundle.isEligibleCadet && (
         <div className="bg-white rounded-2xl border border-rose-300 shadow-sm overflow-hidden">
           <div className="px-6 py-4 bg-[#002147] text-white flex items-center gap-3">
@@ -313,7 +325,7 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
             </div>
             <div>
               <h2 className="text-sm sm:text-base font-extrabold tracking-tight">
-                Cadet Eligibility Verification Required
+                Account Suspended
               </h2>
               <p className="text-[11px] text-slate-300">
                 BNCC Official Certificate Application Portal
@@ -326,22 +338,11 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
               <div className="space-y-1">
                 <p>
                   {bundle.eligibilityReason ||
-                    "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration."}
-                </p>
-                <p className="text-xs font-normal text-rose-800">
-                  Account Status: <strong>{bundle.cadetStatus || "Standard User"}</strong>. Only
-                  authenticated and verified active or ex-cadets linked to the Central Cadet
-                  Database may submit certificate requests.
+                    "Your account is currently suspended. Please contact the BNCC administration."}
                 </p>
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-3 text-xs">
-              <Link
-                to="/dashboard"
-                className="px-4 py-2.5 rounded-xl bg-[#002147] text-white font-bold hover:bg-[#001836]"
-              >
-                Go to Member Dashboard
-              </Link>
               <Link
                 to="/contact"
                 className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-800 font-bold hover:bg-slate-50"
@@ -353,7 +354,7 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
         </div>
       )}
 
-      {/* APPLY FOR CERTIFICATE PANEL */}
+      {/* APPLY FOR CERTIFICATE PANEL (Open to all authenticated candidates/cadets) */}
       {!readOnly && bundle && bundle.isEligibleCadet && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="px-6 py-4 bg-[#002147] text-white flex flex-wrap items-center justify-between gap-3">
@@ -411,7 +412,7 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
                 <div className="w-24 h-28 rounded-lg border border-slate-300 bg-white overflow-hidden shrink-0 flex items-center justify-center">
                   {bundle.cadetPhotoUrl ? (
                     <img
-                      src={bundle.cadetPhotoUrl}
+                      src={resolveMediaUrl(bundle.cadetPhotoUrl)}
                       alt={bundle.cadetNameEnglish}
                       className="w-full h-full object-cover object-top"
                     />
@@ -478,6 +479,46 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
                     <p className="font-bold text-slate-900">{bundle.institution}</p>
                   </div>
                 </div>
+              </div>
+            </div>
+
+            {/* Optional Candidate Basic Info (only needed if missing in profile; Admin will verify & complete) */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Candidate / Cadet Full Name (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={overrideNameEn}
+                  onChange={(e) => setOverrideNameEn(e.target.value)}
+                  placeholder="Auto-filled from profile if available"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#002147]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Cadet Number (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={overrideCadetNumber}
+                  onChange={(e) => setOverrideCadetNumber(e.target.value)}
+                  placeholder="Leave blank if unknown — Admin handles"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-mono font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#002147]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                  Enrollment Batch (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={overrideBatch}
+                  onChange={(e) => setOverrideBatch(e.target.value)}
+                  placeholder="e.g., 2024 (Leave blank if unknown)"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-[#002147]"
+                />
               </div>
             </div>
 

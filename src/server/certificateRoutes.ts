@@ -9,6 +9,7 @@ import {
   buildDefaultCertificateDraft,
   computeMissingCertificateFields,
   formatSignatoryHeading,
+  renderCertificateBodyTemplate,
 } from "../lib/certificateTemplates";
 import type {
   CadetAutoFillBundle,
@@ -338,11 +339,13 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
 
   function resolveCadetAutoFillBundle(
     userId: string,
-    fallbackSession?: { name?: string; email?: string }
+    fallbackSession?: { name?: string; email?: string },
+    profileHints?: Partial<CadetAutoFillBundle> & { cadetRank?: string }
   ): CadetAutoFillBundle {
     const sysStore = readCadetSystemStore();
     const centralStore = readCentralStore ? readCentralStore() : null;
     const applicants = readStoredApplicants();
+    const hints = profileHints && typeof profileHints === "object" ? profileHints : {};
 
     const userRec = (sysStore.users || []).find(
       (u: any) => u.uid === userId || u.id === userId || u.permanentUserId === userId
@@ -372,6 +375,7 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       cadetProfile?.permanentUserId ||
       personal?.permanentUserId ||
       userRec?.permanentUserId ||
+      safeCleanText(hints.permanentUserId, 64) ||
       makePermanentUserId(userId);
 
     const cadetNameEnglish =
@@ -380,6 +384,7 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       centralRecord?.fullName ||
       userRec?.displayName ||
       matchedApp?.fullNameEnglish ||
+      safeCleanText(hints.cadetNameEnglish, 180) ||
       fallbackSession?.name ||
       "";
     const cadetNameBangla =
@@ -387,17 +392,20 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       cadetProfile?.fullNameBangla ||
       centralRecord?.banglaName ||
       matchedApp?.fullNameBangla ||
+      safeCleanText(hints.cadetNameBangla, 180) ||
       "";
     const cadetNumber =
       cadetProfile?.currentProfileCadetNumber ||
       cadetProfile?.cadetNumber ||
       centralRecord?.linkedProfileCadetNumber ||
       centralRecord?.cadetNumber ||
+      safeCleanText(hints.cadetNumber, 64) ||
       "";
     const officialCadetNumber =
       cadetProfile?.officialCadetNumber ||
       centralRecord?.officialCadetNumber ||
       centralRecord?.cadetNumber ||
+      safeCleanText(hints.officialCadetNumber, 64) ||
       cadetNumber;
     const cadetPhotoUrl =
       cadetProfile?.currentPhotoUrl ||
@@ -408,21 +416,39 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       personal?.photoURL ||
       userRec?.photoURL ||
       matchedApp?.photo ||
+      sanitizeImageOrLogoRef(hints.cadetPhotoUrl, "") ||
       "";
     const currentRank =
       cadetProfile?.currentRank ||
       centralRecord?.rank ||
       centralRecord?.previousDesignation ||
+      safeCleanText(hints.currentRank || hints.cadetRank, 80) ||
       "Cadet";
     const battalion =
-      cadetProfile?.battalion || sysStore.orgConfig?.defaultBattalion || "15th BNCC Battalion";
+      cadetProfile?.battalion ||
+      safeCleanText(hints.battalion, 140) ||
+      sysStore.orgConfig?.defaultBattalion ||
+      "15th BNCC Battalion";
     const regiment =
-      cadetProfile?.regiment || sysStore.orgConfig?.defaultRegiment || "Karnaphuli Regiment";
-    const company = cadetProfile?.company || sysStore.orgConfig?.defaultCompany || "E Company";
-    const wing = cadetProfile?.wing || centralRecord?.wing || sysStore.orgConfig?.defaultWing || "Army";
+      cadetProfile?.regiment ||
+      safeCleanText(hints.regiment, 140) ||
+      sysStore.orgConfig?.defaultRegiment ||
+      "Karnaphuli Regiment";
+    const company =
+      cadetProfile?.company ||
+      safeCleanText(hints.company, 100) ||
+      sysStore.orgConfig?.defaultCompany ||
+      "E Company";
+    const wing =
+      cadetProfile?.wing ||
+      centralRecord?.wing ||
+      safeCleanText(hints.wing, 60) ||
+      sysStore.orgConfig?.defaultWing ||
+      "Army";
     const platoon =
       cadetProfile?.platoon ||
       centralRecord?.platoonResponsibility ||
+      safeCleanText(hints.platoon, 180) ||
       sysStore.orgConfig?.defaultPlatoon ||
       "Cox’s Bazar City College BNCC Platoon (Army Wing)";
     const batch =
@@ -431,16 +457,19 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       centralRecord?.batch ||
       personal?.academicSession ||
       matchedApp?.session ||
+      safeCleanText(hints.batch, 80) ||
       "";
     const institution =
       cadetProfile?.institution ||
       personal?.institution ||
       centralRecord?.institution ||
       matchedApp?.collegeName ||
+      safeCleanText(hints.institution, 200) ||
       "Cox’s Bazar City College";
     const cadetStatus =
       cadetProfile?.cadetStatus ||
       userRec?.cadetStatus ||
+      safeCleanText(hints.cadetStatus, 60) ||
       (centralRecord
         ? centralRecord.isFormerCadet
           ? "Ex-Cadet"
@@ -449,34 +478,12 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         ? "Applicant"
         : "Standard User");
 
-    const hasEligibleCadetProfile = Boolean(
-      cadetProfile &&
-        (cadetProfile.cadetStatus === "Active Cadet" ||
-          cadetProfile.cadetStatus === "Ex-Cadet") &&
-        String(
-          cadetProfile.currentProfileCadetNumber ||
-            cadetProfile.cadetNumber ||
-            cadetProfile.officialCadetNumber ||
-            ""
-        ).trim()
-    );
-    const hasEligibleCentralLink = Boolean(
-      centralRecord &&
-        (profileLink?.status === "ACTIVE" || centralRecord.claimedByUserId === userId) &&
-        centralRecord.claimStatus === "CLAIMED" &&
-        String(
-          centralRecord.linkedProfileCadetNumber ||
-            centralRecord.cadetNumber ||
-            centralRecord.officialCadetNumber ||
-            ""
-        ).trim() &&
-        cadetStatus !== "Suspended" &&
-        cadetStatus !== "Inactive"
-    );
-    const isEligibleCadet = hasEligibleCadetProfile || hasEligibleCentralLink;
+    // Allow all authenticated non-suspended members/candidates to apply easily.
+    // Missing profile fields are flagged for Admin review prior to issuance.
+    const isEligibleCadet = cadetStatus !== "Suspended";
     const eligibilityReason = isEligibleCadet
       ? undefined
-      : "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration.";
+      : "Your account is currently suspended. Please contact the BNCC administration.";
 
     const certStore = readCertificateStore();
     const allowDuplicateCertificateTypes = (certStore.duplicateOverrides || [])
@@ -486,7 +493,7 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
     const bundle: CadetAutoFillBundle = {
       userId,
       permanentUserId,
-      cadetProfileId: cadetProfile?.id || userId,
+      cadetProfileId: cadetProfile?.id || safeCleanText(hints.cadetProfileId, 128) || userId,
       cadetNameEnglish,
       cadetNameBangla,
       cadetNumber,
@@ -754,13 +761,13 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       const uid = session.uid || session.id;
       const store = readCertificateStore();
       const template = getActiveTemplate(store);
-      const bundle = resolveCadetAutoFillBundle(uid, session);
+      const bundle = resolveCadetAutoFillBundle(uid, session, req.body?.profileHints);
 
       if (!bundle.isEligibleCadet) {
         return res.status(403).json({
           error:
             bundle.eligibilityReason ||
-            "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration.",
+            "Your account is currently suspended. Please contact the BNCC administration.",
           code: "CADET_NOT_ELIGIBLE",
         });
       }
@@ -891,12 +898,12 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       }
 
       const template = getActiveTemplate(store);
-      const bundle = resolveCadetAutoFillBundle(uid, session);
+      const bundle = resolveCadetAutoFillBundle(uid, session, req.body?.profileHints);
       if (!bundle.isEligibleCadet) {
         return res.status(403).json({
           error:
             bundle.eligibilityReason ||
-            "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration.",
+            "Your account is currently suspended. Please contact the BNCC administration.",
           code: "CADET_NOT_ELIGIBLE",
         });
       }
@@ -1098,7 +1105,40 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       const actor = (req as any).serverUser;
       const appId = safeCleanText(req.params.id, 128);
       const store = readCertificateStore();
-      const idx = store.applications.findIndex((a) => a.id === appId);
+      let idx = store.applications.findIndex((a) => a.id === appId);
+      if (idx < 0 && req.body?.applicationFallback && typeof req.body.applicationFallback === "object") {
+        const fb = req.body.applicationFallback;
+        const template = getActiveTemplate(store);
+        const fallbackDraft = normalizeDraftData(
+          fb.draftData,
+          buildDefaultCertificateDraft(resolveCadetAutoFillBundle(safeCleanText(fb.userId || appId, 128)), template),
+          safeCleanText
+        );
+        const recoveredApp: CertificateApplication = {
+          id: appId,
+          ownerUid: safeCleanText(fb.ownerUid || fb.userId || appId, 128),
+          userId: safeCleanText(fb.userId || fb.ownerUid || appId, 128),
+          permanentUserId: safeCleanText(fb.permanentUserId, 64) || makePermanentUserId(appId),
+          cadetProfileId: safeCleanText(fb.cadetProfileId || fb.userId || appId, 128),
+          cadetNumber: safeCleanText(fb.cadetNumber, 64),
+          status: VALID_APPLICATION_STATUSES.has(fb.status) ? fb.status : "Pending",
+          certificateType: safeCleanText(fb.certificateType, 120) || "Certificate of Endorsement",
+          purpose: safeCleanText(fb.purpose, 240) || "Bangladesh Army Recruitment Process",
+          additionalNotes: cleanMultilineText(fb.additionalNotes, 1500),
+          originalProfileRank: safeCleanText(fb.originalProfileRank, 80) || "Cadet",
+          rankScope: "certificate_only",
+          permanentRankApplied: false,
+          draftData: fallbackDraft,
+          missingRequiredFields: computeMissingCertificateFields(fallbackDraft),
+          submittedByUid: safeCleanText(fb.submittedByUid || fb.ownerUid || fb.userId, 128),
+          submittedByName: safeCleanText(fb.submittedByName, 160) || fallbackDraft.cadetNameEnglish || "Cadet",
+          submittedAt: fb.submittedAt,
+          createdAt: fb.createdAt || new Date().toISOString(),
+          updatedAt: fb.updatedAt || new Date().toISOString(),
+        };
+        store.applications.unshift(recoveredApp);
+        idx = 0;
+      }
       if (idx < 0) {
         return res.status(404).json({ error: "Certificate application not found" });
       }
@@ -1185,7 +1225,40 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       const actor = (req as any).serverUser;
       const appId = safeCleanText(req.params.id, 128);
       const store = readCertificateStore();
-      const idx = store.applications.findIndex((a) => a.id === appId);
+      let idx = store.applications.findIndex((a) => a.id === appId);
+      if (idx < 0 && req.body?.applicationFallback && typeof req.body.applicationFallback === "object") {
+        const fb = req.body.applicationFallback;
+        const template = getActiveTemplate(store);
+        const fallbackDraft = normalizeDraftData(
+          fb.draftData,
+          buildDefaultCertificateDraft(resolveCadetAutoFillBundle(safeCleanText(fb.userId || appId, 128)), template),
+          safeCleanText
+        );
+        const recoveredApp: CertificateApplication = {
+          id: appId,
+          ownerUid: safeCleanText(fb.ownerUid || fb.userId || appId, 128),
+          userId: safeCleanText(fb.userId || fb.ownerUid || appId, 128),
+          permanentUserId: safeCleanText(fb.permanentUserId, 64) || makePermanentUserId(appId),
+          cadetProfileId: safeCleanText(fb.cadetProfileId || fb.userId || appId, 128),
+          cadetNumber: safeCleanText(fb.cadetNumber, 64),
+          status: VALID_APPLICATION_STATUSES.has(fb.status) ? fb.status : "Pending",
+          certificateType: safeCleanText(fb.certificateType, 120) || "Certificate of Endorsement",
+          purpose: safeCleanText(fb.purpose, 240) || "Bangladesh Army Recruitment Process",
+          additionalNotes: cleanMultilineText(fb.additionalNotes, 1500),
+          originalProfileRank: safeCleanText(fb.originalProfileRank, 80) || "Cadet",
+          rankScope: "certificate_only",
+          permanentRankApplied: false,
+          draftData: fallbackDraft,
+          missingRequiredFields: computeMissingCertificateFields(fallbackDraft),
+          submittedByUid: safeCleanText(fb.submittedByUid || fb.ownerUid || fb.userId, 128),
+          submittedByName: safeCleanText(fb.submittedByName, 160) || fallbackDraft.cadetNameEnglish || "Cadet",
+          submittedAt: fb.submittedAt,
+          createdAt: fb.createdAt || new Date().toISOString(),
+          updatedAt: fb.updatedAt || new Date().toISOString(),
+        };
+        store.applications.unshift(recoveredApp);
+        idx = 0;
+      }
       if (idx < 0) {
         return res.status(404).json({ error: "Certificate application not found" });
       }
@@ -1201,22 +1274,29 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       }
 
       const finalDraft = normalizeDraftData(req.body?.draftData, existing.draftData, safeCleanText);
+      if (!finalDraft.cadetNameEnglish.trim()) {
+        finalDraft.cadetNameEnglish = safeCleanText(existing.submittedByName, 180);
+      }
+      if (!finalDraft.cadetNumber.trim()) {
+        finalDraft.cadetNumber = "N/A";
+      }
+      if (!finalDraft.cadetRank.trim()) {
+        finalDraft.cadetRank = "Cadet";
+      }
+      if (!finalDraft.certificateBody.trim()) {
+        finalDraft.certificateBody = renderCertificateBodyTemplate(
+          getActiveTemplate(store).bodyTemplate,
+          finalDraft
+        );
+      }
+
       const rankScope: RankUpdateScope =
         req.body?.rankScope === "update_permanent" ? "update_permanent" : "certificate_only";
-      const allowMissingPhotoOverride = Boolean(req.body?.allowMissingPhotoOverride);
 
-      const coreMissing: string[] = [];
-      if (!finalDraft.cadetNameEnglish.trim()) coreMissing.push("Cadet Name (English)");
-      if (!finalDraft.cadetNumber.trim()) coreMissing.push("Cadet Number");
-      if (!finalDraft.cadetRank.trim()) coreMissing.push("Cadet Rank");
-      if (!finalDraft.certificateBody.trim()) coreMissing.push("Certificate Body");
-      if (!finalDraft.cadetPhotoUrl.trim() && !allowMissingPhotoOverride) {
-        coreMissing.push("Profile Photograph (confirm override or add photo)");
-      }
-      if (coreMissing.length > 0) {
+      if (!finalDraft.cadetNameEnglish.trim()) {
         return res.status(400).json({
-          error: `Cannot issue certificate until required fields are addressed: ${coreMissing.join(", ")}`,
-          missingFields: coreMissing,
+          error: "Cannot issue certificate: Cadet Name (English) is required.",
+          missingFields: ["Cadet Name (English)"],
         });
       }
 
@@ -1373,6 +1453,194 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
     }
   );
 
+  // Admin: Direct Generate & Issue Certificate (without requiring prior cadet application)
+  app.post(
+    "/api/admin/certificates/direct-issue",
+    rateLimit(5 * 60 * 1000, 60),
+    requireAuth(certificateAdminRoles),
+    (req, res) => {
+      if (!verifySameOriginMutation(req)) {
+        return res.status(403).json({ error: "Cross-origin request rejected" });
+      }
+      const actor = (req as any).serverUser;
+      const store = readCertificateStore();
+      const template = getActiveTemplate(store);
+
+      const targetUserId =
+        safeCleanText(req.body?.userId, 128) ||
+        `manual_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`;
+      const bundle = resolveCadetAutoFillBundle(
+        targetUserId,
+        undefined,
+        req.body?.profileHints
+      );
+      const baseDraft = buildDefaultCertificateDraft(bundle, template, {
+        certificateType: req.body?.draftData?.certificateType || template.certificateType,
+        purpose: req.body?.draftData?.certificatePurpose || "Bangladesh Army Recruitment Process",
+        additionalNotes: req.body?.draftData?.additionalNotes || "",
+      });
+      const finalDraft = normalizeDraftData(req.body?.draftData, baseDraft, safeCleanText);
+
+      if (!finalDraft.cadetNameEnglish.trim()) {
+        return res.status(400).json({
+          error: "Candidate / Cadet Name (English) is required to generate a certificate.",
+        });
+      }
+      if (!finalDraft.cadetNumber.trim()) {
+        finalDraft.cadetNumber = "N/A";
+      }
+      if (!finalDraft.cadetRank.trim()) {
+        finalDraft.cadetRank = "Cadet";
+      }
+      if (!finalDraft.certificateBody.trim()) {
+        finalDraft.certificateBody = renderCertificateBodyTemplate(
+          template.bodyTemplate,
+          finalDraft
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const year = new Date().getFullYear();
+      const requestedSerial = safeCleanText(req.body?.serialNumber || finalDraft.serialNumber, 80);
+      const shouldAllocateNewSerial =
+        !requestedSerial ||
+        requestedSerial.toUpperCase() === "PENDING APPROVAL" ||
+        requestedSerial.toUpperCase() === "AUTO";
+
+      store.serialCounter = (store.serialCounter || 1000) + 1;
+      const serialNumber = shouldAllocateNewSerial
+        ? `CBCC-BNCC-CERT-${year}-${String(store.serialCounter).padStart(4, "0")}`
+        : requestedSerial.toUpperCase();
+
+      const requestedCertId = safeCleanText(req.body?.certificateId, 128);
+      const certificateId =
+        requestedCertId && /^[a-zA-Z0-9_-]{8,128}$/.test(requestedCertId)
+          ? requestedCertId
+          : `CERT-${year}-${crypto.randomBytes(4).toString("hex").toUpperCase()}`;
+
+      finalDraft.serialNumber = serialNumber;
+      finalDraft.issueDate = finalDraft.issueDate || nowIso.slice(0, 10);
+
+      const rankScope: RankUpdateScope =
+        req.body?.rankScope === "update_permanent" ? "update_permanent" : "certificate_only";
+      let permanentRankApplied = false;
+      if (
+        rankScope === "update_permanent" &&
+        finalDraft.cadetRank &&
+        finalDraft.cadetRank !== bundle.currentRank
+      ) {
+        const resRank = applyPermanentRankUpdate({
+          actor,
+          userId: targetUserId,
+          newRank: finalDraft.cadetRank,
+          certificateId,
+          reason: `Permanent rank updated during Direct Certificate ${serialNumber} generation`,
+        });
+        permanentRankApplied = resRank.updated;
+      }
+
+      const pdfFileName = `${certificateId}.pdf`;
+      let pdfSizeBytes: number | undefined;
+      let pdfStorageUrl: string | undefined;
+      const pdfBuffer = decodePdfPayloadToBuffer(req.body?.pdfDataUri || req.body?.pdfBase64);
+      if (pdfBuffer) {
+        const targetPath = resolveConfinedCertPdfPath(pdfFileName);
+        if (targetPath) {
+          ensureCertPdfDir();
+          fs.writeFileSync(targetPath, pdfBuffer);
+          pdfSizeBytes = pdfBuffer.length;
+          pdfStorageUrl = `/api/certificates/issued/${encodeURIComponent(certificateId)}/pdf`;
+        }
+      }
+
+      const appId = `capp_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
+      const directApp: CertificateApplication = {
+        id: appId,
+        ownerUid: targetUserId,
+        userId: targetUserId,
+        permanentUserId: bundle.permanentUserId,
+        cadetProfileId: bundle.cadetProfileId,
+        cadetNumber: finalDraft.cadetNumber,
+        status: "Issued",
+        certificateType: finalDraft.certificateType,
+        purpose: finalDraft.certificatePurpose,
+        additionalNotes: finalDraft.additionalNotes,
+        originalProfileRank: bundle.currentRank || "Cadet",
+        rankScope,
+        permanentRankApplied,
+        draftData: finalDraft,
+        missingRequiredFields: computeMissingCertificateFields(finalDraft),
+        adminReviewNotes:
+          cleanMultilineText(req.body?.adminReviewNotes, 1500) ||
+          "Directly generated & issued by Administrator.",
+        submittedByUid: actor.uid || actor.id,
+        submittedByName: finalDraft.cadetNameEnglish,
+        submittedAt: nowIso,
+        approvedByUid: actor.uid || actor.id,
+        approvedByName: actor.name || actor.email || "Administrator",
+        approvedAt: nowIso,
+        issuedCertificateId: certificateId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const issuedCert: IssuedCertificate = {
+        id: certificateId,
+        certificateId,
+        serialNumber,
+        applicationId: appId,
+        ownerUid: targetUserId,
+        userId: targetUserId,
+        permanentUserId: bundle.permanentUserId,
+        cadetProfileId: bundle.cadetProfileId,
+        cadetNumber: finalDraft.cadetNumber,
+        certificateType: finalDraft.certificateType,
+        status: "Issued",
+        revisionNumber: 1,
+        issueDate: finalDraft.issueDate,
+        issuedAt: nowIso,
+        issuedByUid: actor.uid || actor.id,
+        issuedByName: actor.name || actor.email || "Administrator",
+        pdfStorageUrl,
+        pdfFileName,
+        pdfSizeBytes,
+        verificationUrl: `/verify-certificate/${certificateId}`,
+        certificateDataSnapshot: finalDraft,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      store.applications.unshift(directApp);
+      store.issuedCertificates.unshift(issuedCert);
+      upsertPublicVerification(store, issuedCert);
+      if (!targetUserId.startsWith("manual_")) {
+        appendIssuedCertificateToProfile(issuedCert);
+      }
+
+      store.auditLogs.unshift(
+        makeAuditEntry({
+          action: "CERTIFICATE_APPROVED_AND_ISSUED",
+          actorUid: actor.uid || actor.id,
+          actorName: actor.name || actor.email || "Administrator",
+          actorRole: actor.role || "admin",
+          targetType: "certificate",
+          targetId: certificateId,
+          userId: targetUserId,
+          cadetNumber: finalDraft.cadetNumber,
+          summary: `Directly generated & issued Certificate ${serialNumber} for ${finalDraft.cadetNameEnglish}.`,
+        })
+      );
+
+      writeCertificateStore(store);
+      return res.status(201).json({
+        success: true,
+        application: directApp,
+        issuedCertificate: issuedCert,
+        publicVerification: buildPublicVerificationRecord(issuedCert),
+      });
+    }
+  );
+
   // Admin: Attach/Store PDF bytes after client-side rendering (if issued during batch or retry)
   app.post(
     "/api/admin/certificates/issued/:certificateId/pdf",
@@ -1424,9 +1692,21 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       const reissueReason =
         cleanMultilineText(req.body?.reissueReason, 500) || "Official Administrative Reissue";
       const store = readCertificateStore();
-      const prevIdx = store.issuedCertificates.findIndex(
+      let prevIdx = store.issuedCertificates.findIndex(
         (c) => c.certificateId === prevCertId
       );
+      if (prevIdx < 0 && req.body?.certificateFallback && typeof req.body.certificateFallback === "object") {
+        const fb = req.body.certificateFallback as IssuedCertificate;
+        if (fb.certificateId === prevCertId && fb.certificateDataSnapshot) {
+          store.issuedCertificates.unshift({
+            ...fb,
+            id: fb.id || prevCertId,
+            certificateId: prevCertId,
+            cadetNumber: safeCleanText(fb.cadetNumber, 64) || "N/A",
+          });
+          prevIdx = 0;
+        }
+      }
       if (prevIdx < 0) {
         return res.status(404).json({ error: "Original issued certificate not found" });
       }
@@ -1448,6 +1728,8 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         prevCert.certificateDataSnapshot,
         safeCleanText
       );
+      nextSnapshot.cadetNumber = nextSnapshot.cadetNumber.trim() || "N/A";
+      nextSnapshot.cadetRank = nextSnapshot.cadetRank.trim() || "Cadet";
       nextSnapshot.serialNumber = nextSerial;
       nextSnapshot.issueDate = nextSnapshot.issueDate || nowIso.slice(0, 10);
 
@@ -1480,6 +1762,7 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         id: nextCertId,
         certificateId: nextCertId,
         serialNumber: nextSerial,
+        cadetNumber: nextSnapshot.cadetNumber,
         status: "Issued",
         revisionNumber: nextRevision,
         supersedesCertificateId: prevCert.certificateId,
@@ -1509,7 +1792,9 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       };
       store.issuedCertificates.unshift(reissuedCert);
       upsertPublicVerification(store, reissuedCert);
-      appendIssuedCertificateToProfile(reissuedCert);
+      if (!reissuedCert.userId.startsWith("manual_")) {
+        appendIssuedCertificateToProfile(reissuedCert);
+      }
 
       const diffs = computeDraftDiffs(prevCert.certificateDataSnapshot, nextSnapshot);
       store.auditLogs.unshift(
@@ -1550,9 +1835,21 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       const revocationReason =
         cleanMultilineText(req.body?.reason, 500) || "Revoked by platoon administration";
       const store = readCertificateStore();
-      const idx = store.issuedCertificates.findIndex(
+      let idx = store.issuedCertificates.findIndex(
         (c) => c.certificateId === certificateId
       );
+      if (idx < 0 && req.body?.certificateFallback && typeof req.body.certificateFallback === "object") {
+        const fb = req.body.certificateFallback as IssuedCertificate;
+        if (fb.certificateId === certificateId && fb.certificateDataSnapshot) {
+          store.issuedCertificates.unshift({
+            ...fb,
+            id: fb.id || certificateId,
+            certificateId,
+            cadetNumber: safeCleanText(fb.cadetNumber, 64) || "N/A",
+          });
+          idx = 0;
+        }
+      }
       if (idx < 0) {
         return res.status(404).json({ error: "Issued certificate not found" });
       }
@@ -1568,7 +1865,9 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       };
       store.issuedCertificates[idx] = updated;
       upsertPublicVerification(store, updated);
-      appendIssuedCertificateToProfile(updated);
+      if (!updated.userId.startsWith("manual_")) {
+        appendIssuedCertificateToProfile(updated);
+      }
 
       store.auditLogs.unshift(
         makeAuditEntry({

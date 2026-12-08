@@ -235,17 +235,9 @@ async function testConnection() {
     await getDocFromServer(ref);
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      await new Promise((resolve) => setTimeout(resolve, 2500));
-      try {
-        await enableNetwork(db).catch(() => {});
-        await getDocFromServer(ref);
-      } catch (retryError) {
-        if (retryError instanceof Error && retryError.message.includes('the client is offline')) {
-          const probe = await verifyFirestoreConfigReachable();
-          if (probe === "invalid_config") {
-            console.error("Please check your Firebase configuration.");
-          }
-        }
+      const probe = await verifyFirestoreConfigReachable();
+      if (probe === "invalid_config") {
+        console.error("Please check your Firebase configuration.");
       }
     }
   }
@@ -255,6 +247,9 @@ if (typeof window !== "undefined") {
   window.addEventListener("online", () => {
     void enableNetwork(db).catch(() => {});
   });
+  setTimeout(() => {
+    void testConnection();
+  }, 150);
+} else {
+  void testConnection();
 }
-
-void testConnection();

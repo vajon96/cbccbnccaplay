@@ -116,15 +116,77 @@ export interface CMSActivityItem {
   isFeatured?: boolean;
 }
 
+export type GalleryVisibility = "Public" | "Private";
+
+export type GalleryExcelValidationStatus =
+  | "Valid"
+  | "Invalid URL"
+  | "Image Not Accessible"
+  | "Missing Required Field"
+  | "Duplicate Image"
+  | "Unsupported Image Format";
+
 export interface CMSGalleryMediaItem {
   id: string;
+  imageId?: string;
   url: string;
+  imageUrl?: string;
   title: string;
-  category: "Parade" | "Training" | "Social" | "Ceremony" | "Cadets";
+  description?: string;
+  category: string;
   tags: string[];
   date: string;
+  eventDate?: string;
+  altText?: string;
+  displayOrder?: number;
+  visibility?: GalleryVisibility;
   location: string;
   isFeatured?: boolean;
+  createdBy?: string;
+  createdAt?: string;
+  updatedAt?: string;
+  importBatchId?: string;
+  source?: "manual" | "excel";
+}
+
+export interface GalleryExcelPreviewRow {
+  rowNumber: number;
+  imageUrl: string;
+  normalizedUrl: string;
+  title: string;
+  description: string;
+  category: string;
+  eventDate: string;
+  altText: string;
+  displayOrder: number;
+  visibility: GalleryVisibility;
+  status: GalleryExcelValidationStatus;
+  reason: string;
+  warning?: string;
+}
+
+export interface GalleryImportBatchRowReport {
+  rowNumber: number;
+  title: string;
+  imageUrl: string;
+  status: "imported" | "failed" | "skipped" | "duplicate";
+  reason?: string;
+}
+
+export interface GalleryImportBatchRecord {
+  importBatchId: string;
+  fileName: string;
+  fileHash?: string;
+  importedBy: string;
+  importedByUid?: string;
+  importDate: string;
+  totalRows: number;
+  successfulImports: number;
+  failedImports: number;
+  skippedRows: number;
+  duplicateCount: number;
+  importedImageIds?: string[];
+  rowReports?: GalleryImportBatchRowReport[];
 }
 
 export interface CMSSiteSettings {

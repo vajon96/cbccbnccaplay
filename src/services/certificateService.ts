@@ -15,6 +15,8 @@ import {
   DEFAULT_CERTIFICATE_TEMPLATE,
   buildDefaultCertificateDraft,
   computeMissingCertificateFields,
+  formatSignatoryHeading,
+  renderCertificateBodyTemplate,
 } from "../lib/certificateTemplates";
 import { getDynamicProfileBundle } from "./cadetSystemService";
 import type {
@@ -43,6 +45,22 @@ function resolveSessionUid(): string {
   return auth.currentUser?.uid || session?.uid || session?.id || "";
 }
 
+function stripUndefined<T>(input: T): T {
+  if (Array.isArray(input)) {
+    return input.map((v) => stripUndefined(v)) as unknown as T;
+  }
+  if (input && typeof input === "object") {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(input as Record<string, any>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefined(v);
+      }
+    }
+    return out as T;
+  }
+  return input;
+}
+
 function mergeById<T extends { id: string }>(primary: T[], secondary: T[]): T[] {
   const map = new Map<string, T>();
   for (const item of secondary) {
@@ -52,6 +70,123 @@ function mergeById<T extends { id: string }>(primary: T[], secondary: T[]): T[] 
     if (item?.id) map.set(item.id, { ...(map.get(item.id) || {}), ...item });
   }
   return Array.from(map.values());
+}
+
+function sortNewestFirst<T extends { createdAt?: string; updatedAt?: string }>(items: T[]): T[] {
+  return [...items].sort((a, b) =>
+    (b.updatedAt || b.createdAt || "").localeCompare(a.updatedAt || a.createdAt || "")
+  );
+}
+
+function buildPublicVerificationFromIssued(
+  cert: IssuedCertificate
+): PublicCertificateVerification {
+  const snap = cert.certificateDataSnapshot;
+  return stripUndefined({
+    id: cert.certificateId,
+    certificateId: cert.certificateId,
+    serialNumber: cert.serialNumber,
+    cadetName: (snap.cadetNameEnglish || "Cadet").trim() || "Cadet",
+    cadetNumber: (snap.cadetNumber || cert.cadetNumber || "N/A").trim() || "N/A",
+    cadetRank: (snap.cadetRank || "Cadet").trim() || "Cadet",
+    certificateType: cert.certificateType || "Certificate of Endorsement",
+    issueDate: cert.issueDate || new Date().toISOString().slice(0, 10),
+    issuingInstitution:
+      (snap.headerInstitutionName || snap.institution || "Cox’s Bazar City College BNCC Platoon")
+        .trim(),
+    platoon: snap.platoon || "Cox’s Bazar City College BNCC Platoon (Army Wing)",
+    wing: snap.wing || "Army",
+    battalion: snap.battalion || "15th BNCC Battalion",
+    regiment: snap.regiment || "Karnaphuli Regiment",
+    status: cert.status === "Revoked" ? ("Revoked" as const) : ("Valid" as const),
+    revisionNumber: Math.max(1, Number(cert.revisionNumber) || 1),
+    revokedAt: cert.revokedAt,
+    revocationReason: cert.revocationReason,
+    verificationUrl: cert.verificationUrl || `/verify-certificate/${cert.certificateId}`,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+async function syncIssuedRecordsToFirestore(params: {
+  application?: CertificateApplication;
+  issuedCertificate: IssuedCertificate;
+  publicVerification?: PublicCertificateVerification;
+  auditEntry?: CertificateAuditEntry;
+}) {
+  if (!hasLiveFirebaseUser()) return;
+  const pubDoc =
+    params.publicVerification || buildPublicVerificationFromIssued(params.issuedCertificate);
+  const serialKey = pubDoc.serialNumber.toUpperCase();
+  const tasks: Promise<unknown>[] = [
+    setDoc(
+      doc(db, "issued_certificates", params.issuedCertificate.certificateId),
+      stripUndefined({
+        ...params.issuedCertificate,
+        cadetNumber: params.issuedCertificate.cadetNumber || "N/A",
+      }),
+      { merge: true }
+    ),
+    setDoc(
+      doc(db, "public_certificate_verifications", pubDoc.certificateId),
+      stripUndefined(pubDoc),
+      { merge: true }
+    ),
+    setDoc(
+      doc(db, "public_certificate_verifications", serialKey),
+      stripUndefined({ ...pubDoc, id: serialKey }),
+      { merge: true }
+    ),
+  ];
+
+  if (params.application) {
+    tasks.push(
+      setDoc(
+        doc(db, "certificate_applications", params.application.id),
+        stripUndefined(params.application),
+        { merge: true }
+      )
+    );
+  }
+
+  if (params.auditEntry) {
+    tasks.push(
+      setDoc(
+        doc(db, "certificate_audit_logs", params.auditEntry.id),
+        stripUndefined(params.auditEntry),
+        { merge: true }
+      )
+    );
+  }
+
+  if (
+    params.issuedCertificate.userId &&
+    !params.issuedCertificate.userId.startsWith("manual_")
+  ) {
+    const cert = params.issuedCertificate;
+    tasks.push(
+      setDoc(
+        doc(db, "cadet_certificates", cert.certificateId),
+        stripUndefined({
+          id: cert.certificateId,
+          userId: cert.userId,
+          cadetProfileId: cert.cadetProfileId || cert.userId,
+          title: cert.certificateType,
+          category: "Participation",
+          certificateCode: cert.serialNumber,
+          issueDate: cert.issueDate,
+          issuedBy: cert.certificateDataSnapshot.authorizedPersonName
+            ? formatSignatoryHeading(cert.certificateDataSnapshot.authorizedPersonName)
+            : cert.issuedByName,
+          verificationStatus: cert.status === "Revoked" ? "Revoked" : "Verified",
+          remarks: `Purpose: ${cert.certificateDataSnapshot.certificatePurpose || ""}`,
+          createdAt: cert.createdAt,
+        }),
+        { merge: true }
+      )
+    );
+  }
+
+  await Promise.all(tasks).catch(() => undefined);
 }
 
 export async function getActiveCertificateTemplate(): Promise<CertificateTemplate> {
@@ -86,99 +221,138 @@ export async function getCadetCertificateRecords(userIdOverride?: string): Promi
   template: CertificateTemplate;
 }> {
   const uid = userIdOverride || resolveSessionUid();
-  try {
-    const headers = await getServerAuthHeaders();
-    const res = await apiFetch("/api/certificates/my-records", {
-      headers,
-      credentials: "include",
-    });
-    if (res.ok && isJsonResponse(res)) {
-      const data = await res.json();
-      if (data?.bundle) {
-        return {
-          bundle: data.bundle,
-          applications: Array.isArray(data.applications) ? data.applications : [],
-          issuedCertificates: Array.isArray(data.issuedCertificates)
-            ? data.issuedCertificates
-            : [],
-          template: data.template
-            ? { ...DEFAULT_CERTIFICATE_TEMPLATE, ...data.template }
-            : { ...DEFAULT_CERTIFICATE_TEMPLATE },
-        };
-      }
-    }
-  } catch {
-    // Fallback to Firestore below
-  }
-
-  // Fallback: assemble bundle directly from existing profile system without duplicating records
-  const template = await getActiveCertificateTemplate();
-  const profileBundle = uid ? await getDynamicProfileBundle(uid) : null;
   const session = getSession();
+
+  const [serverData, profileBundle, fsRecords, fallbackTemplate] = await Promise.all([
+    (async () => {
+      try {
+        const headers = await getServerAuthHeaders();
+        const res = await apiFetch("/api/certificates/my-records", {
+          headers,
+          credentials: "include",
+        });
+        if (res.ok && isJsonResponse(res)) {
+          return await res.json();
+        }
+      } catch {
+        // Continue with Firestore hydration
+      }
+      return null;
+    })(),
+    uid ? getDynamicProfileBundle(uid).catch(() => null) : Promise.resolve(null),
+    (async () => {
+      if (!uid || !hasLiveFirebaseUser()) {
+        return { applications: [] as CertificateApplication[], issued: [] as IssuedCertificate[] };
+      }
+      try {
+        const [appSnap, issuedSnap] = await Promise.all([
+          getDocs(query(collection(db, "certificate_applications"), where("ownerUid", "==", uid))),
+          getDocs(query(collection(db, "issued_certificates"), where("ownerUid", "==", uid))),
+        ]);
+        return {
+          applications: appSnap.docs.map((d) => d.data() as CertificateApplication),
+          issued: issuedSnap.docs.map((d) => d.data() as IssuedCertificate),
+        };
+      } catch {
+        return { applications: [] as CertificateApplication[], issued: [] as IssuedCertificate[] };
+      }
+    })(),
+    getActiveCertificateTemplate(),
+  ]);
+
+  const srvBundle: Partial<CadetAutoFillBundle> = serverData?.bundle || {};
+  const template: CertificateTemplate = serverData?.template
+    ? { ...DEFAULT_CERTIFICATE_TEMPLATE, ...serverData.template }
+    : fallbackTemplate;
+
   const cp = profileBundle?.cadetProfile;
   const personal = profileBundle?.userProfile;
   const hist = profileBundle?.historicalRecord;
-  const cadetStatus = cp?.cadetStatus || profileBundle?.user?.cadetStatus || "Standard User";
+
+  const cadetStatus =
+    cp?.cadetStatus ||
+    profileBundle?.user?.cadetStatus ||
+    srvBundle.cadetStatus ||
+    "Standard User";
+
   const resolvedNumber =
     cp?.currentProfileCadetNumber ||
     cp?.cadetNumber ||
     hist?.linkedProfileCadetNumber ||
     hist?.cadetNumber ||
+    srvBundle.cadetNumber ||
     "";
-  const isEligibleCadet =
-    Boolean(
-      cp &&
-        (cp.cadetStatus === "Active Cadet" || cp.cadetStatus === "Ex-Cadet") &&
-        String(resolvedNumber).trim()
-    ) ||
-    Boolean(
-      hist &&
-        hist.claimStatus === "CLAIMED" &&
-        String(hist.cadetNumber || hist.linkedProfileCadetNumber || "").trim() &&
-        cadetStatus !== "Suspended" &&
-        cadetStatus !== "Inactive"
-    );
+
+  // Allow all authenticated non-suspended users/candidates to submit applications cleanly.
+  const isEligibleCadet = Boolean(uid) && cadetStatus !== "Suspended";
 
   const bundle: CadetAutoFillBundle = {
     userId: uid,
     permanentUserId:
-      cp?.permanentUserId || personal?.permanentUserId || derivePermanentUserId(uid),
-    cadetProfileId: cp?.id || uid,
+      cp?.permanentUserId ||
+      personal?.permanentUserId ||
+      srvBundle.permanentUserId ||
+      derivePermanentUserId(uid),
+    cadetProfileId: cp?.id || srvBundle.cadetProfileId || uid,
     cadetNameEnglish:
       personal?.fullNameEnglish ||
       cp?.fullNameEnglish ||
       hist?.fullName ||
+      srvBundle.cadetNameEnglish ||
       session?.name ||
       "",
     cadetNameBangla:
-      personal?.fullNameBangla || cp?.fullNameBangla || hist?.banglaName || "",
+      personal?.fullNameBangla ||
+      cp?.fullNameBangla ||
+      hist?.banglaName ||
+      srvBundle.cadetNameBangla ||
+      "",
     cadetNumber: resolvedNumber,
     officialCadetNumber:
-      cp?.officialCadetNumber || cp?.cadetNumber || hist?.cadetNumber || "",
+      cp?.officialCadetNumber ||
+      cp?.cadetNumber ||
+      hist?.cadetNumber ||
+      srvBundle.officialCadetNumber ||
+      resolvedNumber,
     cadetPhotoUrl:
       cp?.currentPhotoUrl ||
       cp?.photoUrl ||
       hist?.currentPhotoUrl ||
       hist?.originalPhotoUrl ||
       personal?.photoURL ||
+      srvBundle.cadetPhotoUrl ||
+      session?.photoURL ||
       "",
-    currentRank: cp?.currentRank || hist?.rank || "Cadet",
-    battalion: cp?.battalion || "15th BNCC Battalion",
-    regiment: cp?.regiment || "Karnaphuli Regiment",
-    company: cp?.company || "E Company",
-    wing: cp?.wing || hist?.wing || "Army",
-    platoon: cp?.platoon || "Cox’s Bazar City College BNCC Platoon (Army Wing)",
-    batch: (cp as any)?.batch || hist?.batch || personal?.academicSession || "",
+    currentRank: cp?.currentRank || hist?.rank || srvBundle.currentRank || "Cadet",
+    battalion: cp?.battalion || srvBundle.battalion || "15th BNCC Battalion",
+    regiment: cp?.regiment || srvBundle.regiment || "Karnaphuli Regiment",
+    company: cp?.company || srvBundle.company || "E Company",
+    wing: cp?.wing || hist?.wing || srvBundle.wing || "Army",
+    platoon:
+      cp?.platoon ||
+      srvBundle.platoon ||
+      "Cox’s Bazar City College BNCC Platoon (Army Wing)",
+    batch:
+      (cp as any)?.batch ||
+      hist?.batch ||
+      personal?.academicSession ||
+      srvBundle.batch ||
+      "",
     institution:
-      cp?.institution || personal?.institution || hist?.institution || "Cox’s Bazar City College",
+      cp?.institution ||
+      personal?.institution ||
+      hist?.institution ||
+      srvBundle.institution ||
+      "Cox’s Bazar City College",
     cadetStatus,
     isEligibleCadet,
     eligibilityReason: isEligibleCadet
       ? undefined
-      : "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration.",
-    allowDuplicateCertificateTypes: [],
+      : "Your account is currently suspended. Please contact the BNCC administration.",
+    allowDuplicateCertificateTypes: srvBundle.allowDuplicateCertificateTypes || [],
     missingFields: [],
   };
+
   bundle.missingFields = computeMissingCertificateFields({
     cadetNameEnglish: bundle.cadetNameEnglish,
     cadetNumber: bundle.cadetNumber,
@@ -190,25 +364,19 @@ export async function getCadetCertificateRecords(userIdOverride?: string): Promi
     institution: bundle.institution,
   });
 
-  let applications: CertificateApplication[] = [];
-  let issuedCertificates: IssuedCertificate[] = [];
+  const serverApps: CertificateApplication[] = Array.isArray(serverData?.applications)
+    ? serverData.applications
+    : [];
+  const serverIssued: IssuedCertificate[] = Array.isArray(serverData?.issuedCertificates)
+    ? serverData.issuedCertificates
+    : [];
 
-  if (uid && hasLiveFirebaseUser()) {
-    try {
-      const appSnap = await getDocs(
-        query(collection(db, "certificate_applications"), where("ownerUid", "==", uid))
-      );
-      applications = appSnap.docs.map((d) => d.data() as CertificateApplication);
-      const issuedSnap = await getDocs(
-        query(collection(db, "issued_certificates"), where("ownerUid", "==", uid))
-      );
-      issuedCertificates = issuedSnap.docs.map((d) => d.data() as IssuedCertificate);
-    } catch {
-      // Offline / rule fallback
-    }
-  }
-
-  return { bundle, applications, issuedCertificates, template };
+  return {
+    bundle,
+    applications: sortNewestFirst(mergeById(serverApps, fsRecords.applications)),
+    issuedCertificates: sortNewestFirst(mergeById(serverIssued, fsRecords.issued)),
+    template,
+  };
 }
 
 export async function submitCadetCertificateApplication(params: {
@@ -217,23 +385,63 @@ export async function submitCadetCertificateApplication(params: {
   additionalNotes: string;
   status: "Draft" | "Pending";
   applicationId?: string;
+  profileOverrides?: {
+    cadetNameEnglish?: string;
+    cadetNameBangla?: string;
+    cadetNumber?: string;
+    batch?: string;
+    cadetRank?: string;
+  };
 }): Promise<CertificateApplication> {
+  const { bundle, applications, template } = await getCadetCertificateRecords();
+  if (!bundle.isEligibleCadet) {
+    throw new Error(
+      bundle.eligibilityReason ||
+        "Your account is currently suspended. Please contact the BNCC administration."
+    );
+  }
+
+  const ov = params.profileOverrides || {};
+  const mergedBundle: CadetAutoFillBundle = {
+    ...bundle,
+    cadetNameEnglish: ov.cadetNameEnglish?.trim() || bundle.cadetNameEnglish,
+    cadetNameBangla: ov.cadetNameBangla?.trim() || bundle.cadetNameBangla,
+    cadetNumber: ov.cadetNumber?.trim() || bundle.cadetNumber,
+    batch: ov.batch?.trim() || bundle.batch,
+    currentRank: ov.cadetRank?.trim() || bundle.currentRank,
+  };
+
   const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
   const isUpdate = Boolean(params.applicationId);
   const endpoint = isUpdate
     ? `/api/certificates/applications/${encodeURIComponent(params.applicationId!)}`
     : "/api/certificates/applications";
 
+  const payload = {
+    certificateType: params.certificateType,
+    purpose: params.purpose,
+    additionalNotes: params.additionalNotes,
+    status: params.status,
+    applicationId: params.applicationId,
+    profileHints: mergedBundle,
+  };
+
   const res = await apiFetch(endpoint, {
     method: isUpdate ? "PATCH" : "POST",
     headers,
     credentials: "include",
-    body: JSON.stringify(params),
+    body: JSON.stringify(payload),
   }).catch(() => null);
 
   if (res && !res.ok && isJsonResponse(res)) {
-    const err = await res.json().catch(() => null);
-    throw new Error(err?.error || "Failed to save certificate application");
+    // Only allow fallback to direct Firestore when server auth isn't hydrated yet (401)
+    // or app doesn't exist on server disk (404 on PATCH) and Firebase user is active.
+    const canFallbackToFirestore =
+      hasLiveFirebaseUser() && (res.status === 401 || (isUpdate && res.status === 404));
+    if (!canFallbackToFirestore) {
+      const err = await res.json().catch(() => null);
+      throw new Error(err?.error || "Failed to save certificate application");
+    }
   }
 
   let savedApp: CertificateApplication | null = null;
@@ -243,13 +451,6 @@ export async function submitCadetCertificateApplication(params: {
   }
 
   if (!savedApp && hasLiveFirebaseUser()) {
-    const { bundle, applications, template } = await getCadetCertificateRecords();
-    if (!bundle.isEligibleCadet) {
-      throw new Error(
-        bundle.eligibilityReason ||
-          "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration."
-      );
-    }
     if (!params.applicationId) {
       const existingActive = applications.find(
         (a) =>
@@ -265,40 +466,45 @@ export async function submitCadetCertificateApplication(params: {
       }
     }
     const uid = resolveSessionUid();
+    const existingApp = params.applicationId
+      ? applications.find((a) => a.id === params.applicationId)
+      : undefined;
     const nowIso = new Date().toISOString();
-    const draftData = buildDefaultCertificateDraft(bundle, template, {
+    const draftData = buildDefaultCertificateDraft(mergedBundle, template, {
       certificateType: params.certificateType,
       purpose: params.purpose,
       additionalNotes: params.additionalNotes,
     });
     const appId = params.applicationId || makeLocalId("capp");
-    savedApp = {
+    savedApp = stripUndefined<CertificateApplication>({
       id: appId,
       ownerUid: uid,
       userId: uid,
-      permanentUserId: bundle.permanentUserId,
-      cadetProfileId: bundle.cadetProfileId,
-      cadetNumber: bundle.cadetNumber || "",
+      permanentUserId: mergedBundle.permanentUserId,
+      cadetProfileId: mergedBundle.cadetProfileId,
+      cadetNumber: mergedBundle.cadetNumber || "",
       status: params.status,
       certificateType: params.certificateType,
       purpose: params.purpose,
-      additionalNotes: params.additionalNotes,
-      originalProfileRank: bundle.currentRank || "Cadet",
+      additionalNotes: params.additionalNotes || "",
+      originalProfileRank: existingApp?.originalProfileRank || mergedBundle.currentRank || "Cadet",
       rankScope: "certificate_only",
       permanentRankApplied: false,
       draftData,
       missingRequiredFields: computeMissingCertificateFields(draftData),
       submittedByUid: uid,
-      submittedByName: bundle.cadetNameEnglish || "Cadet",
-      submittedAt: params.status === "Pending" ? nowIso : undefined,
-      createdAt: nowIso,
+      submittedByName: mergedBundle.cadetNameEnglish || "Candidate",
+      submittedAt: params.status === "Pending" ? existingApp?.submittedAt || nowIso : existingApp?.submittedAt,
+      createdAt: existingApp?.createdAt || nowIso,
       updatedAt: nowIso,
-    };
+    });
     await setDoc(doc(db, "certificate_applications", appId), savedApp, { merge: true });
   } else if (savedApp && hasLiveFirebaseUser()) {
-    setDoc(doc(db, "certificate_applications", savedApp.id), savedApp, { merge: true }).catch(
-      () => undefined
-    );
+    setDoc(
+      doc(db, "certificate_applications", savedApp.id),
+      stripUndefined(savedApp),
+      { merge: true }
+    ).catch(() => undefined);
   }
 
   if (!savedApp) {
@@ -334,73 +540,94 @@ export interface AdminCertificateOverviewResponse {
 
 export async function getAdminCertificatesOverview(): Promise<AdminCertificateOverviewResponse> {
   const headers = await getServerAuthHeaders();
-  const res = await apiFetch("/api/admin/certificates/overview", {
-    headers,
-    credentials: "include",
-  }).catch(() => null);
 
-  if (res?.ok && isJsonResponse(res)) {
-    const data = await res.json();
-    return {
-      stats: data.stats,
-      applications: Array.isArray(data.applications) ? data.applications : [],
-      issuedCertificates: Array.isArray(data.issuedCertificates)
-        ? data.issuedCertificates
-        : [],
-      activeTemplate: data.activeTemplate
-        ? { ...DEFAULT_CERTIFICATE_TEMPLATE, ...data.activeTemplate }
-        : { ...DEFAULT_CERTIFICATE_TEMPLATE },
-      templates: Array.isArray(data.templates)
-        ? data.templates
-        : [{ ...DEFAULT_CERTIFICATE_TEMPLATE }],
-      duplicateOverrides: Array.isArray(data.duplicateOverrides)
-        ? data.duplicateOverrides
-        : [],
-      auditLogs: Array.isArray(data.auditLogs) ? data.auditLogs : [],
-    };
-  }
+  const [serverData, fsData, fallbackTemplate] = await Promise.all([
+    apiFetch("/api/admin/certificates/overview", {
+      headers,
+      credentials: "include",
+    })
+      .then(async (res) => (res.ok && isJsonResponse(res) ? await res.json() : null))
+      .catch(() => null),
+    (async () => {
+      if (!hasLiveFirebaseUser()) {
+        return {
+          applications: [] as CertificateApplication[],
+          issuedCertificates: [] as IssuedCertificate[],
+          auditLogs: [] as CertificateAuditEntry[],
+        };
+      }
+      try {
+        const [appSnap, issuedSnap, logSnap] = await Promise.all([
+          getDocs(collection(db, "certificate_applications")),
+          getDocs(collection(db, "issued_certificates")),
+          getDocs(collection(db, "certificate_audit_logs")),
+        ]);
+        return {
+          applications: appSnap.docs.map((d) => d.data() as CertificateApplication),
+          issuedCertificates: issuedSnap.docs.map((d) => d.data() as IssuedCertificate),
+          auditLogs: logSnap.docs.map((d) => d.data() as CertificateAuditEntry),
+        };
+      } catch {
+        return {
+          applications: [] as CertificateApplication[],
+          issuedCertificates: [] as IssuedCertificate[],
+          auditLogs: [] as CertificateAuditEntry[],
+        };
+      }
+    })(),
+    getActiveCertificateTemplate(),
+  ]);
 
-  // Firestore fallback for static hosting
-  let applications: CertificateApplication[] = [];
-  let issuedCertificates: IssuedCertificate[] = [];
-  let auditLogs: CertificateAuditEntry[] = [];
-  const activeTemplate = await getActiveCertificateTemplate();
+  const srvApps: AdminCertificateOverviewResponse["applications"] = Array.isArray(
+    serverData?.applications
+  )
+    ? serverData.applications
+    : [];
+  const srvIssued: IssuedCertificate[] = Array.isArray(serverData?.issuedCertificates)
+    ? serverData.issuedCertificates
+    : [];
+  const srvLogs: CertificateAuditEntry[] = Array.isArray(serverData?.auditLogs)
+    ? serverData.auditLogs
+    : [];
 
-  if (hasLiveFirebaseUser()) {
-    try {
-      const [appSnap, issuedSnap, logSnap] = await Promise.all([
-        getDocs(collection(db, "certificate_applications")),
-        getDocs(collection(db, "issued_certificates")),
-        getDocs(collection(db, "certificate_audit_logs")),
-      ]);
-      applications = appSnap.docs.map((d) => d.data() as CertificateApplication);
-      issuedCertificates = issuedSnap.docs.map((d) => d.data() as IssuedCertificate);
-      auditLogs = logSnap.docs
-        .map((d) => d.data() as CertificateAuditEntry)
-        .sort((a, b) => (b.timestamp || "").localeCompare(a.timestamp || ""));
-    } catch {
-      // Ignore offline fallback error
-    }
-  }
+  const mergedApps = sortNewestFirst(mergeById(srvApps, fsData.applications)).map((appItem) => ({
+    ...appItem,
+    liveMissingFields:
+      (appItem as any).liveMissingFields || computeMissingCertificateFields(appItem.draftData),
+  }));
+  const mergedIssued = sortNewestFirst(mergeById(srvIssued, fsData.issuedCertificates));
+  const mergedLogs = mergeById(srvLogs, fsData.auditLogs).sort((a, b) =>
+    (b.timestamp || "").localeCompare(a.timestamp || "")
+  );
+
+  const activeTemplate: CertificateTemplate = serverData?.activeTemplate
+    ? { ...DEFAULT_CERTIFICATE_TEMPLATE, ...serverData.activeTemplate }
+    : fallbackTemplate;
+
+  const stats: CertificateOverviewStats = {
+    totalApplications: mergedApps.length,
+    draftCount: mergedApps.filter((a) => a.status === "Draft").length,
+    pendingCount: mergedApps.filter((a) => a.status === "Pending").length,
+    underReviewCount: mergedApps.filter((a) => a.status === "Under Review").length,
+    revisionRequiredCount: mergedApps.filter((a) => a.status === "Revision Required").length,
+    approvedCount: mergedApps.filter((a) => a.status === "Approved").length,
+    issuedCount: mergedIssued.filter((c) => c.status === "Issued").length,
+    rejectedCount: mergedApps.filter((a) => a.status === "Rejected").length,
+    revokedCount: mergedIssued.filter((c) => c.status === "Revoked").length,
+  };
 
   return {
-    stats: {
-      totalApplications: applications.length,
-      draftCount: applications.filter((a) => a.status === "Draft").length,
-      pendingCount: applications.filter((a) => a.status === "Pending").length,
-      underReviewCount: applications.filter((a) => a.status === "Under Review").length,
-      revisionRequiredCount: applications.filter((a) => a.status === "Revision Required").length,
-      approvedCount: applications.filter((a) => a.status === "Approved").length,
-      issuedCount: issuedCertificates.filter((c) => c.status === "Issued").length,
-      rejectedCount: applications.filter((a) => a.status === "Rejected").length,
-      revokedCount: issuedCertificates.filter((c) => c.status === "Revoked").length,
-    },
-    applications: mergeById(applications, []),
-    issuedCertificates: mergeById(issuedCertificates, []),
+    stats,
+    applications: mergedApps,
+    issuedCertificates: mergedIssued,
     activeTemplate,
-    templates: [activeTemplate],
-    duplicateOverrides: [],
-    auditLogs,
+    templates: Array.isArray(serverData?.templates)
+      ? serverData.templates
+      : [activeTemplate],
+    duplicateOverrides: Array.isArray(serverData?.duplicateOverrides)
+      ? serverData.duplicateOverrides
+      : [],
+    auditLogs: mergedLogs,
   };
 }
 
@@ -427,22 +654,6 @@ export async function adminSetDuplicateAllowance(params: {
 export async function getAdminCadetAutoFillBundle(
   userId: string
 ): Promise<{ bundle: CadetAutoFillBundle; template: CertificateTemplate }> {
-  const headers = await getServerAuthHeaders();
-  const res = await apiFetch(
-    `/api/admin/certificates/cadet-bundle/${encodeURIComponent(userId)}`,
-    { headers, credentials: "include" }
-  ).catch(() => null);
-  if (res?.ok && isJsonResponse(res)) {
-    const data = await res.json();
-    if (data?.bundle) {
-      return {
-        bundle: data.bundle,
-        template: data.template
-          ? { ...DEFAULT_CERTIFICATE_TEMPLATE, ...data.template }
-          : { ...DEFAULT_CERTIFICATE_TEMPLATE },
-      };
-    }
-  }
   const fallback = await getCadetCertificateRecords(userId);
   return { bundle: fallback.bundle, template: fallback.template };
 }
@@ -454,6 +665,7 @@ export async function adminSaveCertificateApplication(params: {
   rankScope: RankUpdateScope;
   adminReviewNotes?: string;
   rejectionOrRevisionReason?: string;
+  applicationFallback?: CertificateApplication;
 }): Promise<CertificateApplication> {
   const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
   const res = await apiFetch(
@@ -467,8 +679,11 @@ export async function adminSaveCertificateApplication(params: {
   ).catch(() => null);
 
   if (res && !res.ok && isJsonResponse(res)) {
-    const err = await res.json().catch(() => null);
-    throw new Error(err?.error || "Failed to update certificate application");
+    const canFallback = hasLiveFirebaseUser() && (res.status === 401 || res.status === 404);
+    if (!canFallback) {
+      const err = await res.json().catch(() => null);
+      throw new Error(err?.error || "Failed to update certificate application");
+    }
   }
 
   let updated: CertificateApplication | null = null;
@@ -477,10 +692,35 @@ export async function adminSaveCertificateApplication(params: {
     updated = data?.application || null;
   }
 
+  if (!updated && hasLiveFirebaseUser() && params.applicationFallback) {
+    const nowIso = new Date().toISOString();
+    const session = getSession();
+    const nextStatus = params.status || params.applicationFallback.status;
+    updated = stripUndefined<CertificateApplication>({
+      ...params.applicationFallback,
+      status: nextStatus === "Issued" ? params.applicationFallback.status : nextStatus,
+      certificateType: params.draftData.certificateType || params.applicationFallback.certificateType,
+      purpose: params.draftData.certificatePurpose || params.applicationFallback.purpose,
+      additionalNotes: params.draftData.additionalNotes,
+      rankScope: params.rankScope,
+      draftData: params.draftData,
+      missingRequiredFields: computeMissingCertificateFields(params.draftData),
+      adminReviewNotes: params.adminReviewNotes ?? params.applicationFallback.adminReviewNotes,
+      rejectionOrRevisionReason:
+        params.rejectionOrRevisionReason ?? params.applicationFallback.rejectionOrRevisionReason,
+      reviewedByUid: session?.uid || session?.id || auth.currentUser?.uid || "admin",
+      reviewedByName: session?.name || session?.email || "Administrator",
+      reviewedAt: nowIso,
+      updatedAt: nowIso,
+    });
+  }
+
   if (updated && hasLiveFirebaseUser()) {
-    setDoc(doc(db, "certificate_applications", updated.id), updated, { merge: true }).catch(
-      () => undefined
-    );
+    await setDoc(
+      doc(db, "certificate_applications", updated.id),
+      stripUndefined(updated),
+      { merge: true }
+    ).catch(() => undefined);
   }
   if (!updated) {
     throw new Error("Server unreachable while saving certificate edits.");
@@ -497,6 +737,7 @@ export async function adminApproveAndIssueCertificate(params: {
   adminReviewNotes?: string;
   allowMissingPhotoOverride?: boolean;
   pdfDataUri?: string;
+  applicationFallback?: CertificateApplication;
 }): Promise<{
   application: CertificateApplication;
   issuedCertificate: IssuedCertificate;
@@ -511,36 +752,269 @@ export async function adminApproveAndIssueCertificate(params: {
       credentials: "include",
       body: JSON.stringify(params),
     }
-  );
+  ).catch(() => null);
 
-  const data = isJsonResponse(res) ? await res.json().catch(() => ({})) : {};
-  if (!res.ok) {
-    throw new Error(data?.error || "Failed to approve and issue certificate");
+  if (res && res.ok && isJsonResponse(res)) {
+    const data = await res.json();
+    await syncIssuedRecordsToFirestore({
+      application: data.application,
+      issuedCertificate: data.issuedCertificate,
+      publicVerification: data.publicVerification,
+    });
+    return {
+      application: data.application,
+      issuedCertificate: data.issuedCertificate,
+      publicVerification: data.publicVerification,
+    };
+  }
+
+  if (res && isJsonResponse(res)) {
+    const canFallback = hasLiveFirebaseUser() && (res.status === 401 || res.status === 404);
+    if (!canFallback) {
+      const err = await res.json().catch(() => null);
+      throw new Error(err?.error || "Failed to approve and issue certificate");
+    }
+  }
+
+  // Firestore fallback when server is offline or unauthenticated on cookie
+  if (hasLiveFirebaseUser() && params.applicationFallback) {
+    const session = getSession();
+    const nowIso = new Date().toISOString();
+    const year = new Date().getFullYear();
+    const certificateId =
+      params.certificateId ||
+      `CERT-${year}-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
+    const serialNumber =
+      params.serialNumber && params.serialNumber.toUpperCase() !== "PENDING APPROVAL"
+        ? params.serialNumber.toUpperCase()
+        : `CBCC-BNCC-CERT-${year}-${String(Math.floor(1000 + Math.random() * 8999))}`;
+    const finalDraft: CertificateDraftData = {
+      ...params.draftData,
+      cadetNumber: params.draftData.cadetNumber?.trim() || "N/A",
+      cadetRank: params.draftData.cadetRank?.trim() || "Cadet",
+      serialNumber,
+      issueDate: params.draftData.issueDate || nowIso.slice(0, 10),
+    };
+    if (!finalDraft.certificateBody.trim()) {
+      finalDraft.certificateBody = renderCertificateBodyTemplate(
+        DEFAULT_CERTIFICATE_TEMPLATE.bodyTemplate,
+        finalDraft
+      );
+    }
+
+    const actorUid = session?.uid || session?.id || auth.currentUser?.uid || "admin";
+    const actorName = session?.name || session?.email || "Administrator";
+    const appDoc: CertificateApplication = stripUndefined({
+      ...params.applicationFallback,
+      status: "Issued",
+      certificateType: finalDraft.certificateType,
+      purpose: finalDraft.certificatePurpose,
+      additionalNotes: finalDraft.additionalNotes,
+      rankScope: params.rankScope,
+      draftData: finalDraft,
+      missingRequiredFields: computeMissingCertificateFields(finalDraft),
+      adminReviewNotes: params.adminReviewNotes ?? params.applicationFallback.adminReviewNotes,
+      approvedByUid: actorUid,
+      approvedByName: actorName,
+      approvedAt: nowIso,
+      issuedCertificateId: certificateId,
+      updatedAt: nowIso,
+    });
+    const issuedDoc: IssuedCertificate = stripUndefined({
+      id: certificateId,
+      certificateId,
+      serialNumber,
+      applicationId: appDoc.id,
+      ownerUid: appDoc.ownerUid,
+      userId: appDoc.userId,
+      permanentUserId: appDoc.permanentUserId,
+      cadetProfileId: appDoc.cadetProfileId,
+      cadetNumber: finalDraft.cadetNumber,
+      certificateType: finalDraft.certificateType,
+      status: "Issued",
+      revisionNumber: 1,
+      issueDate: finalDraft.issueDate,
+      issuedAt: nowIso,
+      issuedByUid: actorUid,
+      issuedByName: actorName,
+      pdfFileName: `${certificateId}.pdf`,
+      verificationUrl: `/verify-certificate/${certificateId}`,
+      certificateDataSnapshot: finalDraft,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const pubDoc = buildPublicVerificationFromIssued(issuedDoc);
+    const auditEntry: CertificateAuditEntry = {
+      id: makeLocalId("caud"),
+      action: "CERTIFICATE_APPROVED_AND_ISSUED",
+      actorUid,
+      actorName,
+      actorRole: session?.role || "admin",
+      targetType: "certificate",
+      targetId: certificateId,
+      userId: appDoc.userId,
+      cadetNumber: finalDraft.cadetNumber,
+      summary: `Approved and issued Certificate ${serialNumber}.`,
+      timestamp: nowIso,
+    };
+
+    await syncIssuedRecordsToFirestore({
+      application: appDoc,
+      issuedCertificate: issuedDoc,
+      publicVerification: pubDoc,
+      auditEntry,
+    });
+    return { application: appDoc, issuedCertificate: issuedDoc, publicVerification: pubDoc };
+  }
+
+  throw new Error("Failed to approve and issue certificate");
+}
+
+export async function adminDirectGenerateCertificate(params: {
+  userId?: string;
+  certificateId?: string;
+  serialNumber?: string;
+  draftData: CertificateDraftData;
+  rankScope: RankUpdateScope;
+  adminReviewNotes?: string;
+  profileHints?: Partial<CadetAutoFillBundle>;
+  pdfDataUri?: string;
+}): Promise<{
+  application: CertificateApplication;
+  issuedCertificate: IssuedCertificate;
+  publicVerification: PublicCertificateVerification;
+}> {
+  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
+  const res = await apiFetch("/api/admin/certificates/direct-issue", {
+    method: "POST",
+    headers,
+    credentials: "include",
+    body: JSON.stringify(params),
+  }).catch(() => null);
+
+  if (res && res.ok && isJsonResponse(res)) {
+    const data = await res.json();
+    await syncIssuedRecordsToFirestore({
+      application: data.application,
+      issuedCertificate: data.issuedCertificate,
+      publicVerification: data.publicVerification,
+    });
+    return {
+      application: data.application,
+      issuedCertificate: data.issuedCertificate,
+      publicVerification: data.publicVerification,
+    };
+  }
+
+  if (res && isJsonResponse(res) && res.status !== 401) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.error || "Failed to generate certificate");
   }
 
   if (hasLiveFirebaseUser()) {
-    const appDoc = data.application as CertificateApplication;
-    const issuedDoc = data.issuedCertificate as IssuedCertificate;
-    const pubDoc = data.publicVerification as PublicCertificateVerification;
-    Promise.all([
-      setDoc(doc(db, "certificate_applications", appDoc.id), appDoc, { merge: true }),
-      setDoc(doc(db, "issued_certificates", issuedDoc.certificateId), issuedDoc, { merge: true }),
-      setDoc(doc(db, "public_certificate_verifications", pubDoc.certificateId), pubDoc, {
-        merge: true,
-      }),
-      setDoc(
-        doc(db, "public_certificate_verifications", pubDoc.serialNumber.toUpperCase()),
-        { ...pubDoc, id: pubDoc.serialNumber.toUpperCase() },
-        { merge: true }
-      ),
-    ]).catch(() => undefined);
+    const session = getSession();
+    const nowIso = new Date().toISOString();
+    const year = new Date().getFullYear();
+    const targetUserId = params.userId?.trim() || makeLocalId("manual");
+    const appId = makeLocalId("capp");
+    const certificateId =
+      params.certificateId ||
+      `CERT-${year}-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
+    const serialNumber =
+      params.serialNumber && params.serialNumber.toUpperCase() !== "PENDING APPROVAL"
+        ? params.serialNumber.toUpperCase()
+        : `CBCC-BNCC-CERT-${year}-${String(Math.floor(1000 + Math.random() * 8999))}`;
+    const finalDraft: CertificateDraftData = {
+      ...params.draftData,
+      cadetNumber: params.draftData.cadetNumber?.trim() || "N/A",
+      cadetRank: params.draftData.cadetRank?.trim() || "Cadet",
+      serialNumber,
+      issueDate: params.draftData.issueDate || nowIso.slice(0, 10),
+    };
+    if (!finalDraft.certificateBody.trim()) {
+      finalDraft.certificateBody = renderCertificateBodyTemplate(
+        DEFAULT_CERTIFICATE_TEMPLATE.bodyTemplate,
+        finalDraft
+      );
+    }
+    const actorUid = session?.uid || session?.id || auth.currentUser?.uid || "admin";
+    const actorName = session?.name || session?.email || "Administrator";
+    const appDoc: CertificateApplication = stripUndefined({
+      id: appId,
+      ownerUid: targetUserId,
+      userId: targetUserId,
+      permanentUserId:
+        params.profileHints?.permanentUserId || derivePermanentUserId(targetUserId),
+      cadetProfileId: params.profileHints?.cadetProfileId || targetUserId,
+      cadetNumber: finalDraft.cadetNumber,
+      status: "Issued",
+      certificateType: finalDraft.certificateType,
+      purpose: finalDraft.certificatePurpose,
+      additionalNotes: finalDraft.additionalNotes,
+      originalProfileRank: params.profileHints?.currentRank || finalDraft.cadetRank || "Cadet",
+      rankScope: params.rankScope,
+      permanentRankApplied: false,
+      draftData: finalDraft,
+      missingRequiredFields: computeMissingCertificateFields(finalDraft),
+      adminReviewNotes: params.adminReviewNotes || "Directly generated by Administrator.",
+      submittedByUid: actorUid,
+      submittedByName: finalDraft.cadetNameEnglish,
+      submittedAt: nowIso,
+      approvedByUid: actorUid,
+      approvedByName: actorName,
+      approvedAt: nowIso,
+      issuedCertificateId: certificateId,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const issuedDoc: IssuedCertificate = stripUndefined({
+      id: certificateId,
+      certificateId,
+      serialNumber,
+      applicationId: appId,
+      ownerUid: targetUserId,
+      userId: targetUserId,
+      permanentUserId: appDoc.permanentUserId,
+      cadetProfileId: appDoc.cadetProfileId,
+      cadetNumber: finalDraft.cadetNumber,
+      certificateType: finalDraft.certificateType,
+      status: "Issued",
+      revisionNumber: 1,
+      issueDate: finalDraft.issueDate,
+      issuedAt: nowIso,
+      issuedByUid: actorUid,
+      issuedByName: actorName,
+      pdfFileName: `${certificateId}.pdf`,
+      verificationUrl: `/verify-certificate/${certificateId}`,
+      certificateDataSnapshot: finalDraft,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const pubDoc = buildPublicVerificationFromIssued(issuedDoc);
+    const auditEntry: CertificateAuditEntry = {
+      id: makeLocalId("caud"),
+      action: "CERTIFICATE_APPROVED_AND_ISSUED",
+      actorUid,
+      actorName,
+      actorRole: session?.role || "admin",
+      targetType: "certificate",
+      targetId: certificateId,
+      userId: targetUserId,
+      cadetNumber: finalDraft.cadetNumber,
+      summary: `Directly generated & issued Certificate ${serialNumber} for ${finalDraft.cadetNameEnglish}.`,
+      timestamp: nowIso,
+    };
+
+    await syncIssuedRecordsToFirestore({
+      application: appDoc,
+      issuedCertificate: issuedDoc,
+      publicVerification: pubDoc,
+      auditEntry,
+    });
+    return { application: appDoc, issuedCertificate: issuedDoc, publicVerification: pubDoc };
   }
 
-  return {
-    application: data.application,
-    issuedCertificate: data.issuedCertificate,
-    publicVerification: data.publicVerification,
-  };
+  throw new Error("Failed to generate certificate");
 }
 
 export async function adminUploadIssuedCertificatePdf(
@@ -571,6 +1045,7 @@ export async function adminReissueCertificate(params: {
   draftData: CertificateDraftData;
   rankScope: RankUpdateScope;
   pdfDataUri?: string;
+  certificateFallback?: IssuedCertificate;
 }): Promise<{ issuedCertificate: IssuedCertificate }> {
   const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
   const res = await apiFetch(
@@ -581,24 +1056,97 @@ export async function adminReissueCertificate(params: {
       credentials: "include",
       body: JSON.stringify(params),
     }
-  );
-  const data = isJsonResponse(res) ? await res.json().catch(() => ({})) : {};
-  if (!res.ok) {
-    throw new Error(data?.error || "Failed to reissue certificate");
+  ).catch(() => null);
+
+  if (res && res.ok && isJsonResponse(res)) {
+    const data = await res.json();
+    if (data.issuedCertificate) {
+      await syncIssuedRecordsToFirestore({
+        issuedCertificate: data.issuedCertificate,
+      });
+    }
+    return { issuedCertificate: data.issuedCertificate };
   }
-  if (hasLiveFirebaseUser() && data.issuedCertificate) {
-    setDoc(
-      doc(db, "issued_certificates", data.issuedCertificate.certificateId),
-      data.issuedCertificate,
-      { merge: true }
-    ).catch(() => undefined);
+
+  if (res && isJsonResponse(res)) {
+    const canFallback = hasLiveFirebaseUser() && (res.status === 401 || res.status === 404);
+    if (!canFallback) {
+      const err = await res.json().catch(() => null);
+      throw new Error(err?.error || "Failed to reissue certificate");
+    }
   }
-  return { issuedCertificate: data.issuedCertificate };
+
+  if (hasLiveFirebaseUser() && params.certificateFallback) {
+    const prev = params.certificateFallback;
+    const session = getSession();
+    const nowIso = new Date().toISOString();
+    const year = new Date().getFullYear();
+    const nextRev = (prev.revisionNumber || 1) + 1;
+    const nextCertId =
+      params.newCertificateId ||
+      `CERT-${year}-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
+    const nextSerial = `${prev.serialNumber.replace(/-R\d+$/i, "")}-R${nextRev}`;
+    const nextSnapshot: CertificateDraftData = {
+      ...params.draftData,
+      cadetNumber: params.draftData.cadetNumber?.trim() || "N/A",
+      cadetRank: params.draftData.cadetRank?.trim() || "Cadet",
+      serialNumber: nextSerial,
+      issueDate: params.draftData.issueDate || nowIso.slice(0, 10),
+    };
+    const actorUid = session?.uid || session?.id || auth.currentUser?.uid || "admin";
+    const actorName = session?.name || session?.email || "Administrator";
+    const reissued: IssuedCertificate = stripUndefined({
+      ...prev,
+      id: nextCertId,
+      certificateId: nextCertId,
+      serialNumber: nextSerial,
+      cadetNumber: nextSnapshot.cadetNumber,
+      status: "Issued",
+      revisionNumber: nextRev,
+      supersedesCertificateId: prev.certificateId,
+      supersededByCertificateId: undefined,
+      reissueReason: params.reissueReason || "Official Administrative Revision",
+      issueDate: nextSnapshot.issueDate,
+      issuedAt: nowIso,
+      issuedByUid: actorUid,
+      issuedByName: actorName,
+      pdfFileName: `${nextCertId}.pdf`,
+      verificationUrl: `/verify-certificate/${nextCertId}`,
+      certificateDataSnapshot: nextSnapshot,
+      revokedAt: undefined,
+      revokedByUid: undefined,
+      revokedByName: undefined,
+      revocationReason: undefined,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const auditEntry: CertificateAuditEntry = {
+      id: makeLocalId("caud"),
+      action: "CERTIFICATE_REISSUED",
+      actorUid,
+      actorName,
+      actorRole: session?.role || "admin",
+      targetType: "certificate",
+      targetId: nextCertId,
+      userId: prev.userId,
+      cadetNumber: nextSnapshot.cadetNumber,
+      summary: `Reissued ${prev.serialNumber} as Rev ${nextRev} (${nextSerial}).`,
+      timestamp: nowIso,
+    };
+    await syncIssuedRecordsToFirestore({
+      issuedCertificate: reissued,
+      auditEntry,
+    });
+    return { issuedCertificate: reissued };
+  }
+
+  throw new Error("Failed to reissue certificate");
 }
 
 export async function adminRevokeCertificate(params: {
   certificateId: string;
   reason: string;
+  certificateFallback?: IssuedCertificate;
 }): Promise<IssuedCertificate> {
   const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
   const res = await apiFetch(
@@ -607,20 +1155,66 @@ export async function adminRevokeCertificate(params: {
       method: "POST",
       headers,
       credentials: "include",
-      body: JSON.stringify({ reason: params.reason }),
+      body: JSON.stringify({
+        reason: params.reason,
+        certificateFallback: params.certificateFallback,
+      }),
     }
-  );
-  const data = isJsonResponse(res) ? await res.json().catch(() => ({})) : {};
-  if (!res.ok) {
-    throw new Error(data?.error || "Failed to revoke certificate");
+  ).catch(() => null);
+
+  if (res && res.ok && isJsonResponse(res)) {
+    const data = await res.json();
+    if (data.issuedCertificate) {
+      await syncIssuedRecordsToFirestore({
+        issuedCertificate: data.issuedCertificate,
+      });
+    }
+    return data.issuedCertificate;
   }
-  if (hasLiveFirebaseUser() && data.issuedCertificate) {
-    const c = data.issuedCertificate as IssuedCertificate;
-    setDoc(doc(db, "issued_certificates", c.certificateId), c, { merge: true }).catch(
-      () => undefined
-    );
+
+  if (res && isJsonResponse(res)) {
+    const canFallback = hasLiveFirebaseUser() && (res.status === 401 || res.status === 404);
+    if (!canFallback) {
+      const err = await res.json().catch(() => null);
+      throw new Error(err?.error || "Failed to revoke certificate");
+    }
   }
-  return data.issuedCertificate;
+
+  if (hasLiveFirebaseUser() && params.certificateFallback) {
+    const session = getSession();
+    const nowIso = new Date().toISOString();
+    const actorUid = session?.uid || session?.id || auth.currentUser?.uid || "admin";
+    const actorName = session?.name || session?.email || "Administrator";
+    const updated: IssuedCertificate = stripUndefined({
+      ...params.certificateFallback,
+      status: "Revoked",
+      revokedAt: nowIso,
+      revokedByUid: actorUid,
+      revokedByName: actorName,
+      revocationReason: params.reason || "Revoked by platoon administration",
+      updatedAt: nowIso,
+    });
+    const auditEntry: CertificateAuditEntry = {
+      id: makeLocalId("caud"),
+      action: "CERTIFICATE_REVOKED",
+      actorUid,
+      actorName,
+      actorRole: session?.role || "admin",
+      targetType: "certificate",
+      targetId: updated.certificateId,
+      userId: updated.userId,
+      cadetNumber: updated.cadetNumber,
+      summary: `Revoked Certificate ${updated.serialNumber}. Reason: ${updated.revocationReason}`,
+      timestamp: nowIso,
+    };
+    await syncIssuedRecordsToFirestore({
+      issuedCertificate: updated,
+      auditEntry,
+    });
+    return updated;
+  }
+
+  throw new Error("Failed to revoke certificate");
 }
 
 export async function adminUpdateCertificateTemplate(
@@ -638,9 +1232,11 @@ export async function adminUpdateCertificateTemplate(
     throw new Error(data?.error || "Failed to save certificate template");
   }
   if (hasLiveFirebaseUser() && data.template) {
-    setDoc(doc(db, "certificate_templates", data.template.id), data.template, {
-      merge: true,
-    }).catch(() => undefined);
+    setDoc(
+      doc(db, "certificate_templates", data.template.id),
+      stripUndefined(data.template),
+      { merge: true }
+    ).catch(() => undefined);
   }
   return data.template;
 }
@@ -682,10 +1278,6 @@ export async function verifyPublicCertificate(
       if (data?.found && data?.verification) {
         return { found: true, verification: data.verification };
       }
-    }
-    if (res.status === 404 && isJsonResponse(res)) {
-      const data = await res.json().catch(() => ({}));
-      return { found: false, error: data?.error || "No matching certificate found." };
     }
   } catch {
     // Fallback to direct Firestore non-PII doc lookup by ID or uppercase serial

@@ -11,10 +11,16 @@ import { resolveMediaUrl } from "../lib/api";
 interface MediaItem {
   id: string;
   url: string;
+  imageUrl?: string;
   title: string;
-  category: "Parade" | "Training" | "Social" | "Ceremony" | "Cadets";
+  description?: string;
+  category: string;
   tags: string[];
   date: string;
+  eventDate?: string;
+  altText?: string;
+  displayOrder?: number;
+  visibility?: "Public" | "Private";
   location: string;
 }
 
@@ -140,7 +146,14 @@ export function Gallery() {
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedImage, setSelectedImage] = useState<number | null>(null);
 
-  const galleryItems = cms.gallery.length > 0 ? cms.gallery : AUTHENTIC_MEDIA;
+  const rawItems: MediaItem[] = cms.gallery.length > 0 ? cms.gallery : AUTHENTIC_MEDIA;
+  const galleryItems = rawItems
+    .filter((item) => item.visibility !== "Private")
+    .sort((a, b) => {
+      const oa = typeof a.displayOrder === "number" ? a.displayOrder : Number.MAX_SAFE_INTEGER;
+      const ob = typeof b.displayOrder === "number" ? b.displayOrder : Number.MAX_SAFE_INTEGER;
+      return oa - ob;
+    });
 
   const filteredItems = galleryItems.filter((item) => {
     const matchesCategory = filter === "All" || item.category === filter;
@@ -148,11 +161,24 @@ export function Gallery() {
     const matchesSearch =
       !term ||
       item.title.toLowerCase().includes(term) ||
+      (item.description && item.description.toLowerCase().includes(term)) ||
+      (item.category && item.category.toLowerCase().includes(term)) ||
+      (item.altText && item.altText.toLowerCase().includes(term)) ||
       (item.tags && item.tags.some((t) => t.toLowerCase().includes(term)));
     return matchesCategory && matchesSearch;
   });
 
-  const categories = ["All", "Parade", "Training", "Cadets", "Social", "Ceremony"];
+  const categories = Array.from(
+    new Set([
+      "All",
+      "Parade",
+      "Training",
+      "Cadets",
+      "Social",
+      "Ceremony",
+      ...galleryItems.map((g) => g.category).filter(Boolean),
+    ])
+  );
 
   const handleNext = () => {
     if (selectedImage !== null && filteredItems.length > 0) {
@@ -253,8 +279,8 @@ export function Gallery() {
                 className="group relative text-left bg-[#061830] rounded-xl overflow-hidden border border-white/10 hover:border-[#C5A059]/60 transition-colors shadow-xl cursor-pointer aspect-[4/3] flex flex-col"
               >
                 <img
-                  src={resolveMediaUrl(item.url || "/assets/aistudio/dddf__1__7ebcab35.jpg")}
-                  alt={item.title || "Gallery image"}
+                  src={resolveMediaUrl(item.imageUrl || item.url || "/assets/aistudio/dddf__1__7ebcab35.jpg")}
+                  alt={item.altText || item.title || "Gallery image"}
                   referrerPolicy="no-referrer"
                   className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
                   onError={(e) => {
@@ -278,7 +304,7 @@ export function Gallery() {
                   </h3>
                   <div className="flex items-center justify-between text-[11px] text-slate-300">
                     <span className="line-clamp-1">{item.location}</span>
-                    <span className="font-mono tabular-nums shrink-0">{item.date}</span>
+                    <span className="font-mono tabular-nums shrink-0">{item.eventDate || item.date}</span>
                   </div>
                 </div>
               </motion.button>
@@ -310,7 +336,7 @@ export function Gallery() {
                   </span>
                   <div className="flex items-center gap-3">
                     <a
-                      href={resolveMediaUrl(filteredItems[selectedImage].url)}
+                      href={resolveMediaUrl(filteredItems[selectedImage].imageUrl || filteredItems[selectedImage].url)}
                       download
                       className="p-2 rounded-lg bg-white/10 hover:bg-white/20 transition-colors"
                       aria-label="ছবি ডাউনলোড করুন"
@@ -330,8 +356,8 @@ export function Gallery() {
 
                 <div className="relative rounded-2xl overflow-hidden bg-[#020B18] flex items-center justify-center max-h-[70vh] border border-white/15">
                   <img
-                    src={resolveMediaUrl(filteredItems[selectedImage]?.url || "/assets/aistudio/dddf__1__7ebcab35.jpg")}
-                    alt={filteredItems[selectedImage]?.title || "Gallery photo"}
+                    src={resolveMediaUrl(filteredItems[selectedImage]?.imageUrl || filteredItems[selectedImage]?.url || "/assets/aistudio/dddf__1__7ebcab35.jpg")}
+                    alt={filteredItems[selectedImage]?.altText || filteredItems[selectedImage]?.title || "Gallery photo"}
                     referrerPolicy="no-referrer"
                     className="max-h-[70vh] w-auto max-w-full object-contain"
                     onError={(e) => {
@@ -361,10 +387,15 @@ export function Gallery() {
                   <h4 className="text-sm font-bold text-white">
                     {filteredItems[selectedImage].title}
                   </h4>
+                  {filteredItems[selectedImage].description && (
+                    <p className="text-xs text-slate-300 leading-relaxed">
+                      {filteredItems[selectedImage].description}
+                    </p>
+                  )}
                   <div className="flex flex-wrap items-center gap-3 text-xs text-slate-300 pt-1">
                     <span>
                       {filteredItems[selectedImage].category} · {filteredItems[selectedImage].location} ·{" "}
-                      <span className="font-mono tabular-nums">{filteredItems[selectedImage].date}</span>
+                      <span className="font-mono tabular-nums">{filteredItems[selectedImage].eventDate || filteredItems[selectedImage].date}</span>
                     </span>
                   </div>
                 </div>

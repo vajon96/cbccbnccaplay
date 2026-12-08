@@ -6,6 +6,7 @@ import {
   DEFAULT_COLLEGE_LOGO_PATH,
   formatSignatoryHeading,
 } from "../../lib/certificateTemplates";
+import { resolveMediaUrl } from "../../lib/api";
 import type { CertificateDraftData, CertificateTemplate } from "../../types/certificate";
 
 export interface CertificateRendererProps {
@@ -33,8 +34,14 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
     const headerDividerColor = template?.headerDividerColor || "#15803D";
     const titleUnderlineColor = template?.titleUnderlineColor || "#1D4ED8";
 
-    const collegeLogo = draft.collegeLogoUrl || template?.collegeLogoUrl || DEFAULT_COLLEGE_LOGO_PATH;
-    const bnccLogo = draft.bnccLogoUrl || template?.bnccLogoUrl || DEFAULT_BNCC_LOGO_PATH;
+    const collegeLogo = resolveMediaUrl(
+      draft.collegeLogoUrl || template?.collegeLogoUrl || DEFAULT_COLLEGE_LOGO_PATH
+    );
+    const bnccLogo = resolveMediaUrl(
+      draft.bnccLogoUrl || template?.bnccLogoUrl || DEFAULT_BNCC_LOGO_PATH
+    );
+    const cadetPhotoSrc = resolveMediaUrl(draft.cadetPhotoUrl);
+    const signatureSrc = resolveMediaUrl(draft.authorizedSignatureUrl);
 
     const mainHeading =
       draft.headerMainHeading || template?.headerMainHeading || "BANGLADESH NATIONAL CADET CORPS";
@@ -162,7 +169,6 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
                 <img
                   src={bnccLogo}
                   alt=""
-                  crossOrigin="anonymous"
                   style={{ width: "330px", height: "330px", objectFit: "contain" }}
                 />
               </div>
@@ -222,7 +228,6 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
                     <img
                       src={collegeLogo}
                       alt="Cox's Bazar City College Official Logo"
-                      crossOrigin="anonymous"
                       style={{
                         maxWidth: "88px",
                         maxHeight: "88px",
@@ -285,7 +290,6 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
                     <img
                       src={bnccLogo}
                       alt="Bangladesh National Cadet Corps Official Logo"
-                      crossOrigin="anonymous"
                       style={{
                         maxWidth: "88px",
                         maxHeight: "88px",
@@ -394,11 +398,10 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
                       overflow: "hidden",
                     }}
                   >
-                    {draft.cadetPhotoUrl ? (
+                    {cadetPhotoSrc ? (
                       <img
-                        src={draft.cadetPhotoUrl}
+                        src={cadetPhotoSrc}
                         alt={draft.cadetNameEnglish || "Cadet Photograph"}
-                        crossOrigin="anonymous"
                         style={{
                           width: "100%",
                           height: "100%",
@@ -579,11 +582,10 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
                       paddingBottom: "3px",
                     }}
                   >
-                    {draft.authorizedSignatureUrl && (
+                    {signatureSrc && (
                       <img
-                        src={draft.authorizedSignatureUrl}
+                        src={signatureSrc}
                         alt="Authorized Signature"
-                        crossOrigin="anonymous"
                         style={{
                           maxHeight: "40px",
                           maxWidth: "180px",

@@ -22,6 +22,7 @@ import {
   normalizeSubmittedPhotoUrl,
 } from "../../services/centralCadetService";
 import { CadetPhotoExcelModal, downloadSampleCadetPhotoExcel } from "./CadetPhotoExcelModal";
+import { CMSGalleryManagementPanel } from "./CMSGalleryManagementPanel";
 import { loadLocalCadetStore } from "../../services/cadetLocalStore";
 import { resolveMediaUrl } from "../../lib/api";
 import { 
@@ -30,7 +31,6 @@ import {
   CMSInchargeRecord, 
   CMSNoticeItem, 
   CMSActivityItem, 
-  CMSGalleryMediaItem, 
   CMSSectionConfig, 
   CMSSiteSettings 
 } from "../../types/cms";
@@ -2946,181 +2946,7 @@ function CMSActivitiesTab({ showNotification }: { showNotification: (msg: string
 // 8. GALLERY TAB
 // ==========================================
 function CMSGalleryTab({ showNotification }: { showNotification: (msg: string, type?: "success" | "error" | "info") => void }) {
-  const cms = useCMS();
-  const [editingImage, setEditingImage] = useState<CMSGalleryMediaItem | null>(null);
-
-  const handleAddNew = () => {
-    const newItem: CMSGalleryMediaItem = {
-      id: `g-${Date.now()}`,
-      url: "/assets/aistudio/dddf__1__7ebcab35.jpg",
-      title: "নতুন আলোকচিত্র",
-      category: "Parade",
-      tags: ["BNCC", "Parade"],
-      date: "২০২৬",
-      location: "কক্সবাজার সিটি কলেজ",
-      isFeatured: true
-    };
-    setEditingImage(newItem);
-  };
-
-  const handleSaveImage = async () => {
-    if (!editingImage || !editingImage.url.trim()) return;
-    try {
-      await cms.saveGalleryItem(editingImage);
-      showNotification("গ্যালারি ছবি সংরক্ষিত হয়েছে!");
-      setEditingImage(null);
-    } catch (e) {
-      showNotification("ছবি সংরক্ষণ ব্যর্থ হয়েছে", "error");
-    }
-  };
-
-  const handleDeleteImage = async (id: string) => {
-    if (confirm("আপনি কি এই ছবিটি গ্যালারি থেকে মুছে ফেলতে চান?")) {
-      await cms.deleteGalleryItem(id);
-      showNotification("ছবিটি মুছে ফেলা হয়েছে");
-    }
-  };
-
-  return (
-    <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="text-lg font-bold text-white flex items-center gap-2">
-            <ImageIcon size={20} className="text-amber-400" />
-            <span>মিডিয়া ও ফটো গ্যালারি ম্যানেজমেন্ট</span>
-          </h2>
-          <p className="text-xs text-slate-400">
-            প্যারেড, ক্যাম্প ও অনুষ্ঠানের আসল ছবি আপলোড ও ম্যানেজ করুন।
-          </p>
-        </div>
-
-        <button
-          onClick={handleAddNew}
-          className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-amber-400/20 cursor-pointer"
-        >
-          <Plus size={15} />
-          <span>নতুন ছবি যোগ করুন</span>
-        </button>
-      </div>
-
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-4">
-        {cms.gallery.map((g) => (
-          <div
-            key={g.id}
-            className="rounded-2xl bg-slate-950 border border-slate-800 overflow-hidden hover:border-slate-700 transition-all flex flex-col justify-between"
-          >
-            <div className="relative aspect-video bg-slate-900">
-              <img
-                src={resolveMediaUrl(g.url || "/assets/aistudio/dddf__1__7ebcab35.jpg")}
-                alt={g.title || "Gallery image"}
-                className="w-full h-full object-cover"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src = resolveMediaUrl("/assets/aistudio/dddf__1__7ebcab35.jpg");
-                }}
-              />
-              <span className="absolute top-2 left-2 px-2 py-0.5 rounded text-[9px] font-bold bg-slate-950/80 text-amber-300">
-                {g.category}
-              </span>
-            </div>
-
-            <div className="p-3 space-y-1">
-              <h4 className="text-xs font-bold text-white line-clamp-1">{g.title}</h4>
-              <p className="text-[10px] text-slate-500">{g.date} • {g.location}</p>
-            </div>
-
-            <div className="p-3 pt-0 flex justify-end gap-1.5 border-t border-slate-900">
-              <button
-                onClick={() => setEditingImage({ ...g })}
-                className="p-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs"
-              >
-                <Edit3 size={13} />
-              </button>
-              <button
-                onClick={() => handleDeleteImage(g.id)}
-                className="p-1.5 text-rose-400 hover:bg-rose-950/60 rounded-lg text-xs"
-              >
-                <Trash2 size={13} />
-              </button>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Edit Gallery Modal */}
-      <AnimatePresence>
-        {editingImage && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-slate-900 border border-slate-700 rounded-3xl max-w-md w-full overflow-hidden shadow-2xl p-6 space-y-4"
-            >
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <h3 className="text-base font-bold text-white">ছবি তথ্য সম্পাদনা</h3>
-                <button onClick={() => setEditingImage(null)} className="text-slate-400 hover:text-white">
-                  <X size={18} />
-                </button>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div>
-                  <label className="block text-slate-300 font-bold mb-1">ছবির শিরোনাম</label>
-                  <input
-                    type="text"
-                    value={editingImage.title}
-                    onChange={(e) => setEditingImage({ ...editingImage, title: e.target.value })}
-                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-300 font-bold mb-1">ইমেজ URL</label>
-                  <input
-                    type="text"
-                    value={editingImage.url}
-                    onChange={(e) => setEditingImage({ ...editingImage, url: e.target.value })}
-                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-mono text-[11px]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block text-slate-300 font-bold mb-1">ক্যাটাগরি</label>
-                  <select
-                    value={editingImage.category}
-                    onChange={(e) => setEditingImage({ ...editingImage, category: e.target.value as any })}
-                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white"
-                  >
-                    <option value="Parade">Parade</option>
-                    <option value="Training">Training</option>
-                    <option value="Social">Social</option>
-                    <option value="Ceremony">Ceremony</option>
-                    <option value="Cadets">Cadets</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
-                <button
-                  onClick={() => setEditingImage(null)}
-                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold"
-                >
-                  বাতিল
-                </button>
-                <button
-                  onClick={handleSaveImage}
-                  className="px-5 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-amber-400/20"
-                >
-                  <Save size={14} />
-                  <span>সংরক্ষণ করুন</span>
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
-    </div>
-  );
+  return <CMSGalleryManagementPanel showNotification={showNotification} />;
 }
 
 // ==========================================

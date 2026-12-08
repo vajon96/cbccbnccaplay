@@ -12,6 +12,8 @@ import {
   getDocs, 
   deleteDoc, 
   writeBatch,
+  query,
+  where,
   reportFirestoreListenerError,
   OperationType
 } from "../firebase";
@@ -78,6 +80,8 @@ export class CMSService {
   private static syncListener: ((error: string | null) => void) | null = null;
   private static serverStateCache: { data: ServerCmsState; fetchedAt: number } | null = null;
   private static serverStatePromise: Promise<ServerCmsState> | null = null;
+  private static slicePromises = new Map<string, Promise<unknown>>();
+  private static sliceCache = new Map<string, { value: unknown; fetchedAt: number }>();
 
   static setSyncListener(listener: ((error: string | null) => void) | null) {
     this.syncListener = listener;
@@ -104,6 +108,40 @@ export class CMSService {
 
   private static invalidateServerStateCache() {
     this.serverStateCache = null;
+  }
+
+  private static setCachedSlice<T>(key: string, value: T) {
+    this.sliceCache.set(key, { value, fetchedAt: Date.now() });
+  }
+
+  private static invalidateSliceCache(key?: string) {
+    if (key) {
+      this.sliceCache.delete(key);
+    } else {
+      this.sliceCache.clear();
+    }
+  }
+
+  private static async dedupeRead<T>(key: string, loader: () => Promise<T>): Promise<T> {
+    const now = Date.now();
+    const cached = this.sliceCache.get(key);
+    if (cached && now - cached.fetchedAt < 2500) {
+      return cached.value as T;
+    }
+    const existing = this.slicePromises.get(key);
+    if (existing) {
+      return existing as Promise<T>;
+    }
+    const promise = loader()
+      .then((result) => {
+        this.setCachedSlice(key, result);
+        return result;
+      })
+      .finally(() => {
+        this.slicePromises.delete(key);
+      });
+    this.slicePromises.set(key, promise);
+    return promise;
   }
 
   private static async fetchServerCmsState(): Promise<ServerCmsState> {
@@ -192,48 +230,49 @@ export class CMSService {
     }
   }
 
-  // 1. Settings (reads server store, system_settings/portal_config, and cms_settings/global_config)
+  // 1. Settings (reads server store first, then falls back to system_settings/cms_settings)
   static async getSettings(): Promise<CMSSiteSettings> {
-    let serverSettings: Partial<CMSSiteSettings> | undefined;
-    let firestoreSettings: Partial<CMSSiteSettings> | undefined;
-
-    const [serverRes, sysRes, cmsRes] = await Promise.allSettled([
-      this.fetchServerCmsState(),
-      getDocs(collection(db, "system_settings")),
-      getDocs(collection(db, "cms_settings")),
-    ]);
-
-    if (serverRes.status === "fulfilled" && serverRes.value?.settings) {
-      serverSettings = serverRes.value.settings;
-    }
-
-    if (sysRes.status === "fulfilled" && !sysRes.value.empty) {
-      firestoreSettings = sysRes.value.docs[0].data() as Partial<CMSSiteSettings>;
-    } else if (cmsRes.status === "fulfilled" && !cmsRes.value.empty) {
-      firestoreSettings = cmsRes.value.docs[0].data() as Partial<CMSSiteSettings>;
-    }
-
-    const serverHasKeys = Boolean(serverSettings && Object.keys(serverSettings).length > 0);
-    if (serverHasKeys || firestoreSettings) {
-      const serverTs = Date.parse(String(serverSettings?.lastUpdated || "")) || 0;
-      const firestoreTs = Date.parse(String(firestoreSettings?.lastUpdated || "")) || 0;
-      const merged: CMSSiteSettings =
-        serverHasKeys && (!firestoreSettings || serverTs >= firestoreTs)
-          ? { ...DEFAULT_CMS_SETTINGS, ...(firestoreSettings || {}), ...serverSettings }
-          : { ...DEFAULT_CMS_SETTINGS, ...(serverSettings || {}), ...(firestoreSettings || {}) };
-      localStorage.setItem(LS_SETTINGS_KEY, JSON.stringify(merged));
-      return merged;
-    }
-
-    const cached = localStorage.getItem(LS_SETTINGS_KEY);
-    if (cached) {
-      try {
-        return { ...DEFAULT_CMS_SETTINGS, ...JSON.parse(cached) };
-      } catch (err) {
-        console.error(err);
+    return this.dedupeRead("settings", async () => {
+      const serverState = await this.fetchServerCmsState();
+      const serverSettings = serverState?.settings;
+      const serverHasKeys = Boolean(serverSettings && Object.keys(serverSettings).length > 0);
+      if (serverHasKeys) {
+        const merged: CMSSiteSettings = { ...DEFAULT_CMS_SETTINGS, ...serverSettings };
+        localStorage.setItem(LS_SETTINGS_KEY, JSON.stringify(merged));
+        return merged;
       }
-    }
-    return DEFAULT_CMS_SETTINGS;
+
+      let firestoreSettings: Partial<CMSSiteSettings> | undefined;
+      try {
+        const sysSnap = await getDocs(collection(db, "system_settings"));
+        if (!sysSnap.empty) {
+          firestoreSettings = sysSnap.docs[0].data() as Partial<CMSSiteSettings>;
+        } else {
+          const cmsSnap = await getDocs(collection(db, "cms_settings"));
+          if (!cmsSnap.empty) {
+            firestoreSettings = cmsSnap.docs[0].data() as Partial<CMSSiteSettings>;
+          }
+        }
+      } catch (err) {
+        console.warn("CMS settings Firestore fallback failed:", err);
+      }
+
+      if (firestoreSettings) {
+        const merged: CMSSiteSettings = { ...DEFAULT_CMS_SETTINGS, ...firestoreSettings };
+        localStorage.setItem(LS_SETTINGS_KEY, JSON.stringify(merged));
+        return merged;
+      }
+
+      const cached = localStorage.getItem(LS_SETTINGS_KEY);
+      if (cached) {
+        try {
+          return { ...DEFAULT_CMS_SETTINGS, ...JSON.parse(cached) };
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      return DEFAULT_CMS_SETTINGS;
+    });
   }
 
   static async saveSettings(settings: CMSSiteSettings): Promise<void> {
@@ -242,6 +281,7 @@ export class CMSService {
       lastUpdated: new Date().toISOString()
     };
     localStorage.setItem(LS_SETTINGS_KEY, JSON.stringify(updated));
+    this.setCachedSlice("settings", updated);
     const serverOk = await this.syncSettingsToServer(updated);
 
     await this.commitFirestoreWrite("saveSettings", "system_settings/portal_config", serverOk, async () => {
@@ -254,43 +294,48 @@ export class CMSService {
 
   // 2. Universal Content Items
   static async getContentItems(): Promise<CMSContentItem[]> {
-    const [serverRes, fsRes] = await Promise.allSettled([
-      this.fetchServerCmsState(),
-      getDocs(collection(db, "cms_content")),
-    ]);
-
-    const serverItems =
-      serverRes.status === "fulfilled" && Array.isArray(serverRes.value?.contentItems)
-        ? serverRes.value.contentItems
-        : null;
-    const fsItems =
-      fsRes.status === "fulfilled" && !fsRes.value.empty
-        ? fsRes.value.docs.map(d => d.data() as CMSContentItem)
-        : null;
-
-    if (serverItems || fsItems) {
-      const map = new Map<string, CMSContentItem>();
-      DEFAULT_UNIVERSAL_TEXT_ITEMS.forEach(d => map.set(d.id, d));
-      (fsItems || []).forEach(it => map.set(it.id, it));
-      (serverItems || []).forEach(it => map.set(it.id, it));
-      const merged = Array.from(map.values());
-      localStorage.setItem(LS_CONTENT_KEY, JSON.stringify(merged));
-      return merged;
-    }
-
-    const cached = localStorage.getItem(LS_CONTENT_KEY);
-    if (cached) {
-      try {
-        const items = JSON.parse(cached) as CMSContentItem[];
+    return this.dedupeRead("contentItems", async () => {
+      const serverState = await this.fetchServerCmsState();
+      if (Array.isArray(serverState?.contentItems) && serverState.contentItems.length > 0) {
         const map = new Map<string, CMSContentItem>();
         DEFAULT_UNIVERSAL_TEXT_ITEMS.forEach(d => map.set(d.id, d));
-        items.forEach(it => map.set(it.id, it));
-        return Array.from(map.values());
-      } catch (err) {
-        console.error(err);
+        serverState.contentItems.forEach(it => map.set(it.id, it));
+        const merged = Array.from(map.values());
+        localStorage.setItem(LS_CONTENT_KEY, JSON.stringify(merged));
+        return merged;
       }
-    }
-    return DEFAULT_UNIVERSAL_TEXT_ITEMS;
+
+      try {
+        const fsSnap = await getDocs(collection(db, "cms_content"));
+        if (!fsSnap.empty) {
+          const map = new Map<string, CMSContentItem>();
+          DEFAULT_UNIVERSAL_TEXT_ITEMS.forEach(d => map.set(d.id, d));
+          fsSnap.docs.forEach(d => {
+            const it = d.data() as CMSContentItem;
+            map.set(it.id, it);
+          });
+          const merged = Array.from(map.values());
+          localStorage.setItem(LS_CONTENT_KEY, JSON.stringify(merged));
+          return merged;
+        }
+      } catch (err) {
+        console.warn("CMS content Firestore fallback failed:", err);
+      }
+
+      const cached = localStorage.getItem(LS_CONTENT_KEY);
+      if (cached) {
+        try {
+          const items = JSON.parse(cached) as CMSContentItem[];
+          const map = new Map<string, CMSContentItem>();
+          DEFAULT_UNIVERSAL_TEXT_ITEMS.forEach(d => map.set(d.id, d));
+          items.forEach(it => map.set(it.id, it));
+          return Array.from(map.values());
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      return DEFAULT_UNIVERSAL_TEXT_ITEMS;
+    });
   }
 
   static async saveContentItem(item: CMSContentItem): Promise<void> {
@@ -299,14 +344,16 @@ export class CMSService {
       lastModified: new Date().toISOString()
     };
     const current = await this.getContentItems();
-    const idx = current.findIndex(c => c.id === item.id);
+    const next = [...current];
+    const idx = next.findIndex(c => c.id === item.id);
     if (idx >= 0) {
-      current[idx] = updated;
+      next[idx] = updated;
     } else {
-      current.push(updated);
+      next.push(updated);
     }
-    localStorage.setItem(LS_CONTENT_KEY, JSON.stringify(current));
-    const serverOk = await this.syncSliceToServer({ contentItems: current });
+    localStorage.setItem(LS_CONTENT_KEY, JSON.stringify(next));
+    this.setCachedSlice("contentItems", next);
+    const serverOk = await this.syncSliceToServer({ contentItems: next });
 
     const safeId = sanitizeCmsDocId(item.id, "content");
     await this.commitFirestoreWrite("saveContentItem", `cms_content/${safeId}`, serverOk, async () => {
@@ -316,47 +363,54 @@ export class CMSService {
 
   // 3. Sections
   static async getSections(): Promise<CMSSectionConfig[]> {
-    const [serverRes, fsRes] = await Promise.allSettled([
-      this.fetchServerCmsState(),
-      getDocs(collection(db, "cms_sections")),
-    ]);
-
-    const serverSections =
-      serverRes.status === "fulfilled" && Array.isArray(serverRes.value?.sections)
-        ? serverRes.value.sections
-        : null;
-    const fsSections =
-      fsRes.status === "fulfilled" && !fsRes.value.empty
-        ? fsRes.value.docs.map(d => d.data() as CMSSectionConfig)
-        : null;
-
-    if (serverSections || fsSections) {
-      const map = new Map<string, CMSSectionConfig>();
-      DEFAULT_CMS_SECTIONS.forEach(s => map.set(s.id, s));
-      (fsSections || []).forEach(s => map.set(s.id, s));
-      (serverSections || []).forEach(s => map.set(s.id, s));
-      const list = Array.from(map.values()).sort((a, b) => a.order - b.order);
-      localStorage.setItem(LS_SECTIONS_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    const cached = localStorage.getItem(LS_SECTIONS_KEY);
-    if (cached) {
-      try {
-        return JSON.parse(cached);
-      } catch (err) {
-        console.error(err);
+    return this.dedupeRead("sections", async () => {
+      const serverState = await this.fetchServerCmsState();
+      if (Array.isArray(serverState?.sections) && serverState.sections.length > 0) {
+        const map = new Map<string, CMSSectionConfig>();
+        DEFAULT_CMS_SECTIONS.forEach(s => map.set(s.id, s));
+        serverState.sections.forEach(s => map.set(s.id, s));
+        const list = Array.from(map.values()).sort((a, b) => a.order - b.order);
+        localStorage.setItem(LS_SECTIONS_KEY, JSON.stringify(list));
+        return list;
       }
-    }
-    return DEFAULT_CMS_SECTIONS;
+
+      try {
+        const fsSnap = await getDocs(collection(db, "cms_sections"));
+        if (!fsSnap.empty) {
+          const map = new Map<string, CMSSectionConfig>();
+          DEFAULT_CMS_SECTIONS.forEach(s => map.set(s.id, s));
+          fsSnap.docs.forEach(d => {
+            const s = d.data() as CMSSectionConfig;
+            map.set(s.id, s);
+          });
+          const list = Array.from(map.values()).sort((a, b) => a.order - b.order);
+          localStorage.setItem(LS_SECTIONS_KEY, JSON.stringify(list));
+          return list;
+        }
+      } catch (err) {
+        console.warn("CMS sections Firestore fallback failed:", err);
+      }
+
+      const cached = localStorage.getItem(LS_SECTIONS_KEY);
+      if (cached) {
+        try {
+          return JSON.parse(cached);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      return DEFAULT_CMS_SECTIONS;
+    });
   }
 
   static async saveSection(section: CMSSectionConfig): Promise<void> {
-    const sections = await this.getSections();
+    const current = await this.getSections();
+    const sections = [...current];
     const idx = sections.findIndex(s => s.id === section.id);
     if (idx >= 0) sections[idx] = section;
     else sections.push(section);
     localStorage.setItem(LS_SECTIONS_KEY, JSON.stringify(sections));
+    this.setCachedSlice("sections", sections);
     const serverOk = await this.syncSliceToServer({ sections });
 
     const safeId = sanitizeCmsDocId(section.id, "section");
@@ -367,40 +421,44 @@ export class CMSService {
 
   // 4. Cadets
   static async getCadets(): Promise<CMSCadetProfile[]> {
-    const [serverRes, fsRes] = await Promise.allSettled([
-      this.fetchServerCmsState(),
-      getDocs(collection(db, "cms_cadets")),
-    ]);
-
-    if (serverRes.status === "fulfilled" && Array.isArray(serverRes.value?.cadets)) {
-      const list = serverRes.value.cadets;
-      localStorage.setItem(LS_CADETS_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    if (fsRes.status === "fulfilled" && !fsRes.value.empty) {
-      const items = fsRes.value.docs.map(d => d.data() as CMSCadetProfile);
-      const map = new Map<string, CMSCadetProfile>();
-      DEFAULT_CMS_CADETS.forEach(c => map.set(c.id, c));
-      items.forEach(c => map.set(c.id, c));
-      const list = Array.from(map.values());
-      localStorage.setItem(LS_CADETS_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    const cached = localStorage.getItem(LS_CADETS_KEY);
-    if (cached) {
-      try {
-        return JSON.parse(cached);
-      } catch (err) {
-        console.error(err);
+    return this.dedupeRead("cadets", async () => {
+      const serverState = await this.fetchServerCmsState();
+      if (Array.isArray(serverState?.cadets)) {
+        const list = serverState.cadets;
+        localStorage.setItem(LS_CADETS_KEY, JSON.stringify(list));
+        return list;
       }
-    }
-    return DEFAULT_CMS_CADETS;
+
+      try {
+        const fsSnap = await getDocs(collection(db, "cms_cadets"));
+        if (!fsSnap.empty) {
+          const items = fsSnap.docs.map(d => d.data() as CMSCadetProfile);
+          const map = new Map<string, CMSCadetProfile>();
+          DEFAULT_CMS_CADETS.forEach(c => map.set(c.id, c));
+          items.forEach(c => map.set(c.id, c));
+          const list = Array.from(map.values());
+          localStorage.setItem(LS_CADETS_KEY, JSON.stringify(list));
+          return list;
+        }
+      } catch (err) {
+        console.warn("CMS cadets Firestore fallback failed:", err);
+      }
+
+      const cached = localStorage.getItem(LS_CADETS_KEY);
+      if (cached) {
+        try {
+          return JSON.parse(cached);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      return DEFAULT_CMS_CADETS;
+    });
   }
 
   static async saveCadet(cadet: CMSCadetProfile): Promise<void> {
-    const cadets = await this.getCadets();
+    const current = await this.getCadets();
+    const cadets = [...current];
     const idx = cadets.findIndex(c => c.id === cadet.id);
     const updated = {
       ...cadet,
@@ -409,6 +467,7 @@ export class CMSService {
     if (idx >= 0) cadets[idx] = updated;
     else cadets.unshift(updated);
     localStorage.setItem(LS_CADETS_KEY, JSON.stringify(cadets));
+    this.setCachedSlice("cadets", cadets);
     const serverOk = await this.syncSliceToServer({ cadets });
 
     const safeId = sanitizeCmsDocId(cadet.id, "cadet");
@@ -421,6 +480,7 @@ export class CMSService {
     const cadets = await this.getCadets();
     const filtered = cadets.filter(c => c.id !== id);
     localStorage.setItem(LS_CADETS_KEY, JSON.stringify(filtered));
+    this.setCachedSlice("cadets", filtered);
     const serverOk = await this.syncSliceToServer({ cadets: filtered });
 
     const safeId = sanitizeCmsDocId(id, "cadet");
@@ -431,44 +491,49 @@ export class CMSService {
 
   // 5. In-charges & Commander
   static async getIncharges(): Promise<CMSInchargeRecord[]> {
-    const [serverRes, fsRes] = await Promise.allSettled([
-      this.fetchServerCmsState(),
-      getDocs(collection(db, "cms_incharges")),
-    ]);
-
-    if (serverRes.status === "fulfilled" && Array.isArray(serverRes.value?.incharges)) {
-      const list = [...serverRes.value.incharges].sort((a, b) => a.order - b.order);
-      localStorage.setItem(LS_INCHARGES_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    if (fsRes.status === "fulfilled" && !fsRes.value.empty) {
-      const items = fsRes.value.docs.map(d => d.data() as CMSInchargeRecord);
-      const map = new Map<string, CMSInchargeRecord>();
-      DEFAULT_CMS_INCHARGES.forEach(i => map.set(i.id, i));
-      items.forEach(i => map.set(i.id, i));
-      const list = Array.from(map.values()).sort((a, b) => a.order - b.order);
-      localStorage.setItem(LS_INCHARGES_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    const cached = localStorage.getItem(LS_INCHARGES_KEY);
-    if (cached) {
-      try {
-        return JSON.parse(cached);
-      } catch (err) {
-        console.error(err);
+    return this.dedupeRead("incharges", async () => {
+      const serverState = await this.fetchServerCmsState();
+      if (Array.isArray(serverState?.incharges)) {
+        const list = [...serverState.incharges].sort((a, b) => a.order - b.order);
+        localStorage.setItem(LS_INCHARGES_KEY, JSON.stringify(list));
+        return list;
       }
-    }
-    return DEFAULT_CMS_INCHARGES;
+
+      try {
+        const fsSnap = await getDocs(collection(db, "cms_incharges"));
+        if (!fsSnap.empty) {
+          const items = fsSnap.docs.map(d => d.data() as CMSInchargeRecord);
+          const map = new Map<string, CMSInchargeRecord>();
+          DEFAULT_CMS_INCHARGES.forEach(i => map.set(i.id, i));
+          items.forEach(i => map.set(i.id, i));
+          const list = Array.from(map.values()).sort((a, b) => a.order - b.order);
+          localStorage.setItem(LS_INCHARGES_KEY, JSON.stringify(list));
+          return list;
+        }
+      } catch (err) {
+        console.warn("CMS incharges Firestore fallback failed:", err);
+      }
+
+      const cached = localStorage.getItem(LS_INCHARGES_KEY);
+      if (cached) {
+        try {
+          return JSON.parse(cached);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      return DEFAULT_CMS_INCHARGES;
+    });
   }
 
   static async saveIncharge(incharge: CMSInchargeRecord): Promise<void> {
-    const list = await this.getIncharges();
+    const current = await this.getIncharges();
+    const list = [...current];
     const idx = list.findIndex(i => i.id === incharge.id);
     if (idx >= 0) list[idx] = incharge;
     else list.push(incharge);
     localStorage.setItem(LS_INCHARGES_KEY, JSON.stringify(list));
+    this.setCachedSlice("incharges", list);
     const serverOk = await this.syncSliceToServer({ incharges: list });
 
     const safeId = sanitizeCmsDocId(incharge.id, "incharge");
@@ -481,6 +546,7 @@ export class CMSService {
     const list = await this.getIncharges();
     const filtered = list.filter(i => i.id !== id);
     localStorage.setItem(LS_INCHARGES_KEY, JSON.stringify(filtered));
+    this.setCachedSlice("incharges", filtered);
     const serverOk = await this.syncSliceToServer({ incharges: filtered });
 
     const safeId = sanitizeCmsDocId(id, "incharge");
@@ -490,43 +556,48 @@ export class CMSService {
   }
 
   static async getCommander(): Promise<CMSCommanderProfile> {
-    const [serverRes, fsRes] = await Promise.allSettled([
-      this.fetchServerCmsState(),
-      getDocs(collection(db, "cms_commander")),
-    ]);
-
-    const serverCommander =
-      serverRes.status === "fulfilled" && serverRes.value?.commander
-        ? serverRes.value.commander
-        : undefined;
-    const fsCommander =
-      fsRes.status === "fulfilled" && !fsRes.value.empty
-        ? (fsRes.value.docs[0].data() as Partial<CMSCommanderProfile>)
-        : undefined;
-
-    if ((serverCommander && Object.keys(serverCommander).length > 0) || fsCommander) {
-      const merged: CMSCommanderProfile = {
-        ...DEFAULT_CMS_COMMANDER,
-        ...(fsCommander || {}),
-        ...(serverCommander || {}),
-      };
-      localStorage.setItem(LS_COMMANDER_KEY, JSON.stringify(merged));
-      return merged;
-    }
-
-    const cached = localStorage.getItem(LS_COMMANDER_KEY);
-    if (cached) {
-      try {
-        return { ...DEFAULT_CMS_COMMANDER, ...JSON.parse(cached) };
-      } catch (err) {
-        console.error(err);
+    return this.dedupeRead("commander", async () => {
+      const serverState = await this.fetchServerCmsState();
+      const serverCommander = serverState?.commander;
+      if (serverCommander && Object.keys(serverCommander).length > 0) {
+        const merged: CMSCommanderProfile = {
+          ...DEFAULT_CMS_COMMANDER,
+          ...serverCommander,
+        };
+        localStorage.setItem(LS_COMMANDER_KEY, JSON.stringify(merged));
+        return merged;
       }
-    }
-    return DEFAULT_CMS_COMMANDER;
+
+      try {
+        const fsSnap = await getDocs(collection(db, "cms_commander"));
+        if (!fsSnap.empty) {
+          const fsCommander = fsSnap.docs[0].data() as Partial<CMSCommanderProfile>;
+          const merged: CMSCommanderProfile = {
+            ...DEFAULT_CMS_COMMANDER,
+            ...fsCommander,
+          };
+          localStorage.setItem(LS_COMMANDER_KEY, JSON.stringify(merged));
+          return merged;
+        }
+      } catch (err) {
+        console.warn("CMS commander Firestore fallback failed:", err);
+      }
+
+      const cached = localStorage.getItem(LS_COMMANDER_KEY);
+      if (cached) {
+        try {
+          return { ...DEFAULT_CMS_COMMANDER, ...JSON.parse(cached) };
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      return DEFAULT_CMS_COMMANDER;
+    });
   }
 
   static async saveCommander(commander: CMSCommanderProfile): Promise<void> {
     localStorage.setItem(LS_COMMANDER_KEY, JSON.stringify(commander));
+    this.setCachedSlice("commander", commander);
     const serverOk = await this.syncSliceToServer({ commander });
 
     await this.commitFirestoreWrite("saveCommander", "cms_commander/commander_profile", serverOk, async () => {
@@ -536,44 +607,49 @@ export class CMSService {
 
   // 6. Notices
   static async getNotices(): Promise<CMSNoticeItem[]> {
-    const [serverRes, fsRes] = await Promise.allSettled([
-      this.fetchServerCmsState(),
-      getDocs(collection(db, "cms_notices")),
-    ]);
-
-    if (serverRes.status === "fulfilled" && Array.isArray(serverRes.value?.notices)) {
-      const list = serverRes.value.notices;
-      localStorage.setItem(LS_NOTICES_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    if (fsRes.status === "fulfilled" && !fsRes.value.empty) {
-      const items = fsRes.value.docs.map(d => d.data() as CMSNoticeItem);
-      const map = new Map<string, CMSNoticeItem>();
-      DEFAULT_CMS_NOTICES.forEach(n => map.set(n.id, n));
-      items.forEach(n => map.set(n.id, n));
-      const list = Array.from(map.values());
-      localStorage.setItem(LS_NOTICES_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    const cached = localStorage.getItem(LS_NOTICES_KEY);
-    if (cached) {
-      try {
-        return JSON.parse(cached);
-      } catch (err) {
-        console.error(err);
+    return this.dedupeRead("notices", async () => {
+      const serverState = await this.fetchServerCmsState();
+      if (Array.isArray(serverState?.notices)) {
+        const list = serverState.notices;
+        localStorage.setItem(LS_NOTICES_KEY, JSON.stringify(list));
+        return list;
       }
-    }
-    return DEFAULT_CMS_NOTICES;
+
+      try {
+        const fsSnap = await getDocs(collection(db, "cms_notices"));
+        if (!fsSnap.empty) {
+          const items = fsSnap.docs.map(d => d.data() as CMSNoticeItem);
+          const map = new Map<string, CMSNoticeItem>();
+          DEFAULT_CMS_NOTICES.forEach(n => map.set(n.id, n));
+          items.forEach(n => map.set(n.id, n));
+          const list = Array.from(map.values());
+          localStorage.setItem(LS_NOTICES_KEY, JSON.stringify(list));
+          return list;
+        }
+      } catch (err) {
+        console.warn("CMS notices Firestore fallback failed:", err);
+      }
+
+      const cached = localStorage.getItem(LS_NOTICES_KEY);
+      if (cached) {
+        try {
+          return JSON.parse(cached);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      return DEFAULT_CMS_NOTICES;
+    });
   }
 
   static async saveNotice(notice: CMSNoticeItem): Promise<void> {
-    const notices = await this.getNotices();
+    const current = await this.getNotices();
+    const notices = [...current];
     const idx = notices.findIndex(n => n.id === notice.id);
     if (idx >= 0) notices[idx] = notice;
     else notices.unshift(notice);
     localStorage.setItem(LS_NOTICES_KEY, JSON.stringify(notices));
+    this.setCachedSlice("notices", notices);
     const serverOk = await this.syncSliceToServer({ notices });
 
     const safeId = sanitizeCmsDocId(notice.id, "notice");
@@ -586,6 +662,7 @@ export class CMSService {
     const notices = await this.getNotices();
     const filtered = notices.filter(n => n.id !== id);
     localStorage.setItem(LS_NOTICES_KEY, JSON.stringify(filtered));
+    this.setCachedSlice("notices", filtered);
     const serverOk = await this.syncSliceToServer({ notices: filtered });
 
     const safeId = sanitizeCmsDocId(id, "notice");
@@ -596,44 +673,49 @@ export class CMSService {
 
   // 7. Activities
   static async getActivities(): Promise<CMSActivityItem[]> {
-    const [serverRes, fsRes] = await Promise.allSettled([
-      this.fetchServerCmsState(),
-      getDocs(collection(db, "cms_activities")),
-    ]);
-
-    if (serverRes.status === "fulfilled" && Array.isArray(serverRes.value?.activities)) {
-      const list = serverRes.value.activities;
-      localStorage.setItem(LS_ACTIVITIES_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    if (fsRes.status === "fulfilled" && !fsRes.value.empty) {
-      const items = fsRes.value.docs.map(d => d.data() as CMSActivityItem);
-      const map = new Map<string, CMSActivityItem>();
-      DEFAULT_CMS_ACTIVITIES.forEach(a => map.set(a.id, a));
-      items.forEach(a => map.set(a.id, a));
-      const list = Array.from(map.values());
-      localStorage.setItem(LS_ACTIVITIES_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    const cached = localStorage.getItem(LS_ACTIVITIES_KEY);
-    if (cached) {
-      try {
-        return JSON.parse(cached);
-      } catch (err) {
-        console.error(err);
+    return this.dedupeRead("activities", async () => {
+      const serverState = await this.fetchServerCmsState();
+      if (Array.isArray(serverState?.activities)) {
+        const list = serverState.activities;
+        localStorage.setItem(LS_ACTIVITIES_KEY, JSON.stringify(list));
+        return list;
       }
-    }
-    return DEFAULT_CMS_ACTIVITIES;
+
+      try {
+        const fsSnap = await getDocs(collection(db, "cms_activities"));
+        if (!fsSnap.empty) {
+          const items = fsSnap.docs.map(d => d.data() as CMSActivityItem);
+          const map = new Map<string, CMSActivityItem>();
+          DEFAULT_CMS_ACTIVITIES.forEach(a => map.set(a.id, a));
+          items.forEach(a => map.set(a.id, a));
+          const list = Array.from(map.values());
+          localStorage.setItem(LS_ACTIVITIES_KEY, JSON.stringify(list));
+          return list;
+        }
+      } catch (err) {
+        console.warn("CMS activities Firestore fallback failed:", err);
+      }
+
+      const cached = localStorage.getItem(LS_ACTIVITIES_KEY);
+      if (cached) {
+        try {
+          return JSON.parse(cached);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      return DEFAULT_CMS_ACTIVITIES;
+    });
   }
 
   static async saveActivity(activity: CMSActivityItem): Promise<void> {
-    const list = await this.getActivities();
+    const current = await this.getActivities();
+    const list = [...current];
     const idx = list.findIndex(a => a.id === activity.id);
     if (idx >= 0) list[idx] = activity;
     else list.push(activity);
     localStorage.setItem(LS_ACTIVITIES_KEY, JSON.stringify(list));
+    this.setCachedSlice("activities", list);
     const serverOk = await this.syncSliceToServer({ activities: list });
 
     const safeId = sanitizeCmsDocId(activity.id, "activity");
@@ -646,6 +728,7 @@ export class CMSService {
     const list = await this.getActivities();
     const filtered = list.filter(a => a.id !== id);
     localStorage.setItem(LS_ACTIVITIES_KEY, JSON.stringify(filtered));
+    this.setCachedSlice("activities", filtered);
     const serverOk = await this.syncSliceToServer({ activities: filtered });
 
     const safeId = sanitizeCmsDocId(id, "activity");
@@ -656,44 +739,54 @@ export class CMSService {
 
   // 8. Gallery
   static async getGallery(): Promise<CMSGalleryMediaItem[]> {
-    const [serverRes, fsRes] = await Promise.allSettled([
-      this.fetchServerCmsState(),
-      getDocs(collection(db, "cms_gallery")),
-    ]);
-
-    if (serverRes.status === "fulfilled" && Array.isArray(serverRes.value?.gallery)) {
-      const list = serverRes.value.gallery;
-      localStorage.setItem(LS_GALLERY_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    if (fsRes.status === "fulfilled" && !fsRes.value.empty) {
-      const items = fsRes.value.docs.map(d => d.data() as CMSGalleryMediaItem);
-      const map = new Map<string, CMSGalleryMediaItem>();
-      DEFAULT_CMS_GALLERY.forEach(g => map.set(g.id, g));
-      items.forEach(g => map.set(g.id, g));
-      const list = Array.from(map.values());
-      localStorage.setItem(LS_GALLERY_KEY, JSON.stringify(list));
-      return list;
-    }
-
-    const cached = localStorage.getItem(LS_GALLERY_KEY);
-    if (cached) {
-      try {
-        return JSON.parse(cached);
-      } catch (err) {
-        console.error(err);
+    const cacheKey = auth.currentUser ? "gallery_auth" : "gallery_public";
+    return this.dedupeRead(cacheKey, async () => {
+      const serverState = await this.fetchServerCmsState();
+      if (Array.isArray(serverState?.gallery)) {
+        const list = serverState.gallery;
+        localStorage.setItem(LS_GALLERY_KEY, JSON.stringify(list));
+        return list;
       }
-    }
-    return DEFAULT_CMS_GALLERY;
+
+      try {
+        const galleryQuery = auth.currentUser
+          ? collection(db, "cms_gallery")
+          : query(collection(db, "cms_gallery"), where("visibility", "==", "Public"));
+        const fsSnap = await getDocs(galleryQuery);
+        if (!fsSnap.empty) {
+          const items = fsSnap.docs.map(d => d.data() as CMSGalleryMediaItem);
+          const map = new Map<string, CMSGalleryMediaItem>();
+          DEFAULT_CMS_GALLERY.forEach(g => map.set(g.id, g));
+          items.forEach(g => map.set(g.id, g));
+          const list = Array.from(map.values());
+          localStorage.setItem(LS_GALLERY_KEY, JSON.stringify(list));
+          return list;
+        }
+      } catch (err) {
+        console.warn("CMS gallery Firestore fallback failed:", err);
+      }
+
+      const cached = localStorage.getItem(LS_GALLERY_KEY);
+      if (cached) {
+        try {
+          return JSON.parse(cached);
+        } catch (err) {
+          console.error(err);
+        }
+      }
+      return DEFAULT_CMS_GALLERY;
+    });
   }
 
   static async saveGalleryItem(item: CMSGalleryMediaItem): Promise<void> {
-    const list = await this.getGallery();
+    const current = await this.getGallery();
+    const list = [...current];
     const idx = list.findIndex(g => g.id === item.id);
     if (idx >= 0) list[idx] = item;
     else list.unshift(item);
     localStorage.setItem(LS_GALLERY_KEY, JSON.stringify(list));
+    this.setCachedSlice("gallery_auth", list);
+    this.setCachedSlice("gallery_public", list.filter(g => g.visibility !== "Private"));
     const serverOk = await this.syncSliceToServer({ gallery: list });
 
     const safeId = sanitizeCmsDocId(item.id, "gallery");
@@ -706,12 +799,25 @@ export class CMSService {
     const list = await this.getGallery();
     const filtered = list.filter(g => g.id !== id);
     localStorage.setItem(LS_GALLERY_KEY, JSON.stringify(filtered));
+    this.setCachedSlice("gallery_auth", filtered);
+    this.setCachedSlice("gallery_public", filtered.filter(g => g.visibility !== "Private"));
     const serverOk = await this.syncSliceToServer({ gallery: filtered });
 
     const safeId = sanitizeCmsDocId(id, "gallery");
     await this.commitFirestoreWrite("deleteGalleryItem", `cms_gallery/${safeId}`, serverOk, async () => {
       await deleteDoc(doc(db, "cms_gallery", safeId));
     });
+  }
+
+  static invalidateGalleryCache(updatedList?: CMSGalleryMediaItem[]): void {
+    this.invalidateServerStateCache();
+    this.invalidateSliceCache("gallery_auth");
+    this.invalidateSliceCache("gallery_public");
+    if (Array.isArray(updatedList)) {
+      localStorage.setItem(LS_GALLERY_KEY, JSON.stringify(updatedList));
+      this.setCachedSlice("gallery_auth", updatedList);
+      this.setCachedSlice("gallery_public", updatedList.filter(g => g.visibility !== "Private"));
+    }
   }
 
   // 9. Full Backup Export & Import
@@ -755,6 +861,8 @@ export class CMSService {
   }
 
   static async importBackup(backup: CMSBackupData): Promise<void> {
+    this.invalidateServerStateCache();
+    this.invalidateSliceCache();
     const nowIso = new Date().toISOString();
     const serverPayload: Partial<ServerCmsState> = {};
 
@@ -963,6 +1071,8 @@ export class CMSService {
   }
 
   static async resetToDefault(): Promise<void> {
+    this.invalidateServerStateCache();
+    this.invalidateSliceCache();
     localStorage.removeItem(LS_SETTINGS_KEY);
     localStorage.removeItem(LS_CONTENT_KEY);
     localStorage.removeItem(LS_SECTIONS_KEY);

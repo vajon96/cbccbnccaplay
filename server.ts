@@ -16,6 +16,7 @@ import {
 import { registerAnsarVdpRoutes } from "./src/server/ansarVdpRoutes";
 import { registerCadetSyncRoutes } from "./src/server/cadetSyncRoutes";
 import { registerCertificateRoutes } from "./src/server/certificateRoutes";
+import { registerGalleryImportRoutes } from "./src/server/galleryImportRoutes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -7022,8 +7023,29 @@ function writeServerCmsStore(data: ServerCmsStore): void {
   fs.writeFileSync(CMS_STORE_FILE, JSON.stringify(data, null, 2), "utf8");
 }
 
-app.get("/api/cms/state", (_req, res) => {
-  return res.json(readServerCmsStore());
+registerGalleryImportRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  requireAuth,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  fullAdminRoles: FULL_ADMIN_ROLES,
+  readServerCmsStore,
+  writeServerCmsStore,
+});
+
+app.get("/api/cms/state", async (req, res) => {
+  const store = readServerCmsStore();
+  const sessionUser = await resolveRequestSession(req);
+  const isAdminUser = Boolean(sessionUser && FULL_ADMIN_ROLES.includes(sessionUser.role));
+  if (!isAdminUser && Array.isArray(store.gallery)) {
+    return res.json({
+      ...store,
+      gallery: store.gallery.filter((item) => item?.visibility !== "Private"),
+    });
+  }
+  return res.json(store);
 });
 
 app.put(

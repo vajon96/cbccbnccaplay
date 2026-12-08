@@ -12,6 +12,7 @@ import {
   FileText,
   History,
   Loader2,
+  Plus,
   Printer,
   RefreshCw,
   RotateCcw,
@@ -21,6 +22,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   Upload,
+  UserPlus,
   X,
   XCircle,
 } from "lucide-react";
@@ -30,11 +32,15 @@ import {
   DEFAULT_BNCC_LOGO_PATH,
   DEFAULT_CERTIFICATE_TEMPLATE,
   DEFAULT_COLLEGE_LOGO_PATH,
+  buildDefaultCertificateDraft,
   computeMissingCertificateFields,
   renderCertificateBodyTemplate,
 } from "../../lib/certificateTemplates";
+import { listRegisteredUsersAndCadets } from "../../services/cadetSystemService";
+import type { CadetProfileRecord, UserAccountRecord } from "../../types/cadetProfile";
 import {
   adminApproveAndIssueCertificate,
+  adminDirectGenerateCertificate,
   adminReissueCertificate,
   adminRevokeCertificate,
   adminSaveCertificateApplication,
@@ -139,8 +145,21 @@ export const CertificateManagementWorkspace: React.FC<
   const [editRankScope, setEditRankScope] = useState<RankUpdateScope>("certificate_only");
   const [editReviewNotes, setEditReviewNotes] = useState("");
   const [revisionReason, setRevisionReason] = useState("");
-  const [allowMissingPhotoOverride, setAllowMissingPhotoOverride] = useState(false);
+  const [allowMissingPhotoOverride, setAllowMissingPhotoOverride] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  // Direct Generate Certificate Modal State
+  const [directModalOpen, setDirectModalOpen] = useState(false);
+  const [directMode, setDirectMode] = useState<"member" | "manual">("member");
+  const [directoryLoading, setDirectoryLoading] = useState(false);
+  const [directoryUsers, setDirectoryUsers] = useState<UserAccountRecord[]>([]);
+  const [directoryCadets, setDirectoryCadets] = useState<CadetProfileRecord[]>([]);
+  const [memberSearch, setMemberSearch] = useState("");
+  const [selectedMemberUid, setSelectedMemberUid] = useState("");
+  const [directDraft, setDirectDraft] = useState<CertificateDraftData | null>(null);
+  const [directRankScope, setDirectRankScope] =
+    useState<RankUpdateScope>("certificate_only");
+  const [directAdminNotes, setDirectAdminNotes] = useState("");
 
   // Template Editor State
   const [templateDraft, setTemplateDraft] = useState<CertificateTemplate>(
@@ -166,6 +185,7 @@ export const CertificateManagementWorkspace: React.FC<
   } | null>(null);
   const reissueExportRef = useRef<HTMLDivElement>(null);
   const modalPreviewRef = useRef<HTMLDivElement>(null);
+  const appPreviewRef = useRef<HTMLDivElement>(null);
 
   const notify = (text: string, type: "success" | "error" = "success") => {
     onNotify?.(text, type);
@@ -192,7 +212,7 @@ export const CertificateManagementWorkspace: React.FC<
           setEditRankScope(firstPending.rankScope || "certificate_only");
           setEditReviewNotes(firstPending.adminReviewNotes || "");
           setRevisionReason(firstPending.rejectionOrRevisionReason || "");
-          setAllowMissingPhotoOverride(false);
+          setAllowMissingPhotoOverride(true);
         }
       }
     } catch (err: any) {
@@ -217,7 +237,7 @@ export const CertificateManagementWorkspace: React.FC<
     setEditRankScope(appItem.rankScope || "certificate_only");
     setEditReviewNotes(appItem.adminReviewNotes || "");
     setRevisionReason(appItem.rejectionOrRevisionReason || "");
-    setAllowMissingPhotoOverride(false);
+    setAllowMissingPhotoOverride(true);
   };
 
   const filteredApplications = useMemo(() => {
@@ -323,6 +343,7 @@ export const CertificateManagementWorkspace: React.FC<
         rankScope: editRankScope,
         adminReviewNotes: editReviewNotes,
         rejectionOrRevisionReason: revisionReason,
+        applicationFallback: selectedApp,
       });
       setEditDraft({ ...saved.draftData });
       notify(
@@ -340,11 +361,8 @@ export const CertificateManagementWorkspace: React.FC<
 
   const handleApproveAndIssue = async () => {
     if (!selectedApp || !editDraft) return;
-    if (!editDraft.cadetPhotoUrl.trim() && !allowMissingPhotoOverride) {
-      notify(
-        "Cadet profile photograph is missing. Add a photo or confirm the Missing Photo override.",
-        "error"
-      );
+    if (!editDraft.cadetNameEnglish.trim()) {
+      notify("Candidate / Cadet Full Name (English) is required before issuing.", "error");
       return;
     }
 
@@ -359,21 +377,33 @@ export const CertificateManagementWorkspace: React.FC<
 
       const preparedDraft: CertificateDraftData = {
         ...editDraft,
+        cadetNumber: editDraft.cadetNumber.trim() || "N/A",
+        cadetRank: editDraft.cadetRank.trim() || "Cadet",
         serialNumber: preSerial,
         issueDate: editDraft.issueDate || new Date().toISOString().slice(0, 10),
       };
+      if (!preparedDraft.certificateBody.trim()) {
+        preparedDraft.certificateBody = renderCertificateBodyTemplate(
+          activeTemplate.bodyTemplate,
+          preparedDraft
+        );
+      }
 
-      // Render high-resolution landscape PDF offscreen
+      // Render high-resolution landscape PDF offscreen (non-blocking fallback if image capture fails)
       setPdfRenderState({ draft: preparedDraft, certificateId: preCertId });
       await new Promise((r) => setTimeout(r, 320));
 
       let pdfDataUri: string | undefined;
       if (fullPdfExportRef.current) {
-        const rendered = await renderCertificateElementToPdf(
-          fullPdfExportRef.current,
-          `${preSerial}.pdf`
-        );
-        pdfDataUri = rendered.pdfDataUri;
+        try {
+          const rendered = await renderCertificateElementToPdf(
+            fullPdfExportRef.current,
+            `${preSerial}.pdf`
+          );
+          pdfDataUri = rendered.pdfDataUri;
+        } catch (renderErr) {
+          console.warn("Non-fatal offscreen PDF capture warning:", renderErr);
+        }
       }
 
       const issuedRes = await adminApproveAndIssueCertificate({
@@ -383,8 +413,9 @@ export const CertificateManagementWorkspace: React.FC<
         draftData: preparedDraft,
         rankScope: editRankScope,
         adminReviewNotes: editReviewNotes,
-        allowMissingPhotoOverride,
+        allowMissingPhotoOverride: true,
         pdfDataUri,
+        applicationFallback: selectedApp,
       });
 
       setEditDraft({ ...issuedRes.issuedCertificate.certificateDataSnapshot });
@@ -394,6 +425,166 @@ export const CertificateManagementWorkspace: React.FC<
       await loadOverview(true);
     } catch (err: any) {
       notify(err?.message || "Failed to approve and issue certificate.", "error");
+    } finally {
+      setPdfRenderState(null);
+      setBusyAction(null);
+    }
+  };
+
+  const handleOpenDirectGenerate = async () => {
+    const emptyBundle = {
+      userId: "",
+      permanentUserId: "",
+      cadetProfileId: "",
+      cadetNameEnglish: "",
+      cadetNameBangla: "",
+      cadetNumber: "",
+      officialCadetNumber: "",
+      cadetPhotoUrl: "",
+      currentRank: "Cadet",
+      battalion: "15th BNCC Battalion",
+      regiment: "Karnaphuli Regiment",
+      company: "E Company",
+      wing: "Army",
+      platoon: "Cox’s Bazar City College BNCC Platoon (Army Wing)",
+      batch: "",
+      institution: "Cox’s Bazar City College",
+      cadetStatus: "Standard User",
+      isEligibleCadet: true,
+      allowDuplicateCertificateTypes: [],
+      missingFields: [],
+    };
+    const initialDraft = buildDefaultCertificateDraft(emptyBundle, activeTemplate, {
+      certificateType: activeTemplate.certificateType || "Certificate of Endorsement",
+      purpose: "Bangladesh Army Recruitment Process",
+      additionalNotes: "",
+    });
+    initialDraft.serialNumber = "AUTO";
+    setDirectDraft(initialDraft);
+    setDirectMode("member");
+    setMemberSearch("");
+    setSelectedMemberUid("");
+    setDirectRankScope("certificate_only");
+    setDirectAdminNotes("");
+    setDirectModalOpen(true);
+
+    if (directoryUsers.length === 0) {
+      setDirectoryLoading(true);
+      try {
+        const res = await listRegisteredUsersAndCadets();
+        setDirectoryUsers(res.users || []);
+        setDirectoryCadets(res.cadetProfiles || []);
+      } catch {
+        // Keep manual entry ready even if list fails
+      } finally {
+        setDirectoryLoading(false);
+      }
+    }
+  };
+
+  const handleSelectDirectMember = async (uid: string) => {
+    setSelectedMemberUid(uid);
+    if (!uid) return;
+    setBusyAction("load_member");
+    try {
+      const { bundle, template } = await getAdminCadetAutoFillBundle(uid);
+      const nextDraft = buildDefaultCertificateDraft(bundle, template || activeTemplate, {
+        certificateType:
+          directDraft?.certificateType ||
+          activeTemplate.certificateType ||
+          "Certificate of Endorsement",
+        purpose: directDraft?.certificatePurpose || "Bangladesh Army Recruitment Process",
+        additionalNotes: directDraft?.additionalNotes || "",
+      });
+      nextDraft.serialNumber = "AUTO";
+      setDirectDraft(nextDraft);
+    } catch {
+      const u = directoryUsers.find((item) => item.uid === uid);
+      const c = directoryCadets.find((item) => item.userId === uid || item.id === uid);
+      if (u && directDraft) {
+        const updated: CertificateDraftData = {
+          ...directDraft,
+          cadetNameEnglish: c?.fullNameEnglish || u.displayName || "",
+          cadetNameBangla: c?.fullNameBangla || "",
+          cadetNumber: c?.currentProfileCadetNumber || c?.cadetNumber || u.cadetNumber || "",
+          cadetRank: c?.currentRank || "Cadet",
+          cadetPhotoUrl: c?.currentPhotoUrl || c?.photoUrl || u.photoURL || "",
+        };
+        updated.certificateBody = renderCertificateBodyTemplate(
+          activeTemplate.bodyTemplate,
+          updated
+        );
+        setDirectDraft(updated);
+      }
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSubmitDirectGenerate = async () => {
+    if (!directDraft) return;
+    if (!directDraft.cadetNameEnglish.trim()) {
+      notify("Candidate / Cadet Full Name (English) is required.", "error");
+      return;
+    }
+    setBusyAction("direct_issue");
+    try {
+      const year = new Date().getFullYear();
+      const preCertId = `CERT-${year}-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
+      const requestedSerial = directDraft.serialNumber?.trim().toUpperCase();
+      const preSerial =
+        !requestedSerial || requestedSerial === "AUTO" || requestedSerial === "PENDING APPROVAL"
+          ? `CBCC-BNCC-CERT-${year}-${String(1000 + issuedCertificates.length + 1).padStart(4, "0")}`
+          : requestedSerial;
+
+      const preparedDraft: CertificateDraftData = {
+        ...directDraft,
+        cadetNumber: directDraft.cadetNumber.trim() || "N/A",
+        cadetRank: directDraft.cadetRank.trim() || "Cadet",
+        serialNumber: preSerial,
+        issueDate: directDraft.issueDate || new Date().toISOString().slice(0, 10),
+      };
+      if (!preparedDraft.certificateBody.trim()) {
+        preparedDraft.certificateBody = renderCertificateBodyTemplate(
+          activeTemplate.bodyTemplate,
+          preparedDraft
+        );
+      }
+
+      setPdfRenderState({ draft: preparedDraft, certificateId: preCertId });
+      await new Promise((r) => setTimeout(r, 320));
+
+      let pdfDataUri: string | undefined;
+      if (fullPdfExportRef.current) {
+        try {
+          const rendered = await renderCertificateElementToPdf(
+            fullPdfExportRef.current,
+            `${preSerial}.pdf`
+          );
+          pdfDataUri = rendered.pdfDataUri;
+        } catch (renderErr) {
+          console.warn("Non-fatal offscreen PDF capture warning:", renderErr);
+        }
+      }
+
+      const issuedRes = await adminDirectGenerateCertificate({
+        userId: directMode === "member" && selectedMemberUid ? selectedMemberUid : undefined,
+        certificateId: preCertId,
+        serialNumber: preSerial,
+        draftData: preparedDraft,
+        rankScope: directMode === "member" && selectedMemberUid ? directRankScope : "certificate_only",
+        adminReviewNotes: directAdminNotes || "Directly generated by Administrator.",
+        pdfDataUri,
+      });
+
+      notify(
+        `Certificate ${issuedRes.issuedCertificate.serialNumber} generated and issued cleanly!`
+      );
+      setDirectModalOpen(false);
+      setViewingIssued(issuedRes.issuedCertificate);
+      await loadOverview(true);
+    } catch (err: any) {
+      notify(err?.message || "Failed to generate certificate.", "error");
     } finally {
       setPdfRenderState(null);
       setBusyAction(null);
@@ -437,6 +628,8 @@ export const CertificateManagementWorkspace: React.FC<
       const nextRev = (reissuingCert.revisionNumber || 1) + 1;
       const previewDraft: CertificateDraftData = {
         ...reissueDraft,
+        cadetNumber: reissueDraft.cadetNumber.trim() || "N/A",
+        cadetRank: reissueDraft.cadetRank.trim() || "Cadet",
         serialNumber: `${reissuingCert.serialNumber.replace(/-R\d+$/i, "")}-R${nextRev}`,
       };
       setReissueDraft(previewDraft);
@@ -444,11 +637,15 @@ export const CertificateManagementWorkspace: React.FC<
 
       let pdfDataUri: string | undefined;
       if (reissueExportRef.current) {
-        const rendered = await renderCertificateElementToPdf(
-          reissueExportRef.current,
-          `${previewDraft.serialNumber}.pdf`
-        );
-        pdfDataUri = rendered.pdfDataUri;
+        try {
+          const rendered = await renderCertificateElementToPdf(
+            reissueExportRef.current,
+            `${previewDraft.serialNumber}.pdf`
+          );
+          pdfDataUri = rendered.pdfDataUri;
+        } catch (renderErr) {
+          console.warn("Non-fatal reissue PDF capture warning:", renderErr);
+        }
       }
 
       const res = await adminReissueCertificate({
@@ -458,6 +655,7 @@ export const CertificateManagementWorkspace: React.FC<
         draftData: previewDraft,
         rankScope: reissueRankScope,
         pdfDataUri,
+        certificateFallback: reissuingCert,
       });
 
       notify(`Reissued as ${res.issuedCertificate.serialNumber} (Rev ${res.issuedCertificate.revisionNumber}).`);
@@ -483,6 +681,7 @@ export const CertificateManagementWorkspace: React.FC<
       await adminRevokeCertificate({
         certificateId: revokingCert.certificateId,
         reason: revokeReason,
+        certificateFallback: revokingCert,
       });
       notify(`Certificate ${revokingCert.serialNumber} revoked.`);
       setRevokingCert(null);
@@ -610,15 +809,25 @@ export const CertificateManagementWorkspace: React.FC<
           })}
         </div>
 
-        <button
-          type="button"
-          onClick={() => void loadOverview(true)}
-          disabled={loading}
-          className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
-        >
-          <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
-          <span>Refresh</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleOpenDirectGenerate()}
+            className="px-3.5 py-2 rounded-xl bg-[#C5A059] hover:bg-[#d6b36c] text-[#002147] text-xs font-black flex items-center gap-1.5 cursor-pointer shadow"
+          >
+            <Plus size={14} />
+            <span>Generate Certificate</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadOverview(true)}
+            disabled={loading}
+            className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+          >
+            <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {/* TAB 1: APPLICATIONS QUEUE + 20-FIELD EDITOR + LIVE REFERENCE PREVIEW */}
@@ -798,18 +1007,19 @@ export const CertificateManagementWorkspace: React.FC<
                     )}
                   </div>
 
-                  {/* Missing Fields / Photo Warning */}
+                  {/* Missing Fields / Photo Notice (Non-Blocking for Admin) */}
                   {missingInEditor.length > 0 && selectedApp.status !== "Issued" && (
                     <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs space-y-2">
                       <div className="flex items-start gap-2">
                         <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
                         <div>
                           <p className="font-extrabold">
-                            Administrator Alert — Missing Profile Details:
+                            Administrator Review — Missing Profile Details:
                           </p>
                           <p className="text-amber-100/90 mt-0.5">
-                            {missingInEditor.join(" • ")}. You can fill them directly below before
-                            approval.
+                            {missingInEditor.join(" • ")}. You may fill or override these fields
+                            below before issuing, or issue directly (blank Cadet Number defaults to{" "}
+                            <span className="font-mono font-bold">N/A</span>).
                           </p>
                         </div>
                       </div>
@@ -822,7 +1032,8 @@ export const CertificateManagementWorkspace: React.FC<
                             className="rounded border-amber-400"
                           />
                           <span>
-                            Confirm issuing certificate with "Photo Not Uploaded" placeholder
+                            Issue with &quot;Photo Not Uploaded&quot; placeholder if no photo is
+                            provided
                           </span>
                         </label>
                       )}
@@ -842,13 +1053,67 @@ export const CertificateManagementWorkspace: React.FC<
                           <strong>Reissue Revision</strong> in the Issued Certificates tab.
                         </span>
                       </div>
-                      <Link
-                        to={`/verify-certificate/${encodeURIComponent(selectedApp.issuedCertificateId)}`}
-                        className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 font-bold flex items-center gap-1"
-                      >
-                        <ExternalLink size={12} />
-                        <span>Public Verify</span>
-                      </Link>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={busyAction === `dl_${selectedApp.issuedCertificateId}`}
+                          onClick={() => {
+                            const matched =
+                              issuedCertificates.find(
+                                (c) => c.certificateId === selectedApp.issuedCertificateId
+                              ) || {
+                                id: selectedApp.issuedCertificateId!,
+                                certificateId: selectedApp.issuedCertificateId!,
+                                serialNumber: editDraft.serialNumber,
+                                applicationId: selectedApp.id,
+                                ownerUid: selectedApp.ownerUid,
+                                userId: selectedApp.userId,
+                                permanentUserId: selectedApp.permanentUserId,
+                                cadetProfileId: selectedApp.cadetProfileId,
+                                cadetNumber: editDraft.cadetNumber || "N/A",
+                                certificateType: editDraft.certificateType,
+                                status: "Issued" as const,
+                                revisionNumber: 1,
+                                issueDate: editDraft.issueDate,
+                                issuedAt: selectedApp.approvedAt || selectedApp.updatedAt,
+                                issuedByUid: selectedApp.approvedByUid || "admin",
+                                issuedByName: selectedApp.approvedByName || "Administrator",
+                                pdfFileName: `${selectedApp.issuedCertificateId}.pdf`,
+                                verificationUrl: `/verify-certificate/${selectedApp.issuedCertificateId}`,
+                                certificateDataSnapshot: editDraft,
+                                createdAt: selectedApp.createdAt,
+                                updatedAt: selectedApp.updatedAt,
+                              };
+                            void handleDownloadPdf(matched);
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-[#C5A059] text-[#002147] font-extrabold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Download size={12} />
+                          <span>Download PDF</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (appPreviewRef.current) {
+                              void printCertificateElement(
+                                appPreviewRef.current,
+                                editDraft.serialNumber
+                              );
+                            }
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <Printer size={12} />
+                          <span>Print</span>
+                        </button>
+                        <Link
+                          to={`/verify-certificate/${encodeURIComponent(selectedApp.issuedCertificateId)}`}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 font-bold flex items-center gap-1"
+                        >
+                          <ExternalLink size={12} />
+                          <span>Public Verify</span>
+                        </Link>
+                      </div>
                     </div>
                   )}
 
@@ -994,16 +1259,38 @@ export const CertificateManagementWorkspace: React.FC<
                     </div>
                     <div>
                       <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
-                        12. Profile Photo URL / Override
+                        12. Profile Photo URL / Upload
                       </label>
-                      <input
-                        type="text"
-                        disabled={selectedApp.status === "Issued"}
-                        value={editDraft.cadetPhotoUrl}
-                        onChange={(e) => updateDraftField("cadetPhotoUrl", e.target.value)}
-                        placeholder="https://... or /api/media/..."
-                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
-                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          disabled={selectedApp.status === "Issued"}
+                          value={editDraft.cadetPhotoUrl}
+                          onChange={(e) => updateDraftField("cadetPhotoUrl", e.target.value)}
+                          placeholder="https://... or upload"
+                          className={`flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#020B18] border text-white disabled:opacity-60 ${
+                            !editDraft.cadetPhotoUrl.trim() && selectedApp.status !== "Issued"
+                              ? "border-amber-500/60"
+                              : "border-white/15"
+                          }`}
+                        />
+                        {selectedApp.status !== "Issued" && (
+                          <label className="px-2.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer inline-flex items-center gap-1 shrink-0">
+                            <Upload size={12} />
+                            <span>Photo</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) =>
+                                handleSignatureFileChange(e, (url) =>
+                                  updateDraftField("cadetPhotoUrl", url)
+                                )
+                              }
+                            />
+                          </label>
+                        )}
+                      </div>
                     </div>
 
                     <div>
@@ -1360,6 +1647,7 @@ export const CertificateManagementWorkspace: React.FC<
                   </div>
                   <div className="bg-slate-200 rounded-xl p-4 overflow-x-auto flex justify-center">
                     <CertificateRenderer
+                      ref={appPreviewRef}
                       draft={editDraft}
                       template={activeTemplate}
                       certificateId={selectedApp.issuedCertificateId || "PREVIEW"}
@@ -1995,6 +2283,392 @@ export const CertificateManagementWorkspace: React.FC<
               >
                 {busyAction === "revoke" && <Loader2 size={14} className="animate-spin" />}
                 <span>Confirm Revoke</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* DIRECT GENERATE & ISSUE CERTIFICATE MODAL */}
+      {directModalOpen && directDraft && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#061830] border border-[#C5A059]/40 text-white rounded-2xl max-w-6xl w-full max-h-[94vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 bg-[#002147] border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Award size={18} className="text-[#C5A059]" />
+                <div>
+                  <h3 className="text-sm font-extrabold text-white">
+                    Direct Generate &amp; Issue Certificate
+                  </h3>
+                  <p className="text-[11px] text-slate-300">
+                    Select an existing Cadet/Applicant/Member or enter candidate details manually to issue immediately.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDirectModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-white/15 text-slate-300 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left: Member Picker + Core Form */}
+              <div className="lg:col-span-6 space-y-4 text-xs">
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDirectMode("member")}
+                    className={`flex-1 py-2 px-3 rounded-xl font-bold border text-xs cursor-pointer ${
+                      directMode === "member"
+                        ? "bg-[#C5A059] text-[#002147] border-[#C5A059]"
+                        : "bg-white/5 text-slate-300 border-white/15"
+                    }`}
+                  >
+                    Select Existing Cadet / User
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDirectMode("manual");
+                      setSelectedMemberUid("");
+                    }}
+                    className={`flex-1 py-2 px-3 rounded-xl font-bold border text-xs flex items-center justify-center gap-1.5 cursor-pointer ${
+                      directMode === "manual"
+                        ? "bg-[#C5A059] text-[#002147] border-[#C5A059]"
+                        : "bg-white/5 text-slate-300 border-white/15"
+                    }`}
+                  >
+                    <UserPlus size={13} />
+                    <span>Manual Candidate Entry</span>
+                  </button>
+                </div>
+
+                {directMode === "member" && (
+                  <div className="p-3.5 rounded-xl bg-[#020B18] border border-white/10 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                        Pick Registered Member / Cadet / Applicant
+                      </span>
+                      {directoryLoading && (
+                        <span className="text-[10px] text-[#C5A059] flex items-center gap-1">
+                          <Loader2 size={11} className="animate-spin" /> Loading...
+                        </span>
+                      )}
+                    </div>
+                    <div className="relative">
+                      <Search
+                        size={13}
+                        className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                      />
+                      <input
+                        type="text"
+                        value={memberSearch}
+                        onChange={(e) => setMemberSearch(e.target.value)}
+                        placeholder="Search by name, cadet number, or email..."
+                        className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-[#061830] border border-white/15 text-white text-xs"
+                      />
+                    </div>
+                    <select
+                      value={selectedMemberUid}
+                      onChange={(e) => void handleSelectDirectMember(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg bg-[#061830] border border-white/15 text-white text-xs"
+                    >
+                      <option value="">-- Choose Candidate from System Directory --</option>
+                      {directoryUsers
+                        .filter((u) => {
+                          const q = memberSearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            (u.displayName || "").toLowerCase().includes(q) ||
+                            (u.email || "").toLowerCase().includes(q) ||
+                            (u.cadetNumber || "").toLowerCase().includes(q)
+                          );
+                        })
+                        .slice(0, 120)
+                        .map((u) => (
+                          <option key={u.uid} value={u.uid}>
+                            {u.displayName || u.email || u.uid}
+                            {u.cadetNumber ? ` (${u.cadetNumber})` : ""} — {u.cadetStatus || u.role}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Cadet / Candidate Name (English) *
+                    </label>
+                    <input
+                      type="text"
+                      value={directDraft.cadetNameEnglish}
+                      onChange={(e) =>
+                        setDirectDraft((p) =>
+                          p ? { ...p, cadetNameEnglish: e.target.value } : p
+                        )
+                      }
+                      placeholder="Full Name in English"
+                      className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Cadet Number (or N/A)
+                    </label>
+                    <input
+                      type="text"
+                      value={directDraft.cadetNumber}
+                      onChange={(e) =>
+                        setDirectDraft((p) => (p ? { ...p, cadetNumber: e.target.value } : p))
+                      }
+                      placeholder="e.g., BD/2024/150001"
+                      className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Rank
+                    </label>
+                    <input
+                      list="cert-rank-suggestions"
+                      value={directDraft.cadetRank}
+                      onChange={(e) =>
+                        setDirectDraft((p) => (p ? { ...p, cadetRank: e.target.value } : p))
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Enrollment Batch
+                    </label>
+                    <input
+                      type="text"
+                      value={directDraft.batch}
+                      onChange={(e) =>
+                        setDirectDraft((p) => (p ? { ...p, batch: e.target.value } : p))
+                      }
+                      placeholder="e.g., 2024"
+                      className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Certificate Type
+                    </label>
+                    <input
+                      type="text"
+                      value={directDraft.certificateType}
+                      onChange={(e) =>
+                        setDirectDraft((p) =>
+                          p ? { ...p, certificateType: e.target.value } : p
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Purpose
+                    </label>
+                    <input
+                      list="cert-purpose-suggestions"
+                      value={directDraft.certificatePurpose}
+                      onChange={(e) =>
+                        setDirectDraft((p) =>
+                          p ? { ...p, certificatePurpose: e.target.value } : p
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Issue Date
+                    </label>
+                    <input
+                      type="date"
+                      value={directDraft.issueDate}
+                      onChange={(e) =>
+                        setDirectDraft((p) => (p ? { ...p, issueDate: e.target.value } : p))
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Cadet Photo URL / Upload
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={directDraft.cadetPhotoUrl}
+                        onChange={(e) =>
+                          setDirectDraft((p) =>
+                            p ? { ...p, cadetPhotoUrl: e.target.value } : p
+                          )
+                        }
+                        placeholder="Optional photo URL"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                      />
+                      <label className="px-2.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer inline-flex items-center gap-1 shrink-0">
+                        <Upload size={12} />
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) =>
+                            handleSignatureFileChange(e, (url) =>
+                              setDirectDraft((p) => (p ? { ...p, cadetPhotoUrl: url } : p))
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Signatory Name
+                    </label>
+                    <input
+                      type="text"
+                      value={directDraft.authorizedPersonName}
+                      onChange={(e) =>
+                        setDirectDraft((p) =>
+                          p ? { ...p, authorizedPersonName: e.target.value } : p
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Signatory Designation
+                    </label>
+                    <input
+                      type="text"
+                      value={directDraft.authorizedPersonDesignation}
+                      onChange={(e) =>
+                        setDirectDraft((p) =>
+                          p ? { ...p, authorizedPersonDesignation: e.target.value } : p
+                        )
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[10px] font-bold uppercase text-slate-400">
+                      Certificate Body Content
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDirectDraft((p) =>
+                          p
+                            ? {
+                                ...p,
+                                certificateBody: renderCertificateBodyTemplate(
+                                  activeTemplate.bodyTemplate,
+                                  p
+                                ),
+                              }
+                            : p
+                        )
+                      }
+                      className="text-[11px] font-bold text-[#C5A059] hover:underline flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw size={11} />
+                      <span>Auto-Fill Body from Template</span>
+                    </button>
+                  </div>
+                  <textarea
+                    rows={5}
+                    value={directDraft.certificateBody}
+                    onChange={(e) =>
+                      setDirectDraft((p) => (p ? { ...p, certificateBody: e.target.value } : p))
+                    }
+                    className="w-full px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-xs text-slate-100 font-serif leading-relaxed"
+                  />
+                </div>
+
+                {directMode === "member" && selectedMemberUid && (
+                  <label className="flex items-center gap-2 text-xs text-amber-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={directRankScope === "update_permanent"}
+                      onChange={(e) =>
+                        setDirectRankScope(
+                          e.target.checked ? "update_permanent" : "certificate_only"
+                        )
+                      }
+                    />
+                    <span>Also update candidate&apos;s permanent Cadet Rank in database</span>
+                  </label>
+                )}
+
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Admin Notes (Optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={directAdminNotes}
+                    onChange={(e) => setDirectAdminNotes(e.target.value)}
+                    placeholder="e.g., Issued for recruitment verification"
+                    className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                  />
+                </div>
+              </div>
+
+              {/* Right: Live Scaled Preview */}
+              <div className="lg:col-span-6 space-y-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+                    <Eye size={14} className="text-[#C5A059]" />
+                    Live Certificate Preview
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Serial auto-assigned upon issuance
+                  </span>
+                </div>
+                <div className="bg-slate-200 rounded-xl p-3 overflow-x-auto flex justify-center">
+                  <CertificateRenderer
+                    draft={directDraft}
+                    template={activeTemplate}
+                    certificateId="DIRECT-PREVIEW"
+                    scale={0.56}
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-[#002147] border-t border-white/10 flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setDirectModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyAction !== null}
+                onClick={() => void handleSubmitDirectGenerate()}
+                className="px-5 py-2.5 rounded-xl bg-[#C5A059] hover:bg-[#d6b36c] text-[#002147] text-xs font-black uppercase tracking-wider flex items-center gap-2 disabled:opacity-50 cursor-pointer shadow-lg"
+              >
+                {busyAction === "direct_issue" ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : (
+                  <CheckCircle2 size={15} />
+                )}
+                <span>Generate &amp; Issue Certificate</span>
               </button>
             </div>
           </div>

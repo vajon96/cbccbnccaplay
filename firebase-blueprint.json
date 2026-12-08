@@ -642,7 +642,7 @@
     },
     "certificate_application": {
       "title": "BNCC Certificate Application",
-      "description": "Cadet certificate application with auto-retrieved profile data and admin pre-approval editorial state.",
+      "description": "Cadet/candidate certificate application with auto-retrieved profile data (missing fields highlighted for admin review) and admin pre-approval editorial state.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -650,7 +650,7 @@
         "userId": { "type": "string", "maxLength": 128 },
         "permanentUserId": { "type": "string", "maxLength": 64 },
         "cadetProfileId": { "type": "string", "maxLength": 128 },
-        "cadetNumber": { "type": "string", "maxLength": 64 },
+        "cadetNumber": { "type": "string", "maxLength": 64, "description": "Optional during application; admin may complete prior to issuance" },
         "status": { "type": "string", "enum": ["Draft", "Pending", "Under Review", "Revision Required", "Approved", "Rejected", "Issued"] },
         "certificateType": { "type": "string", "maxLength": 160 },
         "purpose": { "type": "string", "maxLength": 300 },
@@ -802,7 +802,8 @@
     "/cms_commander/{id}": { "schema": "cms_document", "description": "Platoon commander public profile" },
     "/cms_notices/{id}": { "schema": "cms_document", "description": "Public CMS notices" },
     "/cms_activities/{id}": { "schema": "cms_document", "description": "Public CMS activities" },
-    "/cms_gallery/{id}": { "schema": "cms_document", "description": "Public CMS media gallery" },
+    "/cms_gallery/{id}": { "schema": "cms_document", "description": "Public CMS media gallery (visibility-filtered for public vs admin)" },
+    "/cms_gallery_import_batches/{batchId}": { "schema": "generic_admin_record", "description": "Admin-only Excel gallery bulk import batch history and audit reports" },
     "/cms_settings/{id}": { "schema": "cms_document", "description": "Global CMS site settings" },
     "/cms_pages/{id}": { "schema": "cms_document", "description": "Custom dynamic CMS pages" },
     "/offline_applications/{id}": { "schema": "offline_application", "description": "Local-first synced offline applications" },
