@@ -2010,13 +2010,41 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
         const nextVal =
           field === "profilePhotoUrl"
             ? typeof body[field] === "string" && body[field].length <= 500000
-              ? body[field]
+              ? body[field].trim()
               : prev.profilePhotoUrl
             : safeCleanText(body[field], 1000);
         if (nextVal !== prev[field]) {
           changedFields[field] = { before: prev[field], after: nextVal };
           (next as any)[field] = nextVal;
         }
+      }
+    }
+    if (typeof body.currentPhotoUrl === "string" && body.currentPhotoUrl.length <= 500000) {
+      const nextCurrentPhoto = body.currentPhotoUrl.trim();
+      if (nextCurrentPhoto !== (prev.currentPhotoUrl || "")) {
+        changedFields.currentPhotoUrl = { before: prev.currentPhotoUrl || "", after: nextCurrentPhoto };
+        next.currentPhotoUrl = nextCurrentPhoto || undefined;
+      }
+    }
+    if (changedFields.profilePhotoUrl || changedFields.currentPhotoUrl) {
+      const activePhotoUrl = String(
+        changedFields.currentPhotoUrl?.after ??
+          changedFields.profilePhotoUrl?.after ??
+          next.currentPhotoUrl ??
+          next.profilePhotoUrl ??
+          ""
+      ).trim();
+      if (activePhotoUrl) {
+        next.profilePhotoUrl = next.profilePhotoUrl || activePhotoUrl;
+        next.currentPhotoUrl = activePhotoUrl;
+        if (!next.originalPhotoUrl) {
+          next.originalPhotoUrl = activePhotoUrl;
+        }
+        next.originalPhotoRef = next.originalPhotoRef || "historical_import_url";
+        next.currentPhotoRef = next.currentPhotoRef || "admin_edit";
+        next.photoApprovalStatus = "APPROVED";
+        next.photoVersion = (Number(prev.photoVersion || 0) || 0) + 1;
+        next.photoUpdatedAt = new Date().toISOString();
       }
     }
     if (typeof body.isFormerCadet === "boolean" && body.isFormerCadet !== prev.isFormerCadet) {
@@ -2183,6 +2211,318 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       return res.status(201).json({
         success: true,
         importLog: logEntry,
+        stats: buildOverviewStats(store),
+      });
+    }
+  );
+
+  // Admin Bulk Photo Import from Excel (Image Links mapped to Cadet Records)
+  app.post(
+    "/api/admin/central-cadets/bulk-photo-import",
+    rateLimit(5 * 60 * 1000, 30),
+    requireAuth(fullAdminRoles),
+    (req, res) => {
+      if (!verifySameOriginMutation(req)) {
+        return res.status(403).json({ error: "Cross-origin request rejected" });
+      }
+      const actor = (req as any).serverUser || {};
+      const items = Array.isArray(req.body?.items) ? req.body.items : [];
+      const fileName = safeCleanText(req.body?.fileName || "Excel Photo Import", 180);
+      const overwriteExisting = req.body?.overwriteExisting !== false;
+
+      if (items.length === 0) {
+        return res.status(400).json({ error: "No image rows provided for bulk photo upload." });
+      }
+      if (items.length > 1000) {
+        return res.status(400).json({ error: "Bulk photo import is limited to 1,000 rows per batch." });
+      }
+
+      const normalizeSubmittedPhotoUrl = (raw: unknown): string | null => {
+        if (typeof raw !== "string") return null;
+        const trimmed = raw.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+        if (!trimmed || trimmed.length > 1200) return null;
+        if (/^(javascript|vbscript|data:text\/html)/i.test(trimmed)) return null;
+
+        // Normalize Google Drive file share URLs to direct image thumbnail URLs
+        const driveFileMatch =
+          trimmed.match(/https?:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i) ||
+          trimmed.match(/https?:\/\/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/i) ||
+          trimmed.match(/https?:\/\/drive\.google\.com\/uc\?(?:[^#]*&)?id=([a-zA-Z0-9_-]+)/i);
+        if (driveFileMatch?.[1]) {
+          return `https://drive.google.com/thumbnail?id=${driveFileMatch[1]}&sz=w1000`;
+        }
+
+        if (
+          trimmed.startsWith("https://") ||
+          trimmed.startsWith("http://") ||
+          trimmed.startsWith("/assets/") ||
+          trimmed.startsWith("/uploads/") ||
+          trimmed.startsWith("assets/")
+        ) {
+          return trimmed;
+        }
+        return null;
+      };
+
+      const store = readCentralStore();
+      const nowIso = new Date().toISOString();
+      const backupId = `bkp_photo_${Date.now()}_${crypto.randomBytes(2).toString("hex")}`;
+
+      store.backups.unshift({
+        id: backupId,
+        createdAt: nowIso,
+        createdBy: actor.name || actor.email || "Administrator",
+        reason: `Pre-Excel-photo-import backup before ${fileName}`,
+        recordCount: store.records.length,
+        snapshot: store.records,
+      });
+      store.backups = store.backups.slice(0, 10);
+
+      // Lookup indexes for accurate matching
+      const byRecordId = new Map<string, number>();
+      const byCadetNumber = new Map<string, number>();
+      const byExCadetNumber = new Map<string, number>();
+      const byFullNameCounts = new Map<string, number[]>();
+
+      store.records.forEach((rec, idx) => {
+        if (rec.internalRecordId) {
+          byRecordId.set(rec.internalRecordId.trim().toUpperCase(), idx);
+        }
+        [rec.cadetNumber, rec.officialCadetNumber, rec.linkedProfileCadetNumber]
+          .filter(Boolean)
+          .forEach((num) => {
+            byCadetNumber.set(String(num).trim().toUpperCase(), idx);
+          });
+        if (rec.exCadetNumber) {
+          byExCadetNumber.set(rec.exCadetNumber.trim().toUpperCase(), idx);
+        }
+        const cleanName = String(rec.fullName || "")
+          .toLowerCase()
+          .replace(/\s+/g, " ")
+          .trim();
+        if (cleanName) {
+          const list = byFullNameCounts.get(cleanName) || [];
+          list.push(idx);
+          byFullNameCounts.set(cleanName, list);
+        }
+      });
+
+      const sysStore = readCadetSystemStore();
+      let updatedCount = 0;
+      let unchangedCount = 0;
+      let unmatchedCount = 0;
+      let invalidCount = 0;
+      const updatedRecords: CentralCadetRecord[] = [];
+      const results: Array<{
+        rowIndex: number;
+        identifier: string;
+        cadetNumber?: string;
+        fullName?: string;
+        status: "updated" | "unchanged" | "unmatched" | "invalid_url";
+        imageUrl?: string;
+        reason: string;
+      }> = [];
+
+      items.forEach((rawItem: any, idx: number) => {
+        const rowIndex = Number(rawItem?.rowIndex || idx + 1);
+        const rawId = safeCleanText(rawItem?.internalRecordId || "", 128);
+        const rawCadetNo = safeCleanText(rawItem?.cadetNumber || "", 64);
+        const rawExNo = safeCleanText(rawItem?.exCadetNumber || "", 64);
+        const rawName = safeCleanText(rawItem?.fullName || "", 200);
+        const identifierLabel = rawCadetNo || rawExNo || rawId || rawName || `Row #${rowIndex}`;
+
+        const normalizedUrl = normalizeSubmittedPhotoUrl(rawItem?.imageUrl);
+        if (!normalizedUrl) {
+          invalidCount += 1;
+          results.push({
+            rowIndex,
+            identifier: identifierLabel,
+            cadetNumber: rawCadetNo,
+            fullName: rawName,
+            status: "invalid_url",
+            reason: "Missing or invalid image link URL.",
+          });
+          return;
+        }
+
+        let targetIdx: number | undefined;
+        if (rawId && byRecordId.has(rawId.toUpperCase())) {
+          targetIdx = byRecordId.get(rawId.toUpperCase());
+        } else if (rawCadetNo && byCadetNumber.has(rawCadetNo.toUpperCase())) {
+          targetIdx = byCadetNumber.get(rawCadetNo.toUpperCase());
+        } else if (rawExNo && byExCadetNumber.has(rawExNo.toUpperCase())) {
+          targetIdx = byExCadetNumber.get(rawExNo.toUpperCase());
+        } else if (rawCadetNo && byExCadetNumber.has(rawCadetNo.toUpperCase())) {
+          targetIdx = byExCadetNumber.get(rawCadetNo.toUpperCase());
+        } else if (rawName) {
+          const cleanName = rawName.toLowerCase().replace(/\s+/g, " ").trim();
+          const nameHits = byFullNameCounts.get(cleanName) || [];
+          if (nameHits.length === 1) {
+            targetIdx = nameHits[0];
+          }
+        }
+
+        if (targetIdx === undefined) {
+          unmatchedCount += 1;
+          results.push({
+            rowIndex,
+            identifier: identifierLabel,
+            cadetNumber: rawCadetNo,
+            fullName: rawName,
+            status: "unmatched",
+            imageUrl: normalizedUrl,
+            reason: "No unique Central Cadet Database record matched this identifier.",
+          });
+          return;
+        }
+
+        const prev = store.records[targetIdx];
+        const prevActive = String(
+          prev.currentPhotoUrl || prev.originalPhotoUrl || prev.profilePhotoUrl || ""
+        ).trim();
+
+        if (prevActive === normalizedUrl || (prevActive && !overwriteExisting)) {
+          unchangedCount += 1;
+          results.push({
+            rowIndex,
+            identifier: identifierLabel,
+            cadetNumber: prev.cadetNumber,
+            fullName: prev.fullName,
+            status: "unchanged",
+            imageUrl: prevActive,
+            reason:
+              prevActive === normalizedUrl
+                ? "Photo link is already identical."
+                : "Existing photo preserved (overwrite disabled).",
+          });
+          return;
+        }
+
+        const nextVersion = Math.max(1, Number(prev.photoVersion || 0) + 1);
+        const nextRec: CentralCadetRecord = {
+          ...prev,
+          profilePhotoUrl: overwriteExisting || !prev.profilePhotoUrl ? normalizedUrl : prev.profilePhotoUrl,
+          originalPhotoUrl: overwriteExisting || !prev.originalPhotoUrl ? normalizedUrl : prev.originalPhotoUrl,
+          originalPhotoRef: prev.originalPhotoRef || "historical_import_url",
+          currentPhotoUrl: normalizedUrl,
+          currentPhotoRef: "excel_bulk_import",
+          photoVersion: nextVersion,
+          photoUpdatedAt: nowIso,
+          photoUpdatedByUserId: actor.uid || actor.id || "admin",
+          photoApprovalStatus: "APPROVED",
+          updatedAt: nowIso,
+        };
+        nextRec.missingFields = computeMissingFields(nextRec);
+        store.records[targetIdx] = nextRec;
+        updatedRecords.push(nextRec);
+        updatedCount += 1;
+
+        store.photoHistory.unshift({
+          id: `pht_xl_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          cadetRecordId: prev.internalRecordId,
+          cadetNumber: prev.cadetNumber,
+          userId: prev.claimedByUserId || "",
+          previousPhotoUrl: prevActive,
+          previousPhotoRef: prev.currentPhotoRef || prev.originalPhotoRef || "",
+          photoUrl: normalizedUrl,
+          storageReference: `excel_import://${fileName}`,
+          photoType: "ORIGINAL",
+          uploadedAt: nowIso,
+          uploadedBy: actor.uid || actor.id || "admin",
+          uploadedByName: actor.name || actor.email || "Administrator",
+          fileName,
+          fileSize: 0,
+          imageType: "external-url",
+          approvalStatus: "APPROVED",
+          versionNumber: nextVersion,
+          reviewNote: `Bulk Excel photo link import (${fileName})`,
+          reviewedBy: actor.uid || actor.id || "admin",
+          reviewedByName: actor.name || actor.email || "Administrator",
+          reviewedAt: nowIso,
+        });
+
+        store.history.unshift({
+          id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+          cadetRecordId: prev.internalRecordId,
+          cadetNumber: prev.cadetNumber,
+          action: "ADMIN_EDITED",
+          actorUid: actor.uid || actor.id || "admin",
+          actorName: actor.name || actor.email || "Administrator",
+          source: "excel_photo_import",
+          details: `Updated photo via Excel import (${fileName})`,
+          changedFields: {
+            currentPhotoUrl: { before: prevActive, after: normalizedUrl },
+          },
+          timestamp: nowIso,
+        });
+
+        // Also sync linked cadetProfile & publicCadetVerification if present
+        if (prev.linkedCadetProfileId) {
+          const cpIdx = sysStore.cadetProfiles.findIndex(
+            (cp: any) =>
+              cp.id === prev.linkedCadetProfileId || cp.userId === prev.claimedByUserId
+          );
+          if (cpIdx >= 0) {
+            sysStore.cadetProfiles[cpIdx] = {
+              ...sysStore.cadetProfiles[cpIdx],
+              photoUrl: normalizedUrl,
+              currentPhotoUrl: normalizedUrl,
+              originalPhotoUrl: sysStore.cadetProfiles[cpIdx].originalPhotoUrl || normalizedUrl,
+              photoApprovalStatus: "APPROVED",
+              publicPhotoApproved: true,
+              updatedAt: nowIso,
+            };
+          }
+          const pubIdx = sysStore.publicCadetVerifications.findIndex(
+            (pv: any) =>
+              pv.cadetProfileId === prev.linkedCadetProfileId ||
+              pv.cadetNumber === prev.cadetNumber
+          );
+          if (pubIdx >= 0) {
+            sysStore.publicCadetVerifications[pubIdx] = {
+              ...sysStore.publicCadetVerifications[pubIdx],
+              photoUrl: normalizedUrl,
+              publicPhotoApproved: true,
+              updatedAt: nowIso,
+            };
+          }
+        }
+
+        results.push({
+          rowIndex,
+          identifier: identifierLabel,
+          cadetNumber: prev.cadetNumber,
+          fullName: prev.fullName,
+          status: "updated",
+          imageUrl: normalizedUrl,
+          reason: "Photo updated in Central Cadet Database.",
+        });
+      });
+
+      if (updatedCount > 0) {
+        store.photoHistory = store.photoHistory.slice(0, 500);
+        writeCentralStore(store);
+
+        sysStore.auditLogs.unshift(
+          makeCadetSystemAuditEntry({
+            actor,
+            action: "CENTRAL_CADET_UPDATED",
+            details: `Bulk Excel photo import (${fileName}): updated ${updatedCount} cadet photo(s), ${unchangedCount} unchanged, ${unmatchedCount} unmatched. Backup: ${backupId}.`,
+          })
+        );
+        writeCadetSystemStore(sysStore);
+      }
+
+      return res.json({
+        success: true,
+        backupId,
+        totalRows: items.length,
+        updatedCount,
+        unchangedCount,
+        unmatchedCount,
+        invalidCount,
+        updatedRecords,
+        results,
         stats: buildOverviewStats(store),
       });
     }
@@ -3474,7 +3814,8 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
       const origPhoto = getOriginalPhotoUrl(rec);
       const isClaimedAndVerified = rec.claimStatus === "CLAIMED";
       const isPublicHistoricalPhoto =
-        rec.originalPhotoRef === "historical_import_url" && Boolean(origPhoto);
+        (rec.originalPhotoRef === "historical_import_url" || rec.photoApprovalStatus === "APPROVED") &&
+        Boolean(rec.currentPhotoUrl || origPhoto);
       const activePhoto =
         rec.photoApprovalStatus !== "REJECTED" &&
         (isClaimedAndVerified || isPublicHistoricalPhoto)

@@ -11,10 +11,18 @@ import {
   Database, Search, Plus, Edit3, Trash2, CheckCircle2, 
   AlertCircle, RefreshCw, Download, Upload, ExternalLink, 
   Eye, Save, X, RotateCcw, Shield, Check, Info, 
-  Sparkles, Sliders, ChevronRight, Layers, FileText
+  Sparkles, Sliders, ChevronRight, Layers, FileText, FileSpreadsheet
 } from "lucide-react";
 import { useCMS } from "../../context/CMSContext";
 import { syncAllPortalDataToDatabase } from "../../services/databaseSyncService";
+import {
+  adminCreateCentralCadet,
+  adminFetchCentralCadets,
+  adminUpdateCentralCadet,
+  normalizeSubmittedPhotoUrl,
+} from "../../services/centralCadetService";
+import { CadetPhotoExcelModal, downloadSampleCadetPhotoExcel } from "./CadetPhotoExcelModal";
+import { loadLocalCadetStore } from "../../services/cadetLocalStore";
 import { resolveMediaUrl } from "../../lib/api";
 import { 
   CMSContentItem, 
@@ -26,6 +34,8 @@ import {
   CMSSectionConfig, 
   CMSSiteSettings 
 } from "../../types/cms";
+import { CentralCadetRecord } from "../../types/centralCadet";
+import { LocalCadetRecord } from "../../types/cadetSync";
 
 type CMSTab = 
   | "overview" 
@@ -84,7 +94,7 @@ export function CMSControlCenter() {
     { id: "overview", label: "কন্ট্রোল ওভারভিউ", enLabel: "Overview", icon: LayoutDashboard },
     { id: "text", label: "সার্বজনীন টেক্সট এডিটর", enLabel: "Universal Text", icon: Type },
     { id: "homepage", label: "হোমপেজ ও সেকশন বিল্ডার", enLabel: "Homepage CMS", icon: Layout },
-    { id: "cadets", label: "ক্যাডেট ডিরেক্টরি", enLabel: "Cadets", icon: Users },
+    { id: "cadets", label: "ক্যাডেট ডিরেক্টরি ও Central DB", enLabel: "Cadets & Central DB", icon: Users },
     { id: "incharges", label: "হল অব ইন-চার্জেস ও নেতৃত্ব", enLabel: "In-Charges", icon: Medal },
     { id: "notices", label: "নোটিশ বোর্ড ও সার্কুলার", enLabel: "Notices", icon: Bell },
     { id: "activities", label: "ইভেন্টস ও কার্যক্রম", enLabel: "Activities", icon: Activity },
@@ -296,6 +306,54 @@ function CMSOverviewTab({
   showNotification: (msg: string, type?: "success" | "error" | "info") => void;
 }) {
   const cms = useCMS();
+  const [overviewCentralCadets, setOverviewCentralCadets] = useState<CentralCadetRecord[]>([]);
+  const [loadingOverviewCentral, setLoadingOverviewCentral] = useState(false);
+  const [showOverviewPhotoExcelModal, setShowOverviewPhotoExcelModal] = useState(false);
+
+  const loadOverviewCentralCadets = React.useCallback(async (forceLocalRefresh = false): Promise<CentralCadetRecord[]> => {
+    setLoadingOverviewCentral(true);
+    try {
+      const res = await adminFetchCentralCadets();
+      if (Array.isArray(res?.records) && res.records.length > 0) {
+        setOverviewCentralCadets(res.records);
+        return res.records;
+      }
+    } catch {
+      // Fall back to synchronized local cadet store below
+    }
+    try {
+      const localRes = await loadLocalCadetStore(forceLocalRefresh);
+      const mapped = (localRes.records || []).map(mapLocalRecordToCentralDisplay);
+      setOverviewCentralCadets(mapped);
+      return mapped;
+    } catch {
+      return overviewCentralCadets;
+    } finally {
+      setLoadingOverviewCentral(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadOverviewCentralCadets(false);
+  }, [loadOverviewCentralCadets]);
+
+  const handleDownloadSampleExcelFromOverview = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    const list =
+      overviewCentralCadets.length > 0
+        ? overviewCentralCadets
+        : await loadOverviewCentralCadets(false);
+    downloadSampleCadetPhotoExcel(list);
+    showNotification("স্যাম্পল Excel ফাইল ডাউনলোড শুরু হয়েছে!", "success");
+  };
+
+  const handleOpenPhotoExcelFromOverview = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (overviewCentralCadets.length === 0) {
+      await loadOverviewCentralCadets(false);
+    }
+    setShowOverviewPhotoExcelModal(true);
+  };
 
   // Search matches across universal text, cadets, and notices
   const searchResults = useMemo(() => {
@@ -529,8 +587,81 @@ function CMSOverviewTab({
               <p className="text-xs text-slate-400">নেভি ব্লু ও গোল্ডেন থিম, কলেজের লোগো, ফোন, ইমেইল ও সোশ্যাল লিংক।</p>
             </div>
           </div>
+
+          <div
+            onClick={(e) => void handleOpenPhotoExcelFromOverview(e)}
+            className="p-5 rounded-2xl bg-slate-950 border border-emerald-500/35 hover:border-emerald-400/70 hover:bg-slate-900/80 transition-all cursor-pointer flex flex-col justify-between gap-4 md:col-span-2 lg:col-span-3"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-4">
+                <div className="p-3 bg-emerald-500/15 rounded-xl text-emerald-300 shrink-0">
+                  <FileSpreadsheet size={20} />
+                </div>
+                <div className="space-y-1">
+                  <h4 className="text-sm font-bold text-white">
+                    Excel দিয়ে ক্যাডেট ছবির লিংক আপলোড (Bulk Photo Excel)
+                  </h4>
+                  <p className="text-xs text-slate-400">
+                    স্যাম্পল Excel ফাইল ডাউনলোড করে <span className="font-mono text-slate-200">Image URL</span> কলামে ছবির লিংক বসিয়ে আপলোড করুন অথবা আপনার Excel ফাইল (.xlsx / .xls / .csv) দিয়ে সরাসরি ছবি যুক্ত করুন।
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={loadingOverviewCentral}
+                  onClick={(e) => void handleDownloadSampleExcelFromOverview(e)}
+                  className="px-3.5 py-2 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Download size={14} />
+                  <span>স্যাম্পল Excel</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={loadingOverviewCentral}
+                  onClick={(e) => void handleOpenPhotoExcelFromOverview(e)}
+                  className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-lg shadow-emerald-500/20"
+                >
+                  <Upload size={14} />
+                  <span>Excel ফাইল আপলোড করুন</span>
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
+
+      <CadetPhotoExcelModal
+        open={showOverviewPhotoExcelModal}
+        onClose={() => setShowOverviewPhotoExcelModal(false)}
+        centralCadets={overviewCentralCadets}
+        showNotification={showNotification}
+        onCompleted={async (_res, updatedRecords) => {
+          if (updatedRecords.length > 0) {
+            const byNum = new Map<string, string>();
+            for (const rec of updatedRecords) {
+              const url = rec.currentPhotoUrl || rec.profilePhotoUrl || rec.originalPhotoUrl || "";
+              if (!url) continue;
+              if (rec.cadetNumber) byNum.set(String(rec.cadetNumber).trim(), url);
+              if (rec.officialCadetNumber) byNum.set(String(rec.officialCadetNumber).trim(), url);
+            }
+            for (const cmsCadet of cms.cadets) {
+              const matchedUrl = cmsCadet.cadetNumber
+                ? byNum.get(String(cmsCadet.cadetNumber).trim())
+                : undefined;
+              if (matchedUrl && cmsCadet.photo !== matchedUrl) {
+                try {
+                  await cms.saveCadet({ ...cmsCadet, photo: matchedUrl });
+                } catch {
+                  // Non-blocking sync for optional CMS mirror
+                }
+              }
+            }
+          }
+          await loadOverviewCentralCadets(true);
+        }}
+      />
     </div>
   );
 }
@@ -1100,30 +1231,244 @@ function CMSHomepageTab({ showNotification }: { showNotification: (msg: string, 
 }
 
 // ==========================================
-// 4. CADET DIRECTORY MANAGEMENT TAB
+// 4. CADET DIRECTORY & CENTRAL CADET DATABASE TAB
 // ==========================================
+function mapLocalRecordToCentralDisplay(rec: LocalCadetRecord): CentralCadetRecord {
+  const inferredBatch =
+    rec.battalion?.match(/\b(2023|2024|2025|2026)\b/)?.[1] ||
+    (rec.cadetNumber?.startsWith("26")
+      ? "2026"
+      : rec.cadetNumber?.startsWith("25")
+      ? "2025"
+      : rec.cadetNumber?.startsWith("24")
+      ? "2024"
+      : rec.cadetNumber?.startsWith("23")
+      ? "2023"
+      : "");
+
+  return {
+    internalRecordId: rec.id,
+    cadetNumber: rec.cadetNumber,
+    officialCadetNumber: rec.officialCadetNumber || rec.cadetNumber,
+    linkedProfileCadetNumber: rec.currentProfileCadetNumber || rec.cadetNumber,
+    exCadetNumber: rec.exCadetNumber || "",
+    idCardNumber: rec.idCardNumber || "",
+    claimStatus: rec.claimStatus || "UNCLAIMED",
+    claimedByUserId: null,
+    claimedByPermanentUserId: null,
+    linkedCadetProfileId: rec.cadetProfileId || null,
+    claimedAt: null,
+    claimApprovedBy: null,
+    claimApprovedByName: null,
+    fullName: rec.fullNameEnglish || "",
+    alternativeName: "",
+    banglaName: rec.fullNameBangla || "",
+    fatherName: "",
+    motherName: "",
+    gender: "",
+    dateOfBirth: "",
+    allDatesOfBirth: [],
+    bloodGroup: "",
+    mobileNumber: "",
+    allMobileNumbers: [],
+    guardianContact: "",
+    nidOrBirthCert: "",
+    emailAddress: "",
+    allEmails: [],
+    batch: inferredBatch,
+    wing: rec.wing || "Army Wing",
+    rank: rec.currentRank || "Cadet",
+    currentOrFormerStatus: rec.cadetStatus || (rec.isFormerCadet ? "Ex-Cadet" : "Active Cadet"),
+    isFormerCadet: Boolean(rec.isFormerCadet),
+    platoonResponsibility: rec.currentAppointment || "",
+    servicePeriod: rec.joiningDate || "",
+    previousDesignation: "",
+    certificateInfo: "",
+    additionalServiceRecords: "",
+    institution: rec.institution || "Cox's Bazar City College",
+    division: "",
+    district: "",
+    upazila: "",
+    fullAddress: "",
+    departmentOrGroup: rec.platoon || "",
+    profilePhotoUrl: rec.photoUrl || "",
+    originalPhotoUrl: rec.photoUrl || "",
+    currentPhotoUrl: rec.photoUrl || "",
+    photoVersion: 1,
+    photoApprovalStatus: rec.publicPhotoApproved ? "APPROVED" : "PENDING",
+    existingProfileUrl: "",
+    sourceFiles: [rec.sourceCollection || "local_store"],
+    otherDocuments: [],
+    additionalNotes: "",
+    nationality: "Bangladeshi",
+    dataSource: "json_import",
+    importBatchId: "LOCAL-STORE",
+    importedAt: rec.updatedAt || "",
+    importedBy: "System",
+    rawImportedFields: {},
+    missingFields: [],
+    duplicateFlags: [],
+    createdAt: rec.updatedAt || "",
+    updatedAt: rec.updatedAt || "",
+  };
+}
+
+function normalizeCmsRankCategory(rawRank: string): string {
+  const val = String(rawRank || "").toLowerCase();
+  if (val.includes("sergeant")) return "Sergeant";
+  if (val.includes("lance corporal")) return "Lance Corporal";
+  if (val.includes("corporal")) return "Corporal";
+  if (val.includes("cuo") || val.includes("under officer")) return "CUO";
+  if (val.includes("in-charge")) return "In-Charge";
+  return "Cadet";
+}
+
 function CMSCadetsTab({ showNotification }: { showNotification: (msg: string, type?: "success" | "error" | "info") => void }) {
   const cms = useCMS();
+  const [sourceMode, setSourceMode] = useState<"unified" | "central" | "cms">("unified");
   const [cadetSearch, setCadetSearch] = useState("");
   const [rankFilter, setRankFilter] = useState("All");
+  const [batchFilter, setBatchFilter] = useState("All");
   const [editingCadet, setEditingCadet] = useState<CMSCadetProfile | null>(null);
   const [isAddingNew, setIsAddingNew] = useState(false);
 
-  const ranks = ["All", "In-Charge", "CUO", "Sergeant", "Corporal", "Lance Corporal", "Cadet"];
+  const [centralCadets, setCentralCadets] = useState<CentralCadetRecord[]>([]);
+  const [centralLoading, setCentralLoading] = useState(true);
+  const [centralSourceLabel, setCentralSourceLabel] = useState<"live" | "local">("live");
+  const [editingCentral, setEditingCentral] = useState<Partial<CentralCadetRecord> | null>(null);
+  const [isAddingCentral, setIsAddingCentral] = useState(false);
+  const [savingCentral, setSavingCentral] = useState(false);
+  const [showPhotoExcelModal, setShowPhotoExcelModal] = useState(false);
 
-  const filteredCadets = useMemo(() => {
-    return cms.cadets.filter((c) => {
-      const matchRank = rankFilter === "All" || c.rank === rankFilter || (rankFilter === "In-Charge" && c.status === "In-Charge");
-      const matchSearch = 
-        !cadetSearch.trim() ||
-        c.name.toLowerCase().includes(cadetSearch.toLowerCase()) ||
-        (c.banglaName && c.banglaName.toLowerCase().includes(cadetSearch.toLowerCase())) ||
-        c.cadetNumber.includes(cadetSearch) ||
-        c.batch.includes(cadetSearch) ||
-        (c.department && c.department.toLowerCase().includes(cadetSearch.toLowerCase()));
-      return matchRank && matchSearch;
+  const loadCentralDatabase = React.useCallback(async (forceLocalRefresh = false) => {
+    setCentralLoading(true);
+    try {
+      const res = await adminFetchCentralCadets();
+      if (Array.isArray(res?.records) && res.records.length > 0) {
+        setCentralCadets(res.records);
+        setCentralSourceLabel("live");
+        return;
+      }
+    } catch {
+      // Fall back safely to synchronized local store below
+    }
+
+    try {
+      const localRes = await loadLocalCadetStore(forceLocalRefresh);
+      setCentralCadets((localRes.records || []).map(mapLocalRecordToCentralDisplay));
+      setCentralSourceLabel("local");
+    } catch {
+      // Keep existing state safely
+    } finally {
+      setCentralLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    void loadCentralDatabase(false);
+  }, [loadCentralDatabase]);
+
+  const ranks = ["All", "In-Charge", "CUO", "Sergeant", "Corporal", "Lance Corporal", "Cadet"];
+  const batches = ["All", "2026", "2025", "2024", "2023"];
+
+  const cmsByCadetNumber = useMemo(() => {
+    const map = new Map<string, CMSCadetProfile>();
+    for (const c of cms.cadets) {
+      if (c.cadetNumber) map.set(String(c.cadetNumber).trim(), c);
+    }
+    return map;
+  }, [cms.cadets]);
+
+  const unifiedItems = useMemo(() => {
+    type DirectoryEntry =
+      | { kind: "cms"; key: string; cadet: CMSCadetProfile; centralMatch?: CentralCadetRecord }
+      | { kind: "central"; key: string; central: CentralCadetRecord };
+
+    const centralByNumber = new Map<string, CentralCadetRecord>();
+    for (const r of centralCadets) {
+      if (r.cadetNumber) centralByNumber.set(String(r.cadetNumber).trim(), r);
+      if (r.officialCadetNumber) centralByNumber.set(String(r.officialCadetNumber).trim(), r);
+    }
+
+    const q = cadetSearch.trim().toLowerCase();
+    const entries: DirectoryEntry[] = [];
+
+    if (sourceMode === "cms" || sourceMode === "unified") {
+      for (const c of cms.cadets) {
+        entries.push({
+          kind: "cms",
+          key: `cms-${c.id}`,
+          cadet: c,
+          centralMatch: c.cadetNumber ? centralByNumber.get(String(c.cadetNumber).trim()) : undefined,
+        });
+      }
+    }
+
+    if (sourceMode === "central" || sourceMode === "unified") {
+      for (const rec of centralCadets) {
+        const numKey = String(rec.cadetNumber || "").trim();
+        if (sourceMode === "unified" && numKey && cmsByCadetNumber.has(numKey)) {
+          continue;
+        }
+        entries.push({
+          kind: "central",
+          key: `central-${rec.internalRecordId}`,
+          central: rec,
+        });
+      }
+    }
+
+    return entries.filter((entry) => {
+      if (entry.kind === "cms") {
+        const c = entry.cadet;
+        const normRank = normalizeCmsRankCategory(c.rank);
+        const matchRank =
+          rankFilter === "All" ||
+          c.rank === rankFilter ||
+          normRank === rankFilter ||
+          (rankFilter === "In-Charge" && c.status === "In-Charge");
+        const matchBatch = batchFilter === "All" || String(c.batch || "").includes(batchFilter);
+        const matchSearch =
+          !q ||
+          c.name.toLowerCase().includes(q) ||
+          (c.banglaName && c.banglaName.toLowerCase().includes(q)) ||
+          c.cadetNumber.toLowerCase().includes(q) ||
+          c.batch.toLowerCase().includes(q) ||
+          (c.department && c.department.toLowerCase().includes(q));
+        return matchRank && matchBatch && matchSearch;
+      }
+
+      const r = entry.central;
+      const normRank = normalizeCmsRankCategory(r.rank);
+      const matchRank = rankFilter === "All" || r.rank === rankFilter || normRank === rankFilter;
+      const effectiveBatch =
+        r.batch ||
+        (r.cadetNumber?.startsWith("26")
+          ? "2026"
+          : r.cadetNumber?.startsWith("25")
+          ? "2025"
+          : r.cadetNumber?.startsWith("24")
+          ? "2024"
+          : r.cadetNumber?.startsWith("23")
+          ? "2023"
+          : "");
+      const matchBatch =
+        batchFilter === "All" ||
+        effectiveBatch === batchFilter ||
+        String(r.servicePeriod || "").includes(batchFilter);
+      const matchSearch =
+        !q ||
+        r.fullName.toLowerCase().includes(q) ||
+        (r.banglaName && r.banglaName.toLowerCase().includes(q)) ||
+        (r.cadetNumber && r.cadetNumber.toLowerCase().includes(q)) ||
+        (r.officialCadetNumber && r.officialCadetNumber.toLowerCase().includes(q)) ||
+        (r.exCadetNumber && r.exCadetNumber.toLowerCase().includes(q)) ||
+        (r.batch && r.batch.toLowerCase().includes(q)) ||
+        (r.departmentOrGroup && r.departmentOrGroup.toLowerCase().includes(q)) ||
+        (r.bloodGroup && r.bloodGroup.toLowerCase().includes(q));
+      return matchRank && matchBatch && matchSearch;
     });
-  }, [cms.cadets, rankFilter, cadetSearch]);
+  }, [cms.cadets, centralCadets, cmsByCadetNumber, sourceMode, cadetSearch, rankFilter, batchFilter]);
 
   const handleCreateNew = () => {
     const newCadet: CMSCadetProfile = {
@@ -1147,6 +1492,38 @@ function CMSCadetsTab({ showNotification }: { showNotification: (msg: string, ty
     setIsAddingNew(true);
   };
 
+  const handlePublishCentralToCms = (rec: CentralCadetRecord) => {
+    const inferredBatch =
+      rec.batch ||
+      (rec.cadetNumber?.startsWith("26")
+        ? "2026"
+        : rec.cadetNumber?.startsWith("25")
+        ? "2025"
+        : rec.cadetNumber?.startsWith("24")
+        ? "2024"
+        : "2023");
+
+    const draft: CMSCadetProfile = {
+      id: `cadet-${rec.cadetNumber || Date.now()}`,
+      name: rec.fullName,
+      banglaName: rec.banglaName || "",
+      cadetNumber: rec.cadetNumber,
+      rank: normalizeCmsRankCategory(rec.rank) as any,
+      rankFull: rec.rank || "Cadet",
+      batch: inferredBatch,
+      department: rec.departmentOrGroup || "BNCC Platoon",
+      institution: rec.institution || "Cox's Bazar City College",
+      bloodGroup: rec.bloodGroup || "",
+      photo: rec.currentPhotoUrl || rec.originalPhotoUrl || rec.profilePhotoUrl || "",
+      status: rec.isFormerCadet ? "Alumni" : "Active",
+      isFeatured: false,
+      role: rec.platoonResponsibility || (rec.isFormerCadet ? "Ex-Cadet" : "Regular Cadet"),
+      bio: "Verified cadet record synchronized from Central Cadet Database.",
+    };
+    setEditingCadet(draft);
+    setIsAddingNew(true);
+  };
+
   const handleSaveCadet = async () => {
     if (!editingCadet || !editingCadet.name.trim() || !editingCadet.cadetNumber.trim()) {
       showNotification("ক্যাডেটের নাম ও ক্যাডেট নম্বর প্রদান বাধ্যতামূলক", "error");
@@ -1157,7 +1534,7 @@ function CMSCadetsTab({ showNotification }: { showNotification: (msg: string, ty
       showNotification(isAddingNew ? "নতুন ক্যাডেট প্রোফাইল যোগ করা হয়েছে!" : "ক্যাডেট প্রোফাইল আপডেট করা হয়েছে!");
       setEditingCadet(null);
       setIsAddingNew(false);
-    } catch (e) {
+    } catch {
       showNotification("ক্যাডেট তথ্য সংরক্ষণ ব্যর্থ হয়েছে", "error");
     }
   };
@@ -1169,34 +1546,184 @@ function CMSCadetsTab({ showNotification }: { showNotification: (msg: string, ty
     }
   };
 
+  const handleOpenNewCentral = () => {
+    setEditingCentral({
+      cadetNumber: "",
+      exCadetNumber: "",
+      fullName: "",
+      banglaName: "",
+      batch: "2026",
+      wing: "Army Wing",
+      rank: "Cadet",
+      currentOrFormerStatus: "Active Cadet",
+      isFormerCadet: false,
+      institution: "Cox's Bazar City College",
+      departmentOrGroup: "",
+      bloodGroup: "",
+      platoonResponsibility: "",
+      profilePhotoUrl: "",
+      currentPhotoUrl: "",
+    });
+    setIsAddingCentral(true);
+  };
+
+  const handleSaveCentral = async () => {
+    if (!editingCentral?.fullName?.trim() || !editingCentral?.cadetNumber?.trim()) {
+      showNotification("Central Database রেকর্ডের জন্য নাম ও ক্যাডেট নম্বর আবশ্যক", "error");
+      return;
+    }
+    setSavingCentral(true);
+    try {
+      const rawPhoto = String(editingCentral.currentPhotoUrl ?? editingCentral.profilePhotoUrl ?? "").trim();
+      const cleanedPhoto = rawPhoto ? normalizeSubmittedPhotoUrl(rawPhoto) || rawPhoto : "";
+      const payloadToSave: Partial<CentralCadetRecord> = {
+        ...editingCentral,
+        ...(rawPhoto ? { currentPhotoUrl: cleanedPhoto, profilePhotoUrl: cleanedPhoto } : {}),
+      };
+
+      if (isAddingCentral) {
+        await adminCreateCentralCadet(payloadToSave);
+        showNotification("Central Cadet Database-এ নতুন রেকর্ড যুক্ত হয়েছে!");
+      } else if (editingCentral.internalRecordId) {
+        await adminUpdateCentralCadet(editingCentral.internalRecordId, {
+          ...payloadToSave,
+          editReason: "Updated from Website Control Center Cadets & Central DB tab",
+        });
+        if (cleanedPhoto) {
+          const matchedCms = cmsByCadetNumber.get(String(editingCentral.cadetNumber || "").trim());
+          if (matchedCms && matchedCms.photo !== cleanedPhoto) {
+            await cms.saveCadet({ ...matchedCms, photo: cleanedPhoto });
+          }
+        }
+        showNotification("Central Cadet Database রেকর্ড আপডেট করা হয়েছে!");
+      }
+      setEditingCentral(null);
+      setIsAddingCentral(false);
+      await loadCentralDatabase(true);
+    } catch (err: any) {
+      showNotification(err?.message || "Central Database সংরক্ষণ ব্যর্থ হয়েছে", "error");
+    } finally {
+      setSavingCentral(false);
+    }
+  };
+
+  const unifiedTotalCount = useMemo(() => {
+    const seen = new Set(cms.cadets.map((c) => String(c.cadetNumber || "").trim()).filter(Boolean));
+    let extra = 0;
+    for (const r of centralCadets) {
+      const k = String(r.cadetNumber || "").trim();
+      if (!k || !seen.has(k)) extra += 1;
+    }
+    return cms.cadets.length + extra;
+  }, [cms.cadets, centralCadets]);
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h2 className="text-lg font-bold text-white flex items-center gap-2">
             <Users size={20} className="text-amber-400" />
-            <span>ক্যাডেট ডিরেক্টরি ম্যানেজমেন্ট ({cms.cadets.length} ক্যাডেট)</span>
+            <span>ক্যাডেট ডিরেক্টরি ও Central Cadet Database ({unifiedTotalCount} রেকর্ড)</span>
           </h2>
           <p className="text-xs text-slate-400">
-            নিয়মিত, সিনিয়র ও ইন-চার্জ ক্যাডেটদের তালিকা, পদবি, ছবি ও তথ্য ব্যবস্থাপনা করুন।
+            ওয়েবসাইট ডিরেক্টরি ({cms.cadets.length}) এবং Central Cadet Database ({centralCadets.length} ·{" "}
+            {centralSourceLabel === "live" ? "Live DB" : "Synchronized Local Store"}) একসাথে পরিচালনা করুন।
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           <input
             type="text"
             value={cadetSearch}
             onChange={(e) => setCadetSearch(e.target.value)}
-            placeholder="ক্যাডেট নাম বা নম্বর খুঁজুন..."
+            placeholder="নাম, ক্যাডেট নং, Ex-Cadet নং বা ব্যাচ..."
             className="px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:outline-none focus:border-amber-400"
           />
           <button
+            type="button"
+            onClick={() => void loadCentralDatabase(true)}
+            disabled={centralLoading}
+            className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            title="Refresh Central Cadet Database"
+          >
+            <RefreshCw size={14} className={centralLoading ? "animate-spin text-amber-400" : ""} />
+            <span>Refresh Central DB</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => downloadSampleCadetPhotoExcel(centralCadets)}
+            className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-400/30 font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
+            title="স্যাম্পল Excel টেমপ্লেট ডাউনলোড করুন"
+          >
+            <Download size={14} />
+            <span>স্যাম্পল Excel</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPhotoExcelModal(true)}
+            className="px-3.5 py-2 bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-400/40 font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
+            title="Excel ফাইলের মাধ্যমে ছবির লিংক আপলোড করুন"
+          >
+            <FileSpreadsheet size={14} />
+            <span>Excel দিয়ে ছবি আপলোড</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenNewCentral}
+            className="px-3.5 py-2 bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
+          >
+            <Database size={14} />
+            <span>+ Central DB রেকর্ড</span>
+          </button>
+          <button
+            type="button"
             onClick={handleCreateNew}
             className="px-4 py-2 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 shadow-lg shadow-amber-400/20 cursor-pointer"
           >
             <Plus size={15} />
-            <span>নতুন ক্যাডেট যোগ করুন</span>
+            <span>নতুন CMS ক্যাডেট</span>
           </button>
+        </div>
+      </div>
+
+      {/* Source & Batch Filters */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-3.5 rounded-2xl bg-slate-950/70 border border-slate-800">
+        <div className="flex flex-wrap items-center gap-2">
+          {[
+            { id: "unified", label: `সকল (Unified · ${unifiedTotalCount})` },
+            { id: "central", label: `Central Cadet Database (${centralCadets.length})` },
+            { id: "cms", label: `Website CMS Directory (${cms.cadets.length})` },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setSourceMode(tab.id as "unified" | "central" | "cms")}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                sourceMode === tab.id
+                  ? "bg-[#002147] text-amber-300 border border-amber-400/40"
+                  : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          {batches.map((b) => (
+            <button
+              key={b}
+              type="button"
+              onClick={() => setBatchFilter(b)}
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer ${
+                batchFilter === b
+                  ? "bg-rose-600 text-white"
+                  : "bg-slate-900 text-slate-400 hover:text-white border border-slate-800"
+              }`}
+            >
+              {b === "All" ? "সকল ব্যাচ" : b}
+            </button>
+          ))}
         </div>
       </div>
 
@@ -1205,6 +1732,7 @@ function CMSCadetsTab({ showNotification }: { showNotification: (msg: string, ty
         {ranks.map((r) => (
           <button
             key={r}
+            type="button"
             onClick={() => setRankFilter(r)}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
               rankFilter === r 
@@ -1218,71 +1746,387 @@ function CMSCadetsTab({ showNotification }: { showNotification: (msg: string, ty
       </div>
 
       {/* Cadets Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        {filteredCadets.map((c) => (
-          <div
-            key={c.id}
-            className="p-4 rounded-2xl bg-slate-950 border border-slate-800 hover:border-slate-700 transition-all flex flex-col justify-between space-y-3"
-          >
-            <div className="flex items-start gap-3.5">
-              <img
-                src={resolveMediaUrl(c.photo || "/assets/aistudio/dddf__1__7ebcab35.jpg")}
-                alt={c.name}
-                className="w-14 h-14 rounded-2xl object-cover object-top border border-slate-700 shrink-0 bg-slate-900"
-                onError={(e) => {
-                  (e.target as HTMLImageElement).src = resolveMediaUrl("/assets/aistudio/dddf__1__7ebcab35.jpg");
-                }}
-              />
-              <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30">
-                    {c.rank}
-                  </span>
-                  <span className="text-[10px] text-slate-400 font-mono">
-                    Batch {c.batch}
-                  </span>
+      {unifiedItems.length === 0 ? (
+        <div className="p-10 rounded-2xl bg-slate-950 border border-slate-800 text-center text-xs text-slate-400">
+          {centralLoading ? "Central Cadet Database লোড হচ্ছে..." : "কোনো ক্যাডেট রেকর্ড পাওয়া যায়নি।"}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {unifiedItems.map((entry) => {
+            if (entry.kind === "cms") {
+              const c = entry.cadet;
+              return (
+                <div
+                  key={entry.key}
+                  className="p-4 rounded-2xl bg-slate-950 border border-slate-800 hover:border-slate-700 transition-all flex flex-col justify-between space-y-3"
+                >
+                  <div className="flex items-start gap-3.5">
+                    <img
+                      src={resolveMediaUrl(c.photo || "/assets/aistudio/dddf__1__7ebcab35.jpg")}
+                      alt={c.name}
+                      className="w-14 h-14 rounded-2xl object-cover object-top border border-slate-700 shrink-0 bg-slate-900"
+                      onError={(e) => {
+                        (e.target as HTMLImageElement).src = resolveMediaUrl("/assets/aistudio/dddf__1__7ebcab35.jpg");
+                      }}
+                    />
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30">
+                          {c.rank}
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          Batch {c.batch}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                          {entry.centralMatch ? "CMS + Central DB" : "Website CMS"}
+                        </span>
+                      </div>
+                      <h4 className="text-xs font-bold text-white truncate">{c.name}</h4>
+                      {c.banglaName && (
+                        <p className="text-[11px] text-slate-400 truncate">{c.banglaName}</p>
+                      )}
+                      <p className="text-[10px] text-amber-400/90 font-mono">ID: {c.cadetNumber}</p>
+                    </div>
+                  </div>
+
+                  <div className="text-[11px] text-slate-400 space-y-1 border-t border-slate-900 pt-2">
+                    <div className="flex justify-between">
+                      <span>বিভাগ:</span>
+                      <span className="text-slate-300 font-medium truncate max-w-[150px]">{c.department || "—"}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>রক্তের গ্রুপ:</span>
+                      <span className="text-rose-400 font-bold">{c.bloodGroup || "—"}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 border-t border-slate-900 pt-2">
+                    {entry.centralMatch && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingCentral({ ...entry.centralMatch });
+                          setIsAddingCentral(false);
+                        }}
+                        className="px-2.5 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer"
+                      >
+                        <Database size={12} />
+                        <span>Central Edit</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingCadet({ ...c });
+                        setIsAddingNew(false);
+                      }}
+                      className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer"
+                    >
+                      <Edit3 size={13} />
+                      <span>এডিট</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteCadet(c.id, c.name)}
+                      className="p-1.5 text-rose-400 hover:bg-rose-950/60 rounded-lg transition-all cursor-pointer"
+                      title="Delete Cadet"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
                 </div>
-                <h4 className="text-xs font-bold text-white truncate">{c.name}</h4>
-                {c.banglaName && (
-                  <p className="text-[11px] text-slate-400 truncate">{c.banglaName}</p>
-                )}
-                <p className="text-[10px] text-amber-400/90 font-mono">ID: {c.cadetNumber}</p>
-              </div>
-            </div>
+              );
+            }
 
-            <div className="text-[11px] text-slate-400 space-y-1 border-t border-slate-900 pt-2">
-              <div className="flex justify-between">
-                <span>বিভাগ:</span>
-                <span className="text-slate-300 font-medium truncate max-w-[150px]">{c.department || "—"}</span>
-              </div>
-              <div className="flex justify-between">
-                <span>রক্তের গ্রুপ:</span>
-                <span className="text-rose-400 font-bold">{c.bloodGroup || "—"}</span>
-              </div>
-            </div>
+            const rec = entry.central;
+            const photoSrc = rec.currentPhotoUrl || rec.originalPhotoUrl || rec.profilePhotoUrl || "";
+            const inCms = Boolean(rec.cadetNumber && cmsByCadetNumber.has(String(rec.cadetNumber).trim()));
+            return (
+              <div
+                key={entry.key}
+                className="p-4 rounded-2xl bg-slate-950 border border-emerald-500/25 hover:border-emerald-400/50 transition-all flex flex-col justify-between space-y-3"
+              >
+                <div className="flex items-start gap-3.5">
+                  <img
+                    src={resolveMediaUrl(photoSrc || "https://i.ibb.co/Fb3R6wR/Bncc-logo.png")}
+                    alt={rec.fullName}
+                    referrerPolicy="no-referrer"
+                    className={
+                      photoSrc
+                        ? "w-14 h-14 rounded-2xl object-cover object-top border border-emerald-500/40 shrink-0 bg-slate-900"
+                        : "w-14 h-14 rounded-2xl object-contain p-2 border border-slate-700 shrink-0 bg-slate-900 opacity-75"
+                    }
+                    onError={(e) => {
+                      (e.target as HTMLImageElement).src = "https://i.ibb.co/Fb3R6wR/Bncc-logo.png";
+                    }}
+                  />
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-400/20 text-amber-300 border border-amber-400/30">
+                        {rec.rank || "Cadet"}
+                      </span>
+                      {rec.batch && (
+                        <span className="text-[10px] text-slate-400 font-mono">
+                          Batch {rec.batch}
+                        </span>
+                      )}
+                      <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                        Central DB
+                      </span>
+                    </div>
+                    <h4 className="text-xs font-bold text-white truncate">{rec.fullName}</h4>
+                    {rec.banglaName && (
+                      <p className="text-[11px] text-slate-400 truncate">{rec.banglaName}</p>
+                    )}
+                    <p className="text-[10px] text-amber-400/90 font-mono truncate">
+                      ID: {rec.cadetNumber}
+                      {rec.exCadetNumber ? ` • Ex: ${rec.exCadetNumber}` : ""}
+                    </p>
+                  </div>
+                </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-slate-900 pt-2">
-              <button
-                onClick={() => {
-                  setEditingCadet({ ...c });
-                  setIsAddingNew(false);
-                }}
-                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer"
-              >
-                <Edit3 size={13} />
-                <span>এডিট</span>
-              </button>
-              <button
-                onClick={() => handleDeleteCadet(c.id, c.name)}
-                className="p-1.5 text-rose-400 hover:bg-rose-950/60 rounded-lg transition-all"
-                title="Delete Cadet"
-              >
-                <Trash2 size={14} />
-              </button>
-            </div>
+                <div className="text-[11px] text-slate-400 space-y-1 border-t border-slate-900 pt-2">
+                  <div className="flex justify-between gap-2">
+                    <span>অবস্থা:</span>
+                    <span className="text-slate-200 font-medium truncate">
+                      {rec.currentOrFormerStatus || (rec.isFormerCadet ? "Ex-Cadet" : "Active Cadet")}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span>Claim Status:</span>
+                    <span
+                      className={`font-bold ${
+                        rec.claimStatus === "CLAIMED"
+                          ? "text-emerald-400"
+                          : rec.claimStatus === "PENDING_CLAIM"
+                          ? "text-amber-300"
+                          : "text-slate-400"
+                      }`}
+                    >
+                      {rec.claimStatus}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 border-t border-slate-900 pt-2">
+                  {!inCms && (
+                    <button
+                      type="button"
+                      onClick={() => handlePublishCentralToCms(rec)}
+                      className="px-2.5 py-1.5 bg-amber-400/15 hover:bg-amber-400/25 text-amber-300 text-[11px] font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer"
+                      title="Add this Central DB cadet to Website CMS Directory"
+                    >
+                      <Plus size={12} />
+                      <span>CMS-এ যুক্ত করুন</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingCentral({ ...rec });
+                      setIsAddingCentral(false);
+                    }}
+                    className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-lg flex items-center gap-1 transition-all cursor-pointer"
+                  >
+                    <Edit3 size={13} />
+                    <span>এডিট</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Create / Edit Central Cadet Database Modal */}
+      <AnimatePresence>
+        {editingCentral && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-slate-900 border border-emerald-500/40 rounded-3xl max-w-xl w-full max-h-[90vh] overflow-y-auto shadow-2xl p-6 space-y-5"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-4">
+                <h3 className="text-base font-bold text-white flex items-center gap-2">
+                  <Database size={16} className="text-emerald-400" />
+                  <span>
+                    {isAddingCentral
+                      ? "Central Cadet Database — নতুন রেকর্ড"
+                      : "Central Cadet Database রেকর্ড সম্পাদনা"}
+                  </span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setEditingCentral(null)}
+                  className="text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                <div>
+                  <label className="block text-slate-300 font-bold mb-1">Full Name (English) *</label>
+                  <input
+                    type="text"
+                    value={editingCentral.fullName || ""}
+                    onChange={(e) =>
+                      setEditingCentral({ ...editingCentral, fullName: e.target.value })
+                    }
+                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-bold mb-1">নাম (বাংলা)</label>
+                  <input
+                    type="text"
+                    value={editingCentral.banglaName || ""}
+                    onChange={(e) =>
+                      setEditingCentral({ ...editingCentral, banglaName: e.target.value })
+                    }
+                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-bold mb-1">Cadet Number *</label>
+                  <input
+                    type="text"
+                    value={editingCentral.cadetNumber || ""}
+                    onChange={(e) =>
+                      setEditingCentral({ ...editingCentral, cadetNumber: e.target.value })
+                    }
+                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-mono focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-bold mb-1">Ex-Cadet Number</label>
+                  <input
+                    type="text"
+                    value={editingCentral.exCadetNumber || ""}
+                    onChange={(e) =>
+                      setEditingCentral({ ...editingCentral, exCadetNumber: e.target.value })
+                    }
+                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-mono focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-bold mb-1">Rank</label>
+                  <input
+                    type="text"
+                    value={editingCentral.rank || ""}
+                    onChange={(e) =>
+                      setEditingCentral({ ...editingCentral, rank: e.target.value })
+                    }
+                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-bold mb-1">Batch</label>
+                  <input
+                    type="text"
+                    value={editingCentral.batch || ""}
+                    onChange={(e) =>
+                      setEditingCentral({ ...editingCentral, batch: e.target.value })
+                    }
+                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-mono focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-bold mb-1">Cadet Status</label>
+                  <select
+                    value={editingCentral.isFormerCadet ? "Ex-Cadet" : "Active Cadet"}
+                    onChange={(e) => {
+                      const former = e.target.value === "Ex-Cadet";
+                      setEditingCentral({
+                        ...editingCentral,
+                        isFormerCadet: former,
+                        currentOrFormerStatus: former ? "Ex-Cadet" : "Active Cadet",
+                      });
+                    }}
+                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-emerald-400"
+                  >
+                    <option value="Active Cadet">Active Cadet</option>
+                    <option value="Ex-Cadet">Ex-Cadet</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-slate-300 font-bold mb-1">Platoon / Department</label>
+                  <input
+                    type="text"
+                    value={editingCentral.departmentOrGroup || ""}
+                    onChange={(e) =>
+                      setEditingCentral({ ...editingCentral, departmentOrGroup: e.target.value })
+                    }
+                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-slate-300 font-bold mb-1">Appointment / Responsibility</label>
+                  <input
+                    type="text"
+                    value={editingCentral.platoonResponsibility || ""}
+                    onChange={(e) =>
+                      setEditingCentral({ ...editingCentral, platoonResponsibility: e.target.value })
+                    }
+                    className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white focus:outline-none focus:border-emerald-400"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-slate-300 font-bold mb-1">Photo / Image URL (ছবির লিংক)</label>
+                  <div className="flex items-center gap-3">
+                    {(editingCentral.currentPhotoUrl || editingCentral.profilePhotoUrl) && (
+                      <img
+                        src={resolveMediaUrl(
+                          normalizeSubmittedPhotoUrl(
+                            String(editingCentral.currentPhotoUrl || editingCentral.profilePhotoUrl || "")
+                          ) || String(editingCentral.currentPhotoUrl || editingCentral.profilePhotoUrl || "")
+                        )}
+                        alt={editingCentral.fullName || "Cadet Preview"}
+                        referrerPolicy="no-referrer"
+                        className="w-11 h-11 rounded-xl object-cover object-top border border-emerald-500/40 bg-slate-950 shrink-0"
+                      />
+                    )}
+                    <input
+                      type="text"
+                      value={editingCentral.currentPhotoUrl ?? editingCentral.profilePhotoUrl ?? ""}
+                      onChange={(e) =>
+                        setEditingCentral({
+                          ...editingCentral,
+                          currentPhotoUrl: e.target.value,
+                          profilePhotoUrl: e.target.value,
+                        })
+                      }
+                      placeholder="https://... বা Google Drive শেয়ার লিংক"
+                      className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-xl text-white font-mono focus:outline-none focus:border-emerald-400"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setEditingCentral(null)}
+                  className="px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-xl text-xs font-bold cursor-pointer"
+                >
+                  বাতিল
+                </button>
+                <button
+                  type="button"
+                  disabled={savingCentral}
+                  onClick={() => void handleSaveCentral()}
+                  className="px-5 py-2 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Save size={14} />
+                  <span>{savingCentral ? "সংরক্ষণ হচ্ছে..." : "Central DB সংরক্ষণ করুন"}</span>
+                </button>
+              </div>
+            </motion.div>
           </div>
-        ))}
-      </div>
+        )}
+      </AnimatePresence>
 
       {/* Create / Edit Cadet Modal */}
       <AnimatePresence>
@@ -1454,6 +2298,35 @@ function CMSCadetsTab({ showNotification }: { showNotification: (msg: string, ty
           </div>
         )}
       </AnimatePresence>
+
+      <CadetPhotoExcelModal
+        open={showPhotoExcelModal}
+        onClose={() => setShowPhotoExcelModal(false)}
+        centralCadets={centralCadets}
+        showNotification={showNotification}
+        onCompleted={async (_res, updatedRecords) => {
+          if (updatedRecords.length > 0) {
+            const byNum = new Map<string, string>();
+            for (const rec of updatedRecords) {
+              const url = rec.currentPhotoUrl || rec.profilePhotoUrl || rec.originalPhotoUrl || "";
+              if (!url) continue;
+              if (rec.cadetNumber) byNum.set(String(rec.cadetNumber).trim(), url);
+              if (rec.officialCadetNumber) byNum.set(String(rec.officialCadetNumber).trim(), url);
+            }
+            for (const cmsCadet of cms.cadets) {
+              const matchedUrl = cmsCadet.cadetNumber ? byNum.get(String(cmsCadet.cadetNumber).trim()) : undefined;
+              if (matchedUrl && cmsCadet.photo !== matchedUrl) {
+                try {
+                  await cms.saveCadet({ ...cmsCadet, photo: matchedUrl });
+                } catch {
+                  // Non-blocking sync for optional CMS mirror
+                }
+              }
+            }
+          }
+          await loadCentralDatabase(true);
+        }}
+      />
     </div>
   );
 }

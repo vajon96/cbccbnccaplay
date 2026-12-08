@@ -640,6 +640,101 @@
       },
       "required": ["requestType", "reason", "requestedByUid", "status", "createdAt"]
     },
+    "certificate_application": {
+      "title": "BNCC Certificate Application",
+      "description": "Cadet certificate application with auto-retrieved profile data and admin pre-approval editorial state.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "permanentUserId": { "type": "string", "maxLength": 64 },
+        "cadetProfileId": { "type": "string", "maxLength": 128 },
+        "cadetNumber": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["Draft", "Pending", "Under Review", "Revision Required", "Approved", "Rejected", "Issued"] },
+        "certificateType": { "type": "string", "maxLength": 160 },
+        "purpose": { "type": "string", "maxLength": 300 },
+        "rankScope": { "type": "string", "enum": ["certificate_only", "update_permanent"] },
+        "draftData": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "userId", "cadetNumber", "status", "certificateType", "draftData"]
+    },
+    "issued_certificate": {
+      "title": "Officially Issued BNCC Certificate",
+      "description": "Immutable issued certificate record containing frozen snapshot, serial number, PDF link, and revocation/reissue metadata.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "certificateId": { "type": "string", "maxLength": 128 },
+        "serialNumber": { "type": "string", "maxLength": 64 },
+        "applicationId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "cadetNumber": { "type": "string", "maxLength": 64 },
+        "certificateType": { "type": "string", "maxLength": 160 },
+        "status": { "type": "string", "enum": ["Issued", "Revoked"] },
+        "revisionNumber": { "type": "integer" },
+        "issueDate": { "type": "string", "maxLength": 32 },
+        "issuedAt": { "type": "string", "format": "date-time" },
+        "issuedByUid": { "type": "string", "maxLength": 128 },
+        "issuedByName": { "type": "string", "maxLength": 160 },
+        "pdfStorageUrl": { "type": "string", "maxLength": 500 },
+        "certificateDataSnapshot": { "type": "object" }
+      },
+      "required": ["certificateId", "serialNumber", "applicationId", "ownerUid", "userId", "cadetNumber", "status", "revisionNumber", "certificateDataSnapshot"]
+    },
+    "certificate_template": {
+      "title": "Certificate Design & Body Template",
+      "description": "Admin-managed Certificate of Endorsement layout, borders, logos, signatory, and body template.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "certificateType": { "type": "string", "maxLength": 160 },
+        "certificateTitle": { "type": "string", "maxLength": 200 },
+        "bodyTemplate": { "type": "string", "maxLength": 15000 },
+        "authorizedPersonName": { "type": "string", "maxLength": 160 },
+        "authorizedPersonDesignation": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "certificateType", "certificateTitle", "bodyTemplate"]
+    },
+    "public_certificate_verification": {
+      "title": "Public Certificate Verification Projection",
+      "description": "Strictly non-PII public lookup record keyed by certificateId or serialNumber for QR verification.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "certificateId": { "type": "string", "maxLength": 128 },
+        "serialNumber": { "type": "string", "maxLength": 64 },
+        "cadetName": { "type": "string", "maxLength": 160 },
+        "cadetNumber": { "type": "string", "maxLength": 64 },
+        "cadetRank": { "type": "string", "maxLength": 80 },
+        "certificateType": { "type": "string", "maxLength": 160 },
+        "issueDate": { "type": "string", "maxLength": 32 },
+        "issuingInstitution": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["Valid", "Revoked"] },
+        "revisionNumber": { "type": "integer" }
+      },
+      "required": ["certificateId", "serialNumber", "cadetName", "cadetNumber", "certificateType", "issueDate", "issuingInstitution", "status"]
+    },
+    "certificate_audit_log": {
+      "title": "Immutable Certificate Audit Log",
+      "description": "Append-only audit trail for certificate applications, field diffs, approvals, issuance, reissues, and revocations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 160 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "action", "actorUid", "targetId", "timestamp"]
+    },
     "generic_admin_record": {
       "title": "Admin Managed Record",
       "description": "Protected operational or audit document managed by admins.",
@@ -721,6 +816,11 @@
     "/cadet_profile_number_history/{historyId}": { "schema": "cadet_profile_number_history", "description": "Immutable admin audit trail for Current Profile Cadet Number updates preserving Official Historical Cadet Numbers" },
     "/admin_deletion_audit_logs/{logId}": { "schema": "admin_deletion_audit_log", "description": "Immutable zero-PII audit trail of coordinated user and cadet record deletions" },
     "/cadet_identity_correction_requests/{requestId}": { "schema": "cadet_identity_correction_request", "description": "Dual-admin queued high-risk identity reassignment and historical number correction requests" },
+    "/certificate_applications/{applicationId}": { "schema": "certificate_application", "description": "Cadet certificate applications with auto-filled database details and admin review workflow" },
+    "/issued_certificates/{certificateId}": { "schema": "issued_certificate", "description": "Immutable officially issued BNCC certificates with data snapshots and revocation state" },
+    "/certificate_templates/{templateId}": { "schema": "certificate_template", "description": "Admin-managed BNCC certificate templates and design rules" },
+    "/public_certificate_verifications/{lookupKey}": { "schema": "public_certificate_verification", "description": "Strictly non-PII public certificate verification records keyed by Certificate ID or Serial Number" },
+    "/certificate_audit_logs/{logId}": { "schema": "certificate_audit_log", "description": "Immutable audit log for all certificate applications, edits, approvals, reissues, and revocations" },
     "/test/{id}": { "schema": "generic_admin_record", "description": "Firestore connectivity check document" }
   }
 }

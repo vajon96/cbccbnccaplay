@@ -135,12 +135,20 @@ export function CadetVerifyPage() {
             >
               <ArrowLeft size={14} /> Return Home
             </Link>
-            <Link
-              to="/qr-scan"
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C5A059] hover:underline"
-            >
-              <QrCode size={14} /> Open Camera QR Scanner
-            </Link>
+            <div className="flex flex-wrap items-center gap-4">
+              <Link
+                to="/verify-certificate"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-300 hover:underline"
+              >
+                <Award size={14} /> Verify Official Certificate
+              </Link>
+              <Link
+                to="/qr-scan"
+                className="inline-flex items-center gap-1.5 text-xs font-bold text-[#C5A059] hover:underline"
+              >
+                <QrCode size={14} /> Open Camera QR Scanner
+              </Link>
+            </div>
           </div>
 
           <div className="space-y-2">

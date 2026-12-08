@@ -29,6 +29,7 @@ import {
   Unlink,
   Trash2,
   UserX,
+  Image as ImageIcon,
 } from "lucide-react";
 import {
   CadetClaimRequest,
@@ -65,11 +66,13 @@ import {
   adminReviewUserProfileCompletion,
   adminUpdateCentralCadet,
   adminUpdateCentralRecordNumbers,
+  normalizeSubmittedPhotoUrl,
 } from "../../services/centralCadetService";
 import { resolveMediaUrl } from "../../lib/api";
 import { getSession } from "../../lib/auth";
 import { RecordDeletionModal } from "./RecordDeletionModal";
 import { LocalSyncManagerCard } from "./LocalSyncManagerCard";
+import { CadetPhotoExcelModal, downloadSampleCadetPhotoExcel } from "../cms/CadetPhotoExcelModal";
 
 function CadetThumb({
   photoUrl,
@@ -184,6 +187,7 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
     initialMode: DeletionOperationMode;
     label: string;
   } | null>(null);
+  const [showPhotoExcelModal, setShowPhotoExcelModal] = useState(false);
 
   const onNotifyRef = useRef(onNotify);
   const onPendingClaimsRef = useRef(onPendingClaimsCountChange);
@@ -516,7 +520,7 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
       upazila: rec.upazila || "",
       fullAddress: rec.fullAddress || "",
       departmentOrGroup: rec.departmentOrGroup || "",
-      profilePhotoUrl: rec.profilePhotoUrl || "",
+      profilePhotoUrl: rec.currentPhotoUrl || rec.originalPhotoUrl || rec.profilePhotoUrl || "",
       additionalNotes: rec.additionalNotes || "",
       editReason: "",
     });
@@ -527,7 +531,13 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
     e.preventDefault();
     setSavingRecord(true);
     try {
-      const payload = { ...recordForm };
+      const payload: Record<string, any> = { ...recordForm };
+      const rawPhoto = String(payload.profilePhotoUrl || "").trim();
+      if (rawPhoto) {
+        const normalizedPhoto = normalizeSubmittedPhotoUrl(rawPhoto) || rawPhoto;
+        payload.profilePhotoUrl = normalizedPhoto;
+        payload.currentPhotoUrl = normalizedPhoto;
+      }
       if (editingRecord) {
         await adminUpdateCentralCadet(editingRecord.internalRecordId, payload);
         onNotify?.("success", `Updated Central Record ${editingRecord.cadetNumber}`);
@@ -1007,6 +1017,22 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => downloadSampleCadetPhotoExcel(records)}
+            className="px-3.5 py-2 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-400/30 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            title="Download Sample Excel template for Cadet Image Links"
+          >
+            <Download size={14} /> Sample Photo Excel
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowPhotoExcelModal(true)}
+            className="px-3.5 py-2 rounded-xl bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-400/35 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+            title="Upload an Excel file containing Cadet Image URLs"
+          >
+            <ImageIcon size={14} /> Upload Photo Excel
+          </button>
           <button
             type="button"
             onClick={openCreateModal}
@@ -2086,6 +2112,36 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
       {/* TAB 3: DATA IMPORT & BACKUPS */}
       {activeTab === "import" && (
         <div className="space-y-6">
+          {/* Bulk Cadet Photo Links Upload (Excel / CSV) */}
+          <div className="bg-[#061830] border border-sky-500/30 rounded-2xl p-6 flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="space-y-1">
+              <h3 className="text-base font-extrabold text-white flex items-center gap-2">
+                <ImageIcon size={18} className="text-sky-400" />
+                Bulk Cadet Photo Links Upload (Excel / CSV)
+              </h3>
+              <p className="text-xs text-slate-300">
+                Download the pre-filled Sample Excel template, paste each cadet&apos;s image URL (or Google Drive share link / Excel hyperlink) in the{" "}
+                <span className="font-mono text-amber-300">Image URL</span> column, and upload to update Central Cadet Database photos with live preview.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => downloadSampleCadetPhotoExcel(records)}
+                className="px-4 py-2.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-400/35 text-amber-200 text-xs font-bold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <Download size={14} /> Download Sample Photo Excel (.xlsx)
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPhotoExcelModal(true)}
+                className="px-4 py-2.5 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-extrabold inline-flex items-center gap-2 cursor-pointer"
+              >
+                <FileSpreadsheet size={14} /> Upload Image Links Excel
+              </button>
+            </div>
+          </div>
+
           <div className="bg-[#061830] border border-white/10 rounded-2xl p-6 space-y-5">
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div>
@@ -3311,6 +3367,18 @@ export const CentralCadetDatabaseWorkspace: React.FC<CentralCadetDatabaseWorkspa
             res.firestoreSyncWarning ? "error" : "success",
             res.firestoreSyncWarning ? `${baseMsg} Warning: ${res.firestoreSyncWarning}` : baseMsg
           );
+        }}
+      />
+
+      <CadetPhotoExcelModal
+        open={showPhotoExcelModal}
+        onClose={() => setShowPhotoExcelModal(false)}
+        centralCadets={records}
+        showNotification={(msg, type) =>
+          onNotifyRef.current?.(type === "error" ? "error" : "success", msg)
+        }
+        onCompleted={async () => {
+          await loadAllData();
         }}
       />
     </div>

@@ -1,0 +1,2000 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import {
+  AlertTriangle,
+  Award,
+  CheckCircle2,
+  ClipboardList,
+  Download,
+  ExternalLink,
+  Eye,
+  FileCheck2,
+  FileText,
+  History,
+  Loader2,
+  Printer,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Search,
+  Settings2,
+  ShieldAlert,
+  ShieldCheck,
+  Upload,
+  X,
+  XCircle,
+} from "lucide-react";
+import {
+  CERTIFICATE_PURPOSES,
+  CERTIFICATE_RANK_OPTIONS,
+  DEFAULT_BNCC_LOGO_PATH,
+  DEFAULT_CERTIFICATE_TEMPLATE,
+  DEFAULT_COLLEGE_LOGO_PATH,
+  computeMissingCertificateFields,
+  renderCertificateBodyTemplate,
+} from "../../lib/certificateTemplates";
+import {
+  adminApproveAndIssueCertificate,
+  adminReissueCertificate,
+  adminRevokeCertificate,
+  adminSaveCertificateApplication,
+  adminUpdateCertificateTemplate,
+  fetchStoredCertificatePdfBlob,
+  getAdminCadetAutoFillBundle,
+  getAdminCertificatesOverview,
+} from "../../services/certificateService";
+import type {
+  CertificateApplication,
+  CertificateAuditEntry,
+  CertificateDraftData,
+  CertificateOverviewStats,
+  CertificateStatus,
+  CertificateTemplate,
+  IssuedCertificate,
+  RankUpdateScope,
+} from "../../types/certificate";
+import {
+  printCertificateElement,
+  renderCertificateElementToPdf,
+  triggerBlobDownload,
+} from "../../utils/certificatePdf";
+import { CertificateRenderer } from "../certificates/CertificateRenderer";
+
+interface CertificateManagementWorkspaceProps {
+  onNotify?: (msg: string, type?: "success" | "error") => void;
+}
+
+type WorkspaceTab = "applications" | "issued" | "template" | "audit";
+
+const STATUS_FILTERS: Array<"ALL" | CertificateStatus> = [
+  "ALL",
+  "Pending",
+  "Under Review",
+  "Revision Required",
+  "Issued",
+  "Rejected",
+  "Draft",
+];
+
+function statusPillClass(status: string): string {
+  switch (status) {
+    case "Issued":
+    case "Approved":
+      return "bg-emerald-500/20 text-emerald-300 border-emerald-500/40";
+    case "Pending":
+      return "bg-amber-500/20 text-amber-300 border-amber-500/40";
+    case "Under Review":
+      return "bg-sky-500/20 text-sky-300 border-sky-500/40";
+    case "Revision Required":
+      return "bg-orange-500/20 text-orange-300 border-orange-500/40";
+    case "Rejected":
+    case "Revoked":
+      return "bg-rose-500/20 text-rose-300 border-rose-500/40";
+    default:
+      return "bg-slate-500/20 text-slate-300 border-slate-500/40";
+  }
+}
+
+export const CertificateManagementWorkspace: React.FC<
+  CertificateManagementWorkspaceProps
+> = ({ onNotify }) => {
+  const [loading, setLoading] = useState(true);
+  const [subTab, setSubTab] = useState<WorkspaceTab>("applications");
+  const [stats, setStats] = useState<CertificateOverviewStats>({
+    totalApplications: 0,
+    draftCount: 0,
+    pendingCount: 0,
+    underReviewCount: 0,
+    revisionRequiredCount: 0,
+    approvedCount: 0,
+    issuedCount: 0,
+    rejectedCount: 0,
+    revokedCount: 0,
+  });
+  const [applications, setApplications] = useState<
+    Array<
+      CertificateApplication & {
+        liveProfileRank?: string;
+        liveProfilePhotoUrl?: string;
+        liveMissingFields?: string[];
+      }
+    >
+  >([]);
+  const [issuedCertificates, setIssuedCertificates] = useState<IssuedCertificate[]>([]);
+  const [activeTemplate, setActiveTemplate] = useState<CertificateTemplate>(
+    DEFAULT_CERTIFICATE_TEMPLATE
+  );
+  const [auditLogs, setAuditLogs] = useState<CertificateAuditEntry[]>([]);
+
+  // Filters
+  const [searchQuery, setSearchQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"ALL" | CertificateStatus>("ALL");
+
+  // Selected Application & 20-Field Editor
+  const [selectedAppId, setSelectedAppId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<CertificateDraftData | null>(null);
+  const [editRankScope, setEditRankScope] = useState<RankUpdateScope>("certificate_only");
+  const [editReviewNotes, setEditReviewNotes] = useState("");
+  const [revisionReason, setRevisionReason] = useState("");
+  const [allowMissingPhotoOverride, setAllowMissingPhotoOverride] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  // Template Editor State
+  const [templateDraft, setTemplateDraft] = useState<CertificateTemplate>(
+    DEFAULT_CERTIFICATE_TEMPLATE
+  );
+
+  // Issued View / Reissue / Revoke Modals
+  const [viewingIssued, setViewingIssued] = useState<IssuedCertificate | null>(null);
+  const [reissuingCert, setReissuingCert] = useState<IssuedCertificate | null>(null);
+  const [reissueDraft, setReissueDraft] = useState<CertificateDraftData | null>(null);
+  const [reissueReason, setReissueReason] = useState("");
+  const [reissueRankScope, setReissueRankScope] =
+    useState<RankUpdateScope>("certificate_only");
+  const [revokingCert, setRevokingCert] = useState<IssuedCertificate | null>(null);
+  const [revokeReason, setRevokeReason] = useState("");
+
+  // Full-resolution offscreen render target for crisp PDF generation & upload
+  const fullPdfExportRef = useRef<HTMLDivElement>(null);
+  const [pdfRenderState, setPdfRenderState] = useState<{
+    draft: CertificateDraftData;
+    certificateId: string;
+    isRevoked?: boolean;
+  } | null>(null);
+  const reissueExportRef = useRef<HTMLDivElement>(null);
+  const modalPreviewRef = useRef<HTMLDivElement>(null);
+
+  const notify = (text: string, type: "success" | "error" = "success") => {
+    onNotify?.(text, type);
+  };
+
+  const loadOverview = useCallback(async (preserveSelection = true) => {
+    setLoading(true);
+    try {
+      const res = await getAdminCertificatesOverview();
+      setStats(res.stats);
+      setApplications(res.applications);
+      setIssuedCertificates(res.issuedCertificates);
+      setActiveTemplate(res.activeTemplate);
+      setTemplateDraft(res.activeTemplate);
+      setAuditLogs(res.auditLogs);
+
+      if (!preserveSelection || !selectedAppId) {
+        const firstPending =
+          res.applications.find((a) => a.status === "Pending") || res.applications[0];
+        if (firstPending) {
+          setSelectedAppId(firstPending.id);
+          setEditDraft({ ...firstPending.draftData });
+          setEditRankScope(firstPending.rankScope || "certificate_only");
+          setEditReviewNotes(firstPending.adminReviewNotes || "");
+          setRevisionReason(firstPending.rejectionOrRevisionReason || "");
+          setAllowMissingPhotoOverride(false);
+        }
+      }
+    } catch (err: any) {
+      notify(err?.message || "Failed to load certificate overview.", "error");
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedAppId]);
+
+  useEffect(() => {
+    void loadOverview(false);
+  }, []);
+
+  const selectedApp = useMemo(
+    () => applications.find((a) => a.id === selectedAppId) || null,
+    [applications, selectedAppId]
+  );
+
+  const handleSelectApplication = (appItem: CertificateApplication) => {
+    setSelectedAppId(appItem.id);
+    setEditDraft({ ...appItem.draftData });
+    setEditRankScope(appItem.rankScope || "certificate_only");
+    setEditReviewNotes(appItem.adminReviewNotes || "");
+    setRevisionReason(appItem.rejectionOrRevisionReason || "");
+    setAllowMissingPhotoOverride(false);
+  };
+
+  const filteredApplications = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return applications.filter((a) => {
+      if (statusFilter !== "ALL" && a.status !== statusFilter) return false;
+      if (!q) return true;
+      return (
+        a.id.toLowerCase().includes(q) ||
+        a.cadetNumber.toLowerCase().includes(q) ||
+        a.draftData.cadetNameEnglish.toLowerCase().includes(q) ||
+        a.purpose.toLowerCase().includes(q)
+      );
+    });
+  }, [applications, searchQuery, statusFilter]);
+
+  const filteredIssued = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return issuedCertificates.filter((c) => {
+      if (!q) return true;
+      return (
+        c.certificateId.toLowerCase().includes(q) ||
+        c.serialNumber.toLowerCase().includes(q) ||
+        c.cadetNumber.toLowerCase().includes(q) ||
+        c.certificateDataSnapshot.cadetNameEnglish.toLowerCase().includes(q)
+      );
+    });
+  }, [issuedCertificates, searchQuery]);
+
+  const missingInEditor = useMemo(
+    () => (editDraft ? computeMissingCertificateFields(editDraft) : []),
+    [editDraft]
+  );
+
+  const updateDraftField = <K extends keyof CertificateDraftData>(
+    key: K,
+    value: CertificateDraftData[K]
+  ) => {
+    setEditDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
+  };
+
+  const handleRefreshFromLatestProfile = async () => {
+    if (!selectedApp || !editDraft) return;
+    setBusyAction("refresh_profile");
+    try {
+      const { bundle, template } = await getAdminCadetAutoFillBundle(selectedApp.userId);
+      const updatedFields: CertificateDraftData = {
+        ...editDraft,
+        cadetNameEnglish: bundle.cadetNameEnglish || editDraft.cadetNameEnglish,
+        cadetNameBangla: bundle.cadetNameBangla || editDraft.cadetNameBangla,
+        cadetNumber: bundle.cadetNumber || editDraft.cadetNumber,
+        cadetRank: bundle.currentRank || editDraft.cadetRank,
+        batch: bundle.batch || editDraft.batch,
+        platoon: bundle.platoon || editDraft.platoon,
+        wing: bundle.wing || editDraft.wing,
+        battalion: bundle.battalion || editDraft.battalion,
+        regiment: bundle.regiment || editDraft.regiment,
+        company: bundle.company || editDraft.company,
+        institution: bundle.institution || editDraft.institution,
+        cadetPhotoUrl: bundle.cadetPhotoUrl || editDraft.cadetPhotoUrl,
+      };
+      updatedFields.certificateBody = renderCertificateBodyTemplate(
+        template.bodyTemplate,
+        updatedFields
+      );
+      setEditDraft(updatedFields);
+      notify("Refreshed draft fields from latest cadet database profile.");
+    } catch (err: any) {
+      notify(err?.message || "Could not refresh profile data.", "error");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResetBodyTemplate = () => {
+    if (!editDraft) return;
+    updateDraftField(
+      "certificateBody",
+      renderCertificateBodyTemplate(activeTemplate.bodyTemplate, editDraft)
+    );
+    notify("Certificate body re-populated from active template placeholders.");
+  };
+
+  const handleSaveApplicationChanges = async (nextStatus?: CertificateStatus) => {
+    if (!selectedApp || !editDraft) return;
+    if (
+      (nextStatus === "Revision Required" || nextStatus === "Rejected") &&
+      !revisionReason.trim()
+    ) {
+      notify(
+        `Please enter a reason before marking "${nextStatus}".`,
+        "error"
+      );
+      return;
+    }
+
+    setBusyAction(nextStatus || "save");
+    try {
+      const saved = await adminSaveCertificateApplication({
+        applicationId: selectedApp.id,
+        draftData: editDraft,
+        status: nextStatus || selectedApp.status,
+        rankScope: editRankScope,
+        adminReviewNotes: editReviewNotes,
+        rejectionOrRevisionReason: revisionReason,
+      });
+      setEditDraft({ ...saved.draftData });
+      notify(
+        nextStatus
+          ? `Application status updated to "${saved.status}".`
+          : "Certificate edits saved cleanly."
+      );
+      await loadOverview(true);
+    } catch (err: any) {
+      notify(err?.message || "Failed to save changes.", "error");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleApproveAndIssue = async () => {
+    if (!selectedApp || !editDraft) return;
+    if (!editDraft.cadetPhotoUrl.trim() && !allowMissingPhotoOverride) {
+      notify(
+        "Cadet profile photograph is missing. Add a photo or confirm the Missing Photo override.",
+        "error"
+      );
+      return;
+    }
+
+    setBusyAction("issue");
+    try {
+      const year = new Date().getFullYear();
+      const preCertId = `CERT-${year}-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
+      const preSerial =
+        !editDraft.serialNumber || editDraft.serialNumber.toUpperCase() === "PENDING APPROVAL"
+          ? `CBCC-BNCC-CERT-${year}-${String(1000 + issuedCertificates.length + 1).padStart(4, "0")}`
+          : editDraft.serialNumber.toUpperCase();
+
+      const preparedDraft: CertificateDraftData = {
+        ...editDraft,
+        serialNumber: preSerial,
+        issueDate: editDraft.issueDate || new Date().toISOString().slice(0, 10),
+      };
+
+      // Render high-resolution landscape PDF offscreen
+      setPdfRenderState({ draft: preparedDraft, certificateId: preCertId });
+      await new Promise((r) => setTimeout(r, 320));
+
+      let pdfDataUri: string | undefined;
+      if (fullPdfExportRef.current) {
+        const rendered = await renderCertificateElementToPdf(
+          fullPdfExportRef.current,
+          `${preSerial}.pdf`
+        );
+        pdfDataUri = rendered.pdfDataUri;
+      }
+
+      const issuedRes = await adminApproveAndIssueCertificate({
+        applicationId: selectedApp.id,
+        certificateId: preCertId,
+        serialNumber: preSerial,
+        draftData: preparedDraft,
+        rankScope: editRankScope,
+        adminReviewNotes: editReviewNotes,
+        allowMissingPhotoOverride,
+        pdfDataUri,
+      });
+
+      setEditDraft({ ...issuedRes.issuedCertificate.certificateDataSnapshot });
+      notify(
+        `Certificate ${issuedRes.issuedCertificate.serialNumber} approved, stored, and issued!`
+      );
+      await loadOverview(true);
+    } catch (err: any) {
+      notify(err?.message || "Failed to approve and issue certificate.", "error");
+    } finally {
+      setPdfRenderState(null);
+      setBusyAction(null);
+    }
+  };
+
+  const handleDownloadPdf = async (cert: IssuedCertificate) => {
+    setBusyAction(`dl_${cert.certificateId}`);
+    try {
+      const blob = await fetchStoredCertificatePdfBlob(cert.certificateId);
+      if (blob) {
+        triggerBlobDownload(blob, cert.pdfFileName || `${cert.serialNumber}.pdf`);
+        return;
+      }
+      setPdfRenderState({
+        draft: cert.certificateDataSnapshot,
+        certificateId: cert.certificateId,
+        isRevoked: cert.status === "Revoked",
+      });
+      await new Promise((r) => setTimeout(r, 280));
+      if (!fullPdfExportRef.current) throw new Error("Renderer not available.");
+      const rendered = await renderCertificateElementToPdf(
+        fullPdfExportRef.current,
+        cert.pdfFileName || `${cert.serialNumber}.pdf`
+      );
+      rendered.pdf.save(rendered.safeFileName);
+    } catch (err: any) {
+      notify(err?.message || "PDF download failed.", "error");
+    } finally {
+      setPdfRenderState(null);
+      setBusyAction(null);
+    }
+  };
+
+  const handleSubmitReissue = async () => {
+    if (!reissuingCert || !reissueDraft) return;
+    setBusyAction("reissue");
+    try {
+      const year = new Date().getFullYear();
+      const nextCertId = `CERT-${year}-${Math.random().toString(16).slice(2, 10).toUpperCase()}`;
+      const nextRev = (reissuingCert.revisionNumber || 1) + 1;
+      const previewDraft: CertificateDraftData = {
+        ...reissueDraft,
+        serialNumber: `${reissuingCert.serialNumber.replace(/-R\d+$/i, "")}-R${nextRev}`,
+      };
+      setReissueDraft(previewDraft);
+      await new Promise((r) => setTimeout(r, 320));
+
+      let pdfDataUri: string | undefined;
+      if (reissueExportRef.current) {
+        const rendered = await renderCertificateElementToPdf(
+          reissueExportRef.current,
+          `${previewDraft.serialNumber}.pdf`
+        );
+        pdfDataUri = rendered.pdfDataUri;
+      }
+
+      const res = await adminReissueCertificate({
+        previousCertificateId: reissuingCert.certificateId,
+        newCertificateId: nextCertId,
+        reissueReason: reissueReason || "Official Administrative Revision",
+        draftData: previewDraft,
+        rankScope: reissueRankScope,
+        pdfDataUri,
+      });
+
+      notify(`Reissued as ${res.issuedCertificate.serialNumber} (Rev ${res.issuedCertificate.revisionNumber}).`);
+      setReissuingCert(null);
+      setReissueDraft(null);
+      setReissueReason("");
+      await loadOverview(true);
+    } catch (err: any) {
+      notify(err?.message || "Failed to reissue certificate.", "error");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleConfirmRevoke = async () => {
+    if (!revokingCert) return;
+    if (!revokeReason.trim()) {
+      notify("Revocation reason is required.", "error");
+      return;
+    }
+    setBusyAction("revoke");
+    try {
+      await adminRevokeCertificate({
+        certificateId: revokingCert.certificateId,
+        reason: revokeReason,
+      });
+      notify(`Certificate ${revokingCert.serialNumber} revoked.`);
+      setRevokingCert(null);
+      setRevokeReason("");
+      await loadOverview(true);
+    } catch (err: any) {
+      notify(err?.message || "Failed to revoke certificate.", "error");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSaveTemplate = async () => {
+    setBusyAction("template");
+    try {
+      const saved = await adminUpdateCertificateTemplate(templateDraft);
+      setActiveTemplate(saved);
+      setTemplateDraft(saved);
+      notify("Certificate template updated! Existing issued certificates remain unchanged.");
+      await loadOverview(true);
+    } catch (err: any) {
+      notify(err?.message || "Failed to update template.", "error");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleSignatureFileChange = (
+    e: React.ChangeEvent<HTMLInputElement>,
+    onLoaded: (dataUrl: string) => void
+  ) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1024 * 1024) {
+      notify("Signature image must be under 1MB.", "error");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        onLoaded(reader.result);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const rankChangedInEditor = Boolean(
+    selectedApp &&
+      editDraft &&
+      editDraft.cadetRank.trim() &&
+      editDraft.cadetRank.trim() !== (selectedApp.originalProfileRank || "").trim()
+  );
+
+  return (
+    <div className="space-y-6">
+      {/* KPI OVERVIEW BAR */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
+        {[
+          { label: "Total Requests", val: stats.totalApplications, accent: "text-white" },
+          { label: "Pending", val: stats.pendingCount, accent: "text-amber-300" },
+          { label: "Under Review", val: stats.underReviewCount, accent: "text-sky-300" },
+          { label: "Revision Req.", val: stats.revisionRequiredCount, accent: "text-orange-300" },
+          { label: "Issued", val: stats.issuedCount, accent: "text-emerald-300" },
+          { label: "Rejected", val: stats.rejectedCount, accent: "text-rose-300" },
+          { label: "Revoked", val: stats.revokedCount, accent: "text-rose-400" },
+        ].map((kpi) => (
+          <div
+            key={kpi.label}
+            className="bg-[#061830] border border-white/10 rounded-xl p-3.5"
+          >
+            <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              {kpi.label}
+            </p>
+            <p className={`text-xl font-black font-mono tabular-nums mt-1 ${kpi.accent}`}>
+              {kpi.val}
+            </p>
+          </div>
+        ))}
+      </div>
+
+      {/* SUB-NAVIGATION BAR */}
+      <div className="bg-[#061830] border border-white/10 rounded-2xl p-2 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              {
+                id: "applications",
+                label: "Applications & Approval Editor",
+                icon: ClipboardList,
+              },
+              {
+                id: "issued",
+                label: `Issued Certificates (${issuedCertificates.length})`,
+                icon: FileCheck2,
+              },
+              {
+                id: "template",
+                label: "Certificate Template & Logos",
+                icon: Settings2,
+              },
+              {
+                id: "audit",
+                label: `Audit Trail (${auditLogs.length})`,
+                icon: History,
+              },
+            ] as Array<{ id: WorkspaceTab; label: string; icon: any }>
+          ).map((t) => {
+            const Icon = t.icon;
+            const active = subTab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setSubTab(t.id)}
+                className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
+                  active
+                    ? "bg-[#C5A059] text-[#002147]"
+                    : "text-slate-300 hover:bg-white/10 hover:text-white"
+                }`}
+              >
+                <Icon size={15} />
+                <span>{t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void loadOverview(true)}
+          disabled={loading}
+          className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+        >
+          <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {/* TAB 1: APPLICATIONS QUEUE + 20-FIELD EDITOR + LIVE REFERENCE PREVIEW */}
+      {subTab === "applications" && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          {/* LEFT COLUMN: FILTERABLE QUEUE */}
+          <div className="xl:col-span-4 bg-[#061830] border border-white/10 rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-white/10 space-y-3">
+              <div className="relative">
+                <Search
+                  size={14}
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+                />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search cadet name, number, ID..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#C5A059]"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {STATUS_FILTERS.map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border transition-colors cursor-pointer ${
+                      statusFilter === st
+                        ? "bg-[#C5A059] text-[#002147] border-[#C5A059]"
+                        : "bg-white/5 text-slate-300 border-white/10 hover:bg-white/10"
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="max-h-[760px] overflow-y-auto divide-y divide-white/10">
+              {filteredApplications.length === 0 ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  No certificate applications match your filter.
+                </div>
+              ) : (
+                filteredApplications.map((item) => {
+                  const isSelected = item.id === selectedAppId;
+                  const hasMissing = (item.liveMissingFields?.length || item.missingRequiredFields?.length || 0) > 0;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSelectApplication(item)}
+                      className={`w-full text-left p-4 transition-colors cursor-pointer ${
+                        isSelected ? "bg-[#C5A059]/15 border-l-4 border-[#C5A059]" : "hover:bg-white/[0.04]"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <p className="text-xs font-extrabold text-white truncate">
+                          {item.draftData.cadetNameEnglish || "Unnamed Cadet"}
+                        </p>
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[9px] font-extrabold uppercase shrink-0 ${statusPillClass(
+                            item.status
+                          )}`}
+                        >
+                          {item.status}
+                        </span>
+                      </div>
+                      <p className="text-[11px] font-mono text-[#C5A059] mt-0.5">
+                        {item.draftData.cadetNumber || "No Cadet #"} · {item.draftData.cadetRank}
+                      </p>
+                      <p className="text-[11px] text-slate-400 truncate mt-1">
+                        {item.purpose}
+                      </p>
+                      {hasMissing && item.status !== "Issued" && (
+                        <p className="text-[10px] text-amber-300 font-semibold mt-1 flex items-center gap-1">
+                          <AlertTriangle size={11} />
+                          Missing fields detected
+                        </p>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+
+          {/* RIGHT COLUMN: 20-FIELD EDITOR + LIVE REFERENCE PREVIEW */}
+          <div className="xl:col-span-8 space-y-5">
+            {!selectedApp || !editDraft ? (
+              <div className="bg-[#061830] border border-white/10 rounded-2xl p-12 text-center text-xs text-slate-400">
+                Select a certificate application from the queue to review, customize, and issue.
+              </div>
+            ) : (
+              <>
+                {/* Header Action Strip */}
+                <div className="bg-[#061830] border border-white/10 rounded-2xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2.5 flex-wrap">
+                        <h3 className="text-base font-extrabold text-white">
+                          {editDraft.cadetNameEnglish || "Certificate Application Editor"}
+                        </h3>
+                        <span
+                          className={`px-2.5 py-0.5 rounded border text-[10px] font-extrabold uppercase ${statusPillClass(
+                            selectedApp.status
+                          )}`}
+                        >
+                          {selectedApp.status}
+                        </span>
+                      </div>
+                      <p className="text-[11px] font-mono text-slate-400 mt-1">
+                        Application: {selectedApp.id} · User ID: {selectedApp.userId}
+                      </p>
+                    </div>
+
+                    {selectedApp.status !== "Issued" && (
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleRefreshFromLatestProfile()}
+                        className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw
+                          size={13}
+                          className={busyAction === "refresh_profile" ? "animate-spin" : ""}
+                        />
+                        <span>Sync Latest Profile</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Missing Fields / Photo Warning */}
+                  {missingInEditor.length > 0 && selectedApp.status !== "Issued" && (
+                    <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs space-y-2">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-extrabold">
+                            Administrator Alert — Missing Profile Details:
+                          </p>
+                          <p className="text-amber-100/90 mt-0.5">
+                            {missingInEditor.join(" • ")}. You can fill them directly below before
+                            approval.
+                          </p>
+                        </div>
+                      </div>
+                      {!editDraft.cadetPhotoUrl.trim() && (
+                        <label className="flex items-center gap-2 pt-1 text-[11px] font-bold text-amber-100 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={allowMissingPhotoOverride}
+                            onChange={(e) => setAllowMissingPhotoOverride(e.target.checked)}
+                            className="rounded border-amber-400"
+                          />
+                          <span>
+                            Confirm issuing certificate with "Photo Not Uploaded" placeholder
+                          </span>
+                        </label>
+                      )}
+                    </div>
+                  )}
+
+                  {selectedApp.status === "Issued" && selectedApp.issuedCertificateId && (
+                    <div className="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-200 text-xs flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
+                        <span>
+                          Issued as{" "}
+                          <strong className="font-mono text-white">
+                            {editDraft.serialNumber}
+                          </strong>{" "}
+                          (Immutable Snapshot Locked). To change an issued certificate, use{" "}
+                          <strong>Reissue Revision</strong> in the Issued Certificates tab.
+                        </span>
+                      </div>
+                      <Link
+                        to={`/verify-certificate/${encodeURIComponent(selectedApp.issuedCertificateId)}`}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-100 font-bold flex items-center gap-1"
+                      >
+                        <ExternalLink size={12} />
+                        <span>Public Verify</span>
+                      </Link>
+                    </div>
+                  )}
+
+                  {/* 20-FIELD FORM */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 text-xs">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        1. Cadet Name (English)
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.cadetNameEnglish}
+                        onChange={(e) => updateDraftField("cadetNameEnglish", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        2. Cadet Name (Bangla)
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.cadetNameBangla}
+                        onChange={(e) => updateDraftField("cadetNameBangla", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        3. Cadet Number
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.cadetNumber}
+                        onChange={(e) => updateDraftField("cadetNumber", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white font-mono disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        4. Cadet Rank
+                      </label>
+                      <input
+                        list="cert-rank-suggestions"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.cadetRank}
+                        onChange={(e) => updateDraftField("cadetRank", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                      <datalist id="cert-rank-suggestions">
+                        {CERTIFICATE_RANK_OPTIONS.map((r) => (
+                          <option key={r} value={r} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        5. Enrollment Batch
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.batch}
+                        onChange={(e) => updateDraftField("batch", e.target.value)}
+                        placeholder="e.g., 2024"
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        6. Platoon
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.platoon}
+                        onChange={(e) => updateDraftField("platoon", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        7. Wing
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.wing}
+                        onChange={(e) => updateDraftField("wing", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        8. BNCC Battalion
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.battalion}
+                        onChange={(e) => updateDraftField("battalion", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        9. Regiment
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.regiment}
+                        onChange={(e) => updateDraftField("regiment", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        10. Company
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.company}
+                        onChange={(e) => updateDraftField("company", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        11. Institution
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.institution}
+                        onChange={(e) => updateDraftField("institution", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        12. Profile Photo URL / Override
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.cadetPhotoUrl}
+                        onChange={(e) => updateDraftField("cadetPhotoUrl", e.target.value)}
+                        placeholder="https://... or /api/media/..."
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        13. Certificate Type
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.certificateType}
+                        onChange={(e) => updateDraftField("certificateType", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        14. Purpose
+                      </label>
+                      <input
+                        list="cert-purpose-suggestions"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.certificatePurpose}
+                        onChange={(e) => updateDraftField("certificatePurpose", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                      <datalist id="cert-purpose-suggestions">
+                        {CERTIFICATE_PURPOSES.map((p) => (
+                          <option key={p} value={p} />
+                        ))}
+                      </datalist>
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        15. Issue Date
+                      </label>
+                      <input
+                        type="date"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.issueDate}
+                        onChange={(e) => updateDraftField("issueDate", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        16. Serial Number
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.serialNumber}
+                        onChange={(e) => updateDraftField("serialNumber", e.target.value)}
+                        placeholder="Auto-generated on issuance"
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white font-mono disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        17. Signatory Name (P.U.O.)
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.authorizedPersonName}
+                        onChange={(e) => updateDraftField("authorizedPersonName", e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        18. Signatory Designation
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.authorizedPersonDesignation}
+                        onChange={(e) =>
+                          updateDraftField("authorizedPersonDesignation", e.target.value)
+                        }
+                        className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+
+                  {/* RANK UPDATE SCOPE PANEL (Dual-Option Control) */}
+                  {selectedApp.status !== "Issued" && (
+                    <div
+                      className={`p-4 rounded-xl border space-y-2.5 ${
+                        rankChangedInEditor
+                          ? "bg-[#C5A059]/10 border-[#C5A059]/50"
+                          : "bg-[#020B18] border-white/10"
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-extrabold text-white flex items-center gap-2">
+                          <ShieldCheck size={15} className="text-[#C5A059]" />
+                          <span>Rank Update Scope Control</span>
+                        </p>
+                        <span className="text-[11px] font-mono text-slate-300">
+                          Database Profile Rank:{" "}
+                          <strong className="text-[#C5A059]">
+                            {selectedApp.liveProfileRank || selectedApp.originalProfileRank}
+                          </strong>{" "}
+                          → Certificate Rank:{" "}
+                          <strong className="text-white">{editDraft.cadetRank}</strong>
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs">
+                        <label
+                          className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer ${
+                            editRankScope === "certificate_only"
+                              ? "bg-[#061830] border-[#C5A059] text-white"
+                              : "bg-[#061830]/40 border-white/10 text-slate-300"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="rankScope"
+                            checked={editRankScope === "certificate_only"}
+                            onChange={() => setEditRankScope("certificate_only")}
+                            className="mt-1"
+                          />
+                          <div>
+                            <p className="font-bold">
+                              Option A: Certificate Only (Default)
+                            </p>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              Prints this rank on the certificate without modifying the cadet’s
+                              permanent database profile.
+                            </p>
+                          </div>
+                        </label>
+
+                        <label
+                          className={`p-3 rounded-xl border flex items-start gap-2.5 cursor-pointer ${
+                            editRankScope === "update_permanent"
+                              ? "bg-amber-500/15 border-amber-400 text-white"
+                              : "bg-[#061830]/40 border-white/10 text-slate-300"
+                          }`}
+                        >
+                          <input
+                            type="radio"
+                            name="rankScope"
+                            checked={editRankScope === "update_permanent"}
+                            onChange={() => setEditRankScope("update_permanent")}
+                            className="mt-1"
+                          />
+                          <div>
+                            <p className="font-bold text-amber-200">
+                              Option B: Also Update Permanent Cadet Profile
+                            </p>
+                            <p className="text-[11px] text-slate-300 mt-0.5">
+                              On approval, updates permanent Cadet Rank, Rank History &amp; public
+                              record with full audit logging.
+                            </p>
+                          </div>
+                        </label>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Signatory Signature Upload, Seal Toggle, Additional Notes, Full Body Textarea */}
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-xs">
+                    <div>
+                      <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                        Signature Image URL or Upload
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          disabled={selectedApp.status === "Issued"}
+                          value={editDraft.authorizedSignatureUrl}
+                          onChange={(e) =>
+                            updateDraftField("authorizedSignatureUrl", e.target.value)
+                          }
+                          placeholder="Optional transparent PNG signature URL"
+                          className="flex-1 px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                        />
+                        {selectedApp.status !== "Issued" && (
+                          <label className="px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white font-bold cursor-pointer inline-flex items-center gap-1 shrink-0">
+                            <Upload size={13} />
+                            <span>Upload</span>
+                            <input
+                              type="file"
+                              accept="image/*"
+                              className="hidden"
+                              onChange={(e) =>
+                                handleSignatureFileChange(e, (url) =>
+                                  updateDraftField("authorizedSignatureUrl", url)
+                                )
+                              }
+                            />
+                          </label>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="flex items-end justify-between gap-3">
+                      <label className="flex items-center gap-2 text-xs font-bold text-slate-200 pb-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={selectedApp.status === "Issued"}
+                          checked={editDraft.showOfficialSeal}
+                          onChange={(e) =>
+                            updateDraftField("showOfficialSeal", e.target.checked)
+                          }
+                        />
+                        <span>Include Official Seal Space</span>
+                      </label>
+                      <input
+                        type="text"
+                        disabled={selectedApp.status === "Issued"}
+                        value={editDraft.additionalNotes}
+                        onChange={(e) => updateDraftField("additionalNotes", e.target.value)}
+                        placeholder="19. Cadet/Admin Notes"
+                        className="flex-1 px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white disabled:opacity-60"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 20. Full Certificate Body Text */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-[10px] font-bold uppercase text-slate-400">
+                        20. Full Certificate Body Content (Editable Prior to Approval)
+                      </label>
+                      {selectedApp.status !== "Issued" && (
+                        <button
+                          type="button"
+                          onClick={handleResetBodyTemplate}
+                          className="text-[11px] font-bold text-[#C5A059] hover:underline flex items-center gap-1 cursor-pointer"
+                        >
+                          <RotateCcw size={12} />
+                          <span>Reset Body from Template</span>
+                        </button>
+                      )}
+                    </div>
+                    <textarea
+                      rows={9}
+                      disabled={selectedApp.status === "Issued"}
+                      value={editDraft.certificateBody}
+                      onChange={(e) => updateDraftField("certificateBody", e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-xl bg-[#020B18] border border-white/15 text-xs text-slate-100 leading-relaxed font-serif disabled:opacity-60 focus:outline-none focus:border-[#C5A059]"
+                    />
+                  </div>
+
+                  {/* Admin Review & Revision Reason + Workflow Buttons */}
+                  {selectedApp.status !== "Issued" && (
+                    <div className="pt-2 border-t border-white/10 space-y-3">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                            Internal Admin Review Notes
+                          </label>
+                          <input
+                            type="text"
+                            value={editReviewNotes}
+                            onChange={(e) => setEditReviewNotes(e.target.value)}
+                            placeholder="Review remarks logged with this application..."
+                            className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                            Revision / Rejection Reason (Sent to Cadet if Requested/Rejected)
+                          </label>
+                          <input
+                            type="text"
+                            value={revisionReason}
+                            onChange={(e) => setRevisionReason(e.target.value)}
+                            placeholder="Required when marking Revision Required or Rejected"
+                            className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleSaveApplicationChanges("Under Review")}
+                            className="px-3.5 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 text-xs font-bold cursor-pointer"
+                          >
+                            Mark Under Review
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() =>
+                              void handleSaveApplicationChanges("Revision Required")
+                            }
+                            className="px-3.5 py-2 rounded-xl bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/40 text-orange-200 text-xs font-bold cursor-pointer"
+                          >
+                            Request Revision
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleSaveApplicationChanges("Rejected")}
+                            className="px-3.5 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-bold cursor-pointer"
+                          >
+                            Reject
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleSaveApplicationChanges()}
+                            className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            {busyAction === "save" ? (
+                              <Loader2 size={14} className="animate-spin" />
+                            ) : (
+                              <Save size={14} />
+                            )}
+                            <span>Save Draft Changes</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleApproveAndIssue()}
+                            className="px-5 py-2.5 rounded-xl bg-[#C5A059] hover:bg-[#d6b36c] text-[#002147] text-xs font-black uppercase tracking-wider flex items-center gap-2 disabled:opacity-50 cursor-pointer shadow-lg"
+                          >
+                            {busyAction === "issue" ? (
+                              <Loader2 size={15} className="animate-spin" />
+                            ) : (
+                              <CheckCircle2 size={15} />
+                            )}
+                            <span>Approve &amp; Issue Certificate</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* LIVE SYNCHRONIZED REFERENCE CERTIFICATE PREVIEW */}
+                <div className="bg-[#061830] border border-white/10 rounded-2xl p-5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Eye size={16} className="text-[#C5A059]" />
+                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-white">
+                        Live Reference Certificate Preview (Updates in Real Time)
+                      </h4>
+                    </div>
+                    <span className="text-[11px] text-slate-400">
+                      A4 Landscape Official Layout
+                    </span>
+                  </div>
+                  <div className="bg-slate-200 rounded-xl p-4 overflow-x-auto flex justify-center">
+                    <CertificateRenderer
+                      draft={editDraft}
+                      template={activeTemplate}
+                      certificateId={selectedApp.issuedCertificateId || "PREVIEW"}
+                      scale={0.72}
+                    />
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: ISSUED CERTIFICATES & REVOCATION */}
+      {subTab === "issued" && (
+        <div className="bg-[#061830] border border-white/10 rounded-2xl overflow-hidden">
+          <div className="p-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-extrabold text-white">
+              Issued BNCC Certificates Registry ({filteredIssued.length})
+            </h3>
+            <div className="relative w-full sm:w-72">
+              <Search
+                size={14}
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Filter by Serial, ID, Cadet..."
+                className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-xs text-white"
+              />
+            </div>
+          </div>
+
+          {filteredIssued.length === 0 ? (
+            <div className="p-10 text-center text-xs text-slate-400">
+              No issued certificates match your search.
+            </div>
+          ) : (
+            <div className="divide-y divide-white/10">
+              {filteredIssued.map((cert) => {
+                const isRevoked = cert.status === "Revoked";
+                return (
+                  <div
+                    key={cert.certificateId}
+                    className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 hover:bg-white/[0.03]"
+                  >
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-extrabold text-white">
+                          {cert.certificateDataSnapshot.cadetNameEnglish}
+                        </span>
+                        <span className="text-xs font-mono text-[#C5A059]">
+                          {cert.serialNumber}
+                        </span>
+                        <span
+                          className={`px-2 py-0.5 rounded border text-[10px] font-extrabold uppercase ${statusPillClass(
+                            cert.status
+                          )}`}
+                        >
+                          {cert.status}
+                        </span>
+                        <span className="px-2 py-0.5 rounded bg-white/10 text-[10px] font-mono text-slate-200">
+                          Rev {cert.revisionNumber}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300">
+                        Cadet #: <strong>{cert.cadetNumber}</strong> · Rank:{" "}
+                        <strong>{cert.certificateDataSnapshot.cadetRank}</strong> · Issued:{" "}
+                        {cert.issueDate}
+                      </p>
+                      {isRevoked && cert.revocationReason && (
+                        <p className="text-xs text-rose-300">
+                          Revoked Reason: {cert.revocationReason}
+                        </p>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setViewingIssued(cert)}
+                        className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Eye size={13} />
+                        <span>View</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction === `dl_${cert.certificateId}`}
+                        onClick={() => void handleDownloadPdf(cert)}
+                        className="px-3 py-1.5 rounded-lg bg-[#C5A059] text-[#002147] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {busyAction === `dl_${cert.certificateId}` ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <Download size={13} />
+                        )}
+                        <span>PDF</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReissuingCert(cert);
+                          setReissueDraft({ ...cert.certificateDataSnapshot });
+                          setReissueRankScope("certificate_only");
+                          setReissueReason("");
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 text-xs font-bold cursor-pointer"
+                      >
+                        Reissue Revision
+                      </button>
+                      {!isRevoked && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRevokingCert(cert);
+                            setRevokeReason("");
+                          }}
+                          className="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 text-xs font-bold cursor-pointer"
+                        >
+                          Revoke
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: TEMPLATE & SIGNATORY SETTINGS */}
+      {subTab === "template" && (
+        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+          <div className="xl:col-span-5 bg-[#061830] border border-white/10 rounded-2xl p-5 space-y-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-extrabold text-white">
+                Official Certificate Template Manager
+              </h3>
+              <button
+                type="button"
+                disabled={busyAction === "template"}
+                onClick={() => void handleSaveTemplate()}
+                className="px-4 py-2 rounded-xl bg-[#C5A059] text-[#002147] text-xs font-black flex items-center gap-1.5 cursor-pointer"
+              >
+                {busyAction === "template" ? (
+                  <Loader2 size={14} className="animate-spin" />
+                ) : (
+                  <Save size={14} />
+                )}
+                <span>Save Template</span>
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  Main Heading
+                </label>
+                <input
+                  type="text"
+                  value={templateDraft.headerMainHeading}
+                  onChange={(e) =>
+                    setTemplateDraft((p) => ({ ...p, headerMainHeading: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  Institution Name
+                </label>
+                <input
+                  type="text"
+                  value={templateDraft.headerInstitutionName}
+                  onChange={(e) =>
+                    setTemplateDraft((p) => ({ ...p, headerInstitutionName: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  Unit Information
+                </label>
+                <input
+                  type="text"
+                  value={templateDraft.headerUnitInfo}
+                  onChange={(e) =>
+                    setTemplateDraft((p) => ({ ...p, headerUnitInfo: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  Certificate Title
+                </label>
+                <input
+                  type="text"
+                  value={templateDraft.certificateTitle}
+                  onChange={(e) =>
+                    setTemplateDraft((p) => ({ ...p, certificateTitle: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Default Signatory Name
+                  </label>
+                  <input
+                    type="text"
+                    value={templateDraft.authorizedPersonName}
+                    onChange={(e) =>
+                      setTemplateDraft((p) => ({
+                        ...p,
+                        authorizedPersonName: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    Designation
+                  </label>
+                  <input
+                    type="text"
+                    value={templateDraft.authorizedPersonDesignation}
+                    onChange={(e) =>
+                      setTemplateDraft((p) => ({
+                        ...p,
+                        authorizedPersonDesignation: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    College Logo URL
+                  </label>
+                  <input
+                    type="text"
+                    value={templateDraft.collegeLogoUrl}
+                    onChange={(e) =>
+                      setTemplateDraft((p) => ({ ...p, collegeLogoUrl: e.target.value }))
+                    }
+                    placeholder={DEFAULT_COLLEGE_LOGO_PATH}
+                    className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                    BNCC Logo URL
+                  </label>
+                  <input
+                    type="text"
+                    value={templateDraft.bnccLogoUrl}
+                    onChange={(e) =>
+                      setTemplateDraft((p) => ({ ...p, bnccLogoUrl: e.target.value }))
+                    }
+                    placeholder={DEFAULT_BNCC_LOGO_PATH}
+                    className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-4 pt-1">
+                <label className="flex items-center gap-2 text-slate-200 font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={templateDraft.showQrCode}
+                    onChange={(e) =>
+                      setTemplateDraft((p) => ({ ...p, showQrCode: e.target.checked }))
+                    }
+                  />
+                  <span>Show QR Code</span>
+                </label>
+                <label className="flex items-center gap-2 text-slate-200 font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={templateDraft.showSerialNumber}
+                    onChange={(e) =>
+                      setTemplateDraft((p) => ({
+                        ...p,
+                        showSerialNumber: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Show Serial Number</span>
+                </label>
+                <label className="flex items-center gap-2 text-slate-200 font-bold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={templateDraft.showOfficialSeal}
+                    onChange={(e) =>
+                      setTemplateDraft((p) => ({
+                        ...p,
+                        showOfficialSeal: e.target.checked,
+                      }))
+                    }
+                  />
+                  <span>Show Official Seal</span>
+                </label>
+              </div>
+
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  Default Body Template (Placeholders: [CADET NAME], [CADET NUMBER], [BATCH])
+                </label>
+                <textarea
+                  rows={8}
+                  value={templateDraft.bodyTemplate}
+                  onChange={(e) =>
+                    setTemplateDraft((p) => ({ ...p, bodyTemplate: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-slate-100 font-serif leading-relaxed"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="xl:col-span-7 bg-[#061830] border border-white/10 rounded-2xl p-5 space-y-3">
+            <h4 className="text-xs font-extrabold uppercase tracking-wider text-white">
+              Template Live Sample Preview
+            </h4>
+            <div className="bg-slate-200 rounded-xl p-4 overflow-x-auto flex justify-center">
+              <CertificateRenderer
+                draft={{
+                  cadetNameEnglish: "SAMPLE CADET NAME",
+                  cadetNameBangla: "নমুনা ক্যাডেট নাম",
+                  cadetNumber: "BD/2024/150001",
+                  cadetRank: "Corporal",
+                  batch: "2024",
+                  platoon: "Cox’s Bazar City College BNCC Platoon (Army Wing)",
+                  wing: "Army",
+                  battalion: "15th BNCC Battalion",
+                  regiment: "Karnaphuli Regiment",
+                  company: "E Company",
+                  institution: "Cox’s Bazar City College",
+                  cadetPhotoUrl: "",
+                  certificateType: templateDraft.certificateType,
+                  certificatePurpose: "Bangladesh Army Recruitment Process",
+                  certificateBody: renderCertificateBodyTemplate(templateDraft.bodyTemplate, {
+                    cadetNameEnglish: "SAMPLE CADET NAME",
+                    cadetNumber: "BD/2024/150001",
+                    batch: "2024",
+                  }),
+                  authorizedPersonName: templateDraft.authorizedPersonName,
+                  authorizedPersonDesignation: templateDraft.authorizedPersonDesignation,
+                  authorizedOrganizationLine1: templateDraft.authorizedOrganizationLine1,
+                  authorizedOrganizationLine2: templateDraft.authorizedOrganizationLine2,
+                  authorizedSignatureUrl: templateDraft.authorizedSignatureUrl,
+                  officialSealText: templateDraft.officialSealText,
+                  showOfficialSeal: templateDraft.showOfficialSeal,
+                  issueDate: new Date().toISOString().slice(0, 10),
+                  serialNumber: "CBCC-BNCC-CERT-2026-SAMPLE",
+                  additionalNotes: "",
+                  collegeLogoUrl: templateDraft.collegeLogoUrl,
+                  bnccLogoUrl: templateDraft.bnccLogoUrl,
+                  headerMainHeading: templateDraft.headerMainHeading,
+                  headerInstitutionName: templateDraft.headerInstitutionName,
+                  headerUnitInfo: templateDraft.headerUnitInfo,
+                  certificateTitle: templateDraft.certificateTitle,
+                }}
+                template={templateDraft}
+                certificateId="PREVIEW"
+                scale={0.68}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 4: AUDIT TRAIL */}
+      {subTab === "audit" && (
+        <div className="bg-[#061830] border border-white/10 rounded-2xl overflow-hidden">
+          <div className="p-4 border-b border-white/10">
+            <h3 className="text-sm font-extrabold text-white">
+              Certificate Governance &amp; Change Audit Trail
+            </h3>
+          </div>
+          {auditLogs.length === 0 ? (
+            <div className="p-10 text-center text-xs text-slate-400">
+              No certificate audit entries recorded yet.
+            </div>
+          ) : (
+            <div className="divide-y divide-white/10 max-h-[680px] overflow-y-auto">
+              {auditLogs.map((log) => (
+                <div key={log.id} className="p-4 space-y-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="px-2 py-0.5 rounded bg-[#C5A059]/20 text-[#C5A059] font-mono text-[10px] font-bold">
+                        {log.action}
+                      </span>
+                      <span className="font-bold text-white">{log.actorName}</span>
+                      <span className="text-slate-400">({log.actorRole})</span>
+                    </div>
+                    <span className="font-mono text-[11px] text-slate-400">
+                      {new Date(log.timestamp).toLocaleString()}
+                    </span>
+                  </div>
+                  <p className="text-slate-200">{log.summary}</p>
+                  {log.diffs && log.diffs.length > 0 && (
+                    <div className="mt-1.5 pl-3 border-l border-white/15 space-y-1 text-[11px] text-slate-400">
+                      {log.diffs.map((d, i) => (
+                        <div key={i}>
+                          <strong className="text-slate-200">{d.field}:</strong>{" "}
+                          <span className="line-through text-rose-300/80">
+                            {d.previousValue || "(empty)"}
+                          </span>{" "}
+                          →{" "}
+                          <span className="text-emerald-300">{d.newValue || "(empty)"}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* VIEW MODAL FOR ISSUED CERTIFICATE */}
+      {viewingIssued && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl border border-slate-300 max-w-6xl w-full max-h-[95vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 bg-[#002147] text-white flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-sm font-extrabold">
+                  {viewingIssued.serialNumber} · {viewingIssued.certificateDataSnapshot.cadetNameEnglish}
+                </p>
+                <p className="text-[11px] text-slate-300">
+                  Revision {viewingIssued.revisionNumber} · {viewingIssued.status}
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleDownloadPdf(viewingIssued)}
+                  className="px-3.5 py-1.5 rounded-lg bg-[#C5A059] text-[#002147] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Download size={14} />
+                  <span>Download PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (modalPreviewRef.current) {
+                      void printCertificateElement(
+                        modalPreviewRef.current,
+                        viewingIssued.serialNumber
+                      );
+                    }
+                  }}
+                  className="px-3.5 py-1.5 rounded-lg bg-white/15 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer size={14} />
+                  <span>Print</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewingIssued(null)}
+                  className="p-1.5 rounded-lg hover:bg-white/15 text-slate-300 cursor-pointer"
+                >
+                  <XCircle size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-6 bg-slate-200 flex justify-center">
+              <CertificateRenderer
+                ref={modalPreviewRef}
+                draft={viewingIssued.certificateDataSnapshot}
+                template={activeTemplate}
+                certificateId={viewingIssued.certificateId}
+                isRevoked={viewingIssued.status === "Revoked"}
+                scale={0.76}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* REISSUE MODAL */}
+      {reissuingCert && reissueDraft && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#061830] border border-white/15 text-white rounded-2xl max-w-2xl w-full p-6 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-extrabold">
+                Reissue Revision — {reissuingCert.serialNumber}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setReissuingCert(null)}
+                className="text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <p className="text-xs text-slate-300">
+              Reissuing creates Revision {(reissuingCert.revisionNumber || 1) + 1} with a new
+              Serial Number and immutable snapshot while preserving the historical audit record.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  Cadet Name (EN)
+                </label>
+                <input
+                  type="text"
+                  value={reissueDraft.cadetNameEnglish}
+                  onChange={(e) =>
+                    setReissueDraft((p) => (p ? { ...p, cadetNameEnglish: e.target.value } : p))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                  Rank on Reissued Certificate
+                </label>
+                <input
+                  type="text"
+                  value={reissueDraft.cadetRank}
+                  onChange={(e) =>
+                    setReissueDraft((p) => (p ? { ...p, cadetRank: e.target.value } : p))
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-white"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Certificate Body
+              </label>
+              <textarea
+                rows={6}
+                value={reissueDraft.certificateBody}
+                onChange={(e) =>
+                  setReissueDraft((p) => (p ? { ...p, certificateBody: e.target.value } : p))
+                }
+                className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-xs text-white font-serif"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                Reason for Reissue
+              </label>
+              <input
+                type="text"
+                value={reissueReason}
+                onChange={(e) => setReissueReason(e.target.value)}
+                placeholder="e.g., Updated rank endorsement / spelling correction"
+                className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-xs text-white"
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs text-amber-200 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={reissueRankScope === "update_permanent"}
+                onChange={(e) =>
+                  setReissueRankScope(
+                    e.target.checked ? "update_permanent" : "certificate_only"
+                  )
+                }
+              />
+              <span>Also update Cadet Profile permanent rank in database</span>
+            </label>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setReissuingCert(null)}
+                className="px-4 py-2 rounded-xl bg-white/10 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyAction === "reissue"}
+                onClick={() => void handleSubmitReissue()}
+                className="px-5 py-2 rounded-xl bg-[#C5A059] text-[#002147] text-xs font-black flex items-center gap-1.5 cursor-pointer"
+              >
+                {busyAction === "reissue" && <Loader2 size={14} className="animate-spin" />}
+                <span>Issue Revision</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* REVOKE MODAL */}
+      {revokingCert && (
+        <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#061830] border border-rose-500/40 text-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl">
+            <div className="flex items-center gap-2.5 text-rose-300">
+              <ShieldAlert size={20} />
+              <h3 className="text-base font-extrabold">Revoke Certificate</h3>
+            </div>
+            <p className="text-xs text-slate-300">
+              Revoking <strong>{revokingCert.serialNumber}</strong> immediately flags public &amp;
+              QR verification as <strong>REVOKED / INVALID</strong>.
+            </p>
+            <textarea
+              rows={3}
+              value={revokeReason}
+              onChange={(e) => setRevokeReason(e.target.value)}
+              placeholder="Enter official revocation reason..."
+              className="w-full px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-xs text-white"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRevokingCert(null)}
+                className="px-4 py-2 rounded-xl bg-white/10 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={busyAction === "revoke"}
+                onClick={() => void handleConfirmRevoke()}
+                className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black flex items-center gap-1.5 cursor-pointer"
+              >
+                {busyAction === "revoke" && <Loader2 size={14} className="animate-spin" />}
+                <span>Confirm Revoke</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Hidden Full-Resolution Sheets for Canonical PDF Rendering */}
+      {pdfRenderState && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "fixed",
+            left: "-99999px",
+            top: 0,
+            pointerEvents: "none",
+            zIndex: -1,
+          }}
+        >
+          <CertificateRenderer
+            ref={fullPdfExportRef}
+            draft={pdfRenderState.draft}
+            template={activeTemplate}
+            certificateId={pdfRenderState.certificateId}
+            isRevoked={pdfRenderState.isRevoked}
+            scale={1}
+          />
+        </div>
+      )}
+
+      {reissuingCert && reissueDraft && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: "fixed",
+            left: "-99999px",
+            top: 0,
+            pointerEvents: "none",
+            zIndex: -1,
+          }}
+        >
+          <CertificateRenderer
+            ref={reissueExportRef}
+            draft={reissueDraft}
+            template={activeTemplate}
+            certificateId={reissuingCert.certificateId}
+            scale={1}
+          />
+        </div>
+      )}
+    </div>
+  );
+};

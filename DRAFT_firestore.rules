@@ -360,6 +360,87 @@ service cloud.firestore {
         && data.size() <= 30;
     }
 
+    function isValidCertificateApplication(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'userId', 'cadetNumber', 'status', 'certificateType', 'purpose', 'draftData'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.cadetNumber is string && data.cadetNumber.size() <= 64
+        && data.status in ['Draft', 'Pending', 'Under Review', 'Revision Required', 'Approved', 'Rejected', 'Issued']
+        && data.certificateType is string && data.certificateType.size() > 0 && data.certificateType.size() <= 120
+        && data.purpose is string && data.purpose.size() > 0 && data.purpose.size() <= 240
+        && data.draftData is map
+        && data.size() <= 40;
+    }
+
+    function isValidIssuedCertificate(data) {
+      return data.keys().hasAll(['id', 'certificateId', 'serialNumber', 'applicationId', 'ownerUid', 'userId', 'cadetNumber', 'certificateType', 'status', 'revisionNumber', 'issueDate', 'certificateDataSnapshot'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.certificateId is string && data.certificateId.size() > 0 && data.certificateId.size() <= 128
+        && data.serialNumber is string && data.serialNumber.size() > 0 && data.serialNumber.size() <= 80
+        && data.applicationId is string && data.applicationId.size() > 0 && data.applicationId.size() <= 128
+        && data.ownerUid is string && data.ownerUid.size() > 0 && data.ownerUid.size() <= 128
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.cadetNumber is string && data.cadetNumber.size() > 0 && data.cadetNumber.size() <= 64
+        && data.certificateType is string && data.certificateType.size() > 0 && data.certificateType.size() <= 120
+        && data.status in ['Issued', 'Revoked']
+        && data.revisionNumber is int && data.revisionNumber >= 1
+        && data.issueDate is string && data.issueDate.size() > 0 && data.issueDate.size() <= 64
+        && data.certificateDataSnapshot is map
+        && data.size() <= 40;
+    }
+
+    function isValidCertificateTemplate(data) {
+      return data.keys().hasAll(['id', 'name', 'certificateType', 'headerMainHeading', 'headerInstitutionName', 'headerUnitInfo', 'certificateTitle', 'bodyTemplate', 'authorizedPersonName', 'authorizedPersonDesignation'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 160
+        && data.certificateType is string && data.certificateType.size() > 0 && data.certificateType.size() <= 120
+        && data.headerMainHeading is string && data.headerMainHeading.size() > 0 && data.headerMainHeading.size() <= 200
+        && data.headerInstitutionName is string && data.headerInstitutionName.size() > 0 && data.headerInstitutionName.size() <= 200
+        && data.headerUnitInfo is string && data.headerUnitInfo.size() > 0 && data.headerUnitInfo.size() <= 200
+        && data.certificateTitle is string && data.certificateTitle.size() > 0 && data.certificateTitle.size() <= 160
+        && data.bodyTemplate is string && data.bodyTemplate.size() > 0 && data.bodyTemplate.size() <= 20000
+        && data.authorizedPersonName is string && data.authorizedPersonName.size() > 0 && data.authorizedPersonName.size() <= 160
+        && data.authorizedPersonDesignation is string && data.authorizedPersonDesignation.size() > 0 && data.authorizedPersonDesignation.size() <= 160
+        && data.size() <= 45;
+    }
+
+    function isValidPublicCertificateVerification(data) {
+      return data.keys().hasAll(['id', 'certificateId', 'serialNumber', 'cadetName', 'cadetNumber', 'cadetRank', 'certificateType', 'issueDate', 'issuingInstitution', 'status', 'revisionNumber'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.certificateId is string && data.certificateId.size() > 0 && data.certificateId.size() <= 128
+        && data.serialNumber is string && data.serialNumber.size() > 0 && data.serialNumber.size() <= 80
+        && data.cadetName is string && data.cadetName.size() > 0 && data.cadetName.size() <= 180
+        && data.cadetNumber is string && data.cadetNumber.size() > 0 && data.cadetNumber.size() <= 64
+        && data.cadetRank is string && data.cadetRank.size() > 0 && data.cadetRank.size() <= 80
+        && data.certificateType is string && data.certificateType.size() > 0 && data.certificateType.size() <= 120
+        && data.issueDate is string && data.issueDate.size() > 0 && data.issueDate.size() <= 64
+        && data.issuingInstitution is string && data.issuingInstitution.size() > 0 && data.issuingInstitution.size() <= 200
+        && data.status in ['Valid', 'Revoked']
+        && data.revisionNumber is int && data.revisionNumber >= 1
+        && !data.keys().hasAny([
+          'password', 'passwordHash', 'phone', 'email', 'studentPhone', 'studentEmail',
+          'presentAddress', 'permanentAddress', 'nidBirthReg', 'dateOfBirth',
+          'fatherName', 'motherName', 'guardianPhone', 'emergencyContactPhone',
+          'emergencyContactName', 'ownerUid', 'userId'
+        ])
+        && data.size() <= 30;
+    }
+
+    function isValidCertificateAuditLog(data) {
+      return data.keys().hasAll(['id', 'action', 'actorUid', 'actorName', 'actorRole', 'targetType', 'targetId', 'summary', 'timestamp'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.action is string && data.action.size() > 0 && data.action.size() <= 80
+        && data.actorUid is string && data.actorUid.size() > 0 && data.actorUid.size() <= 128
+        && data.actorName is string && data.actorName.size() > 0 && data.actorName.size() <= 160
+        && data.actorRole is string && data.actorRole.size() > 0 && data.actorRole.size() <= 64
+        && data.targetType in ['application', 'certificate', 'template', 'profile']
+        && data.targetId is string && data.targetId.size() > 0 && data.targetId.size() <= 128
+        && data.summary is string && data.summary.size() > 0 && data.summary.size() <= 1000
+        && data.timestamp is string && data.timestamp.size() > 0 && data.timestamp.size() <= 64
+        && data.size() <= 20;
+    }
+
     // 0. Firebase Auth UID-Linked User Profiles & RBAC Directory
     match /users/{uid} {
       allow get: if isValidId(uid) && (isModerator() || (isAuthenticatedUser() && uid == request.auth.uid));
@@ -1186,6 +1267,72 @@ service cloud.firestore {
       allow get, list: if isAdmin();
       allow create, update: if isValidId(attemptId) && isAdmin() && isValidAnsarVdpAttempt(incoming());
       allow delete: if isValidId(attemptId) && isSuperAdmin();
+    }
+
+    // 16. Official BNCC Certificate Generation & Verification Subsystem
+    match /certificate_applications/{appId} {
+      allow get: if isValidId(appId) && (
+        isAdmin() ||
+        (isAuthenticatedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isAuthenticatedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create: if isValidId(appId) && isValidCertificateApplication(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && incoming().ownerUid == request.auth.uid
+          && incoming().userId == request.auth.uid
+          && incoming().submittedByUid == request.auth.uid
+          && incoming().status in ['Draft', 'Pending']
+          && incoming().rankScope == 'certificate_only'
+          && incoming().permanentRankApplied == false
+          && !('issuedCertificateId' in incoming())
+          && !('approvedByUid' in incoming()))
+      );
+      allow update: if isValidId(appId) && isValidCertificateApplication(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && existing().ownerUid == request.auth.uid
+          && existing().status in ['Draft', 'Revision Required']
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().userId == existing().userId
+          && incoming().status in ['Draft', 'Pending']
+          && incoming().rankScope == existing().rankScope
+          && incoming().permanentRankApplied == existing().permanentRankApplied
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'certificateType', 'purpose', 'additionalNotes', 'status',
+            'draftData', 'submittedAt', 'updatedAt'
+          ]))
+      );
+      allow delete: if isValidId(appId) && isAdmin();
+    }
+
+    match /issued_certificates/{certId} {
+      allow get: if isValidId(certId) && (
+        isAdmin() ||
+        (isAuthenticatedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isAuthenticatedUser() && resource.data.ownerUid == request.auth.uid);
+      allow create, update: if isValidId(certId) && isAdmin() && isValidIssuedCertificate(incoming());
+      allow delete: if isValidId(certId) && isSuperAdmin();
+    }
+
+    match /certificate_templates/{templateId} {
+      allow get, list: if isAuthenticatedUser();
+      allow create, update: if isValidId(templateId) && isAdmin() && isValidCertificateTemplate(incoming());
+      allow delete: if isValidId(templateId) && isAdmin();
+    }
+
+    match /public_certificate_verifications/{verifId} {
+      allow get: if isValidId(verifId);
+      allow list: if isAdmin();
+      allow create, update: if isValidId(verifId) && isAdmin() && isValidPublicCertificateVerification(incoming());
+      allow delete: if isValidId(verifId) && isAdmin();
+    }
+
+    match /certificate_audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidCertificateAuditLog(incoming());
+      allow update, delete: if false;
     }
   }
 }

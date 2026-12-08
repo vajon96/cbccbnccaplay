@@ -15,6 +15,7 @@ import {
 } from "./src/server/adminLifecycleRoutes";
 import { registerAnsarVdpRoutes } from "./src/server/ansarVdpRoutes";
 import { registerCadetSyncRoutes } from "./src/server/cadetSyncRoutes";
+import { registerCertificateRoutes } from "./src/server/certificateRoutes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -6968,6 +6969,24 @@ cadetSyncApi = registerCadetSyncRoutes({
   verifySameOriginMutation,
   fullAdminRoles: FULL_ADMIN_ROLES,
   adminRoleList: ADMIN_ROLE_LIST,
+});
+
+registerCertificateRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  mediaRootDir: MEDIA_ROOT_DIR,
+  requireAuth,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  certificateAdminRoles: ["super_admin", "admin"],
+  readCadetSystemStore,
+  writeCadetSystemStore,
+  readCentralStore: centralCadetApi.readCentralStore,
+  writeCentralStore: centralCadetApi.writeCentralStore,
+  readStoredApplicants,
+  makePermanentUserId,
+  makeCadetSystemAuditEntry,
 });
 
 // =========================================================================

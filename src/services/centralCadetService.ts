@@ -14,8 +14,12 @@ import {
 } from "../firebase";
 import { apiFetch, isJsonResponse } from "../lib/api";
 import { PUBLIC_CENTRAL_CADET_REGISTRY, PublicCentralCadetEntry } from "../data/publicCadetRegistry";
-import { searchLocalCadets } from "./cadetLocalStore";
-import { LocalCadetRecord } from "../types/cadetSync";
+import {
+  loadLocalCadetStore,
+  saveLocalSnapshotFromSync,
+  searchLocalCadets,
+} from "./cadetLocalStore";
+import { LOCAL_CADET_SCHEMA_VERSION, LocalCadetRecord } from "../types/cadetSync";
 import {
   SUPER_ADMIN_EMAIL,
   derivePermanentUserId,
@@ -1275,6 +1279,9 @@ export async function adminUpdateCentralCadet(
         () => {}
       );
     }
+    if (updates.profilePhotoUrl !== undefined || updates.currentPhotoUrl !== undefined) {
+      await syncUpdatedCentralRecordsToLocalStore([rec]).catch(() => {});
+    }
     return rec;
   } catch (err: any) {
     if (!(await waitForLiveFirebaseUser())) throw err;
@@ -1288,12 +1295,28 @@ export async function adminUpdateCentralCadet(
         })();
     if (!base) throw new Error("Central Cadet record not found.");
     const { editReason: _ignored, ...cleanUpdates } = updates;
+    const activePhoto = String(
+      cleanUpdates.currentPhotoUrl ?? cleanUpdates.profilePhotoUrl ?? ""
+    ).trim();
     const merged: CentralCadetRecord = {
       ...base,
       ...cleanUpdates,
+      ...(activePhoto
+        ? {
+            profilePhotoUrl: base.profilePhotoUrl || activePhoto,
+            originalPhotoUrl: base.originalPhotoUrl || activePhoto,
+            originalPhotoRef: base.originalPhotoRef || "historical_import_url",
+            currentPhotoUrl: activePhoto,
+            currentPhotoRef: base.currentPhotoRef || "admin_edit",
+            photoApprovalStatus: "APPROVED" as const,
+          }
+        : {}),
       updatedAt: new Date().toISOString(),
     };
     await setDoc(ref, merged, { merge: true });
+    if (activePhoto) {
+      await syncUpdatedCentralRecordsToLocalStore([merged]).catch(() => {});
+    }
     return merged;
   }
 }
@@ -3636,4 +3659,380 @@ export async function adminUpdateCentralRecordNumbers(
   }
 
   return data;
+}
+
+export interface BulkPhotoImportItem {
+  rowIndex: number;
+  internalRecordId?: string;
+  cadetNumber?: string;
+  exCadetNumber?: string;
+  fullName?: string;
+  imageUrl: string;
+}
+
+export interface BulkPhotoImportRowResult {
+  rowIndex: number;
+  identifier: string;
+  cadetNumber?: string;
+  fullName?: string;
+  status: "updated" | "unchanged" | "unmatched" | "invalid_url";
+  imageUrl?: string;
+  reason: string;
+}
+
+export interface BulkPhotoImportResponse {
+  success: boolean;
+  backupId?: string;
+  totalRows: number;
+  updatedCount: number;
+  unchangedCount: number;
+  unmatchedCount: number;
+  invalidCount: number;
+  updatedRecords: CentralCadetRecord[];
+  results: BulkPhotoImportRowResult[];
+}
+
+export function normalizeSubmittedPhotoUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+  if (!trimmed || trimmed.length > 1200) return null;
+  if (/^(javascript|vbscript|data:text\/html)/i.test(trimmed)) return null;
+
+  const driveFileMatch =
+    trimmed.match(/https?:\/\/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/i) ||
+    trimmed.match(/https?:\/\/drive\.google\.com\/open\?id=([a-zA-Z0-9_-]+)/i) ||
+    trimmed.match(/https?:\/\/drive\.google\.com\/uc\?(?:[^#]*&)?id=([a-zA-Z0-9_-]+)/i);
+  if (driveFileMatch?.[1]) {
+    return `https://drive.google.com/thumbnail?id=${driveFileMatch[1]}&sz=w1000`;
+  }
+
+  if (
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("/assets/") ||
+    trimmed.startsWith("/uploads/") ||
+    trimmed.startsWith("assets/")
+  ) {
+    return trimmed;
+  }
+  return null;
+}
+
+function mapCentralRecordToLocalSyncRecord(rec: CentralCadetRecord): LocalCadetRecord {
+  const activePhoto = String(
+    rec.currentPhotoUrl || rec.originalPhotoUrl || rec.profilePhotoUrl || ""
+  ).trim();
+  const approved = rec.photoApprovalStatus !== "REJECTED" && Boolean(activePhoto);
+  const currentNo = rec.linkedProfileCadetNumber || rec.cadetNumber;
+  const officialNo = rec.officialCadetNumber || rec.cadetNumber;
+  return {
+    id: rec.internalRecordId,
+    cadetProfileId: rec.linkedCadetProfileId || rec.internalRecordId,
+    publicVerificationId: `BNCC-VRF-${currentNo || rec.internalRecordId}`,
+    cadetNumber: currentNo,
+    officialCadetNumber: officialNo,
+    currentProfileCadetNumber: currentNo,
+    exCadetNumber: rec.exCadetNumber || "",
+    idCardNumber: rec.idCardNumber || "",
+    fullNameEnglish: rec.fullName,
+    fullNameBangla: rec.banglaName || "",
+    photoUrl: approved ? activePhoto : "",
+    publicPhotoApproved: approved,
+    wing: rec.wing || "Army Wing",
+    regiment: "BNCC",
+    battalion: rec.batch ? `Batch: ${rec.batch}` : "Cox's Bazar City College Platoon",
+    company: rec.institution || "Cox's Bazar City College",
+    institution: rec.institution || "Cox's Bazar City College",
+    platoon: rec.platoonResponsibility || rec.batch || "BNCC Platoon",
+    currentRank: rec.rank || (rec.isFormerCadet ? "Ex-Cadet" : "Cadet"),
+    currentAppointment: rec.currentOrFormerStatus || rec.platoonResponsibility || "",
+    cadetStatus: rec.isFormerCadet ? "Ex-Cadet" : "Active Cadet",
+    isFormerCadet: Boolean(rec.isFormerCadet),
+    verificationStatus: "Verified",
+    joiningDate: rec.servicePeriod || rec.batch || "",
+    endDate: rec.isFormerCadet ? "Completed" : "",
+    claimStatus: rec.claimStatus || "UNCLAIMED",
+    updatedAt: rec.updatedAt || new Date().toISOString(),
+    sourceCollection: "central_cadet_records",
+  };
+}
+
+async function syncUpdatedCentralRecordsToLocalStore(
+  updatedRecords: CentralCadetRecord[]
+): Promise<void> {
+  if (!updatedRecords || updatedRecords.length === 0) return;
+  const projectedUpdates = updatedRecords.map(mapCentralRecordToLocalSyncRecord);
+
+  // Update browser local store immediately
+  try {
+    const store = await loadLocalCadetStore(false);
+    const byId = new Map<string, LocalCadetRecord>();
+    store.records.forEach((r) => byId.set(r.id, r));
+    projectedUpdates.forEach((u) => {
+      const prev = byId.get(u.id);
+      byId.set(u.id, prev ? { ...prev, ...u } : u);
+    });
+    const merged = Array.from(byId.values());
+    saveLocalSnapshotFromSync({
+      metadata: {
+        ...store.metadata,
+        schemaVersion: store.metadata?.schemaVersion || LOCAL_CADET_SCHEMA_VERSION,
+        dataVersion: (store.metadata?.dataVersion || 1) + 1,
+        lastSyncedAt: new Date().toISOString(),
+        lastSyncTrigger: "firestore_sync",
+        recordCount: merged.length,
+        currentCadetCount: merged.filter((r) => !r.isFormerCadet).length,
+        exCadetCount: merged.filter((r) => r.isFormerCadet).length,
+        revokedCount: merged.filter((r) => r.verificationStatus === "Revoked").length,
+      },
+      records: merged,
+    });
+  } catch {
+    // Non-fatal browser cache update failure
+  }
+
+  // Persist into public/data/cadets.json on Express backend when available
+  try {
+    const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
+    await apiFetch("/api/admin/local-sync/sync", {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify({
+        records: projectedUpdates,
+        forceOverwriteNewerLocal: true,
+        readErrors: [],
+      }),
+    });
+    await loadLocalCadetStore(true).catch(() => {});
+  } catch {
+    // Non-fatal on static hosting
+  }
+}
+
+export async function adminBulkImportCadetPhotos(payload: {
+  items: BulkPhotoImportItem[];
+  fileName: string;
+  overwriteExisting?: boolean;
+}): Promise<BulkPhotoImportResponse> {
+  let responseData: BulkPhotoImportResponse | null = null;
+  const overwriteExisting = payload.overwriteExisting !== false;
+
+  try {
+    const res = await centralApiFetchWithRecovery(
+      "/api/admin/central-cadets/bulk-photo-import",
+      {
+        method: "POST",
+        body: JSON.stringify({
+          items: payload.items,
+          fileName: payload.fileName,
+          overwriteExisting,
+        }),
+      },
+      { "Content-Type": "application/json" }
+    );
+    responseData = await parseCentralResponseJson(res, "Failed to upload Excel image links.");
+  } catch (err: any) {
+    await assertFirebaseAdminFallbackOrThrow(err);
+    // Direct Firestore fallback (static hosting mode with authenticated Firebase Admin)
+    const recordsSnap = await getDocs(collection(db, "central_cadet_records")).catch(() => null);
+    const recordMap = new Map<string, CentralCadetRecord>();
+    PUBLIC_CENTRAL_CADET_REGISTRY.forEach((e) => {
+      recordMap.set(e.id, buildCentralRecordFromStaticEntry(e));
+    });
+    recordsSnap?.docs.forEach((d) => {
+      const r = d.data() as CentralCadetRecord;
+      const recId = r?.internalRecordId || d.id;
+      if (recId) recordMap.set(recId, { ...r, internalRecordId: recId });
+    });
+
+    const allRecords = Array.from(recordMap.values());
+    const byRecordId = new Map<string, CentralCadetRecord>();
+    const byCadetNumber = new Map<string, CentralCadetRecord>();
+    const byExCadetNumber = new Map<string, CentralCadetRecord>();
+    const byFullNameCounts = new Map<string, CentralCadetRecord[]>();
+
+    allRecords.forEach((rec) => {
+      if (rec.internalRecordId) byRecordId.set(rec.internalRecordId.trim().toUpperCase(), rec);
+      [rec.cadetNumber, rec.officialCadetNumber, rec.linkedProfileCadetNumber]
+        .filter(Boolean)
+        .forEach((num) => byCadetNumber.set(String(num).trim().toUpperCase(), rec));
+      if (rec.exCadetNumber) byExCadetNumber.set(rec.exCadetNumber.trim().toUpperCase(), rec);
+      const cleanName = String(rec.fullName || "")
+        .toLowerCase()
+        .replace(/\s+/g, " ")
+        .trim();
+      if (cleanName) {
+        const list = byFullNameCounts.get(cleanName) || [];
+        list.push(rec);
+        byFullNameCounts.set(cleanName, list);
+      }
+    });
+
+    const nowIso = new Date().toISOString();
+    const session = getSession();
+    const actorUid = auth.currentUser?.uid || session?.uid || "admin";
+
+    let updatedCount = 0;
+    let unchangedCount = 0;
+    let unmatchedCount = 0;
+    let invalidCount = 0;
+    const updatedRecords: CentralCadetRecord[] = [];
+    const results: BulkPhotoImportRowResult[] = [];
+
+    for (let idx = 0; idx < payload.items.length; idx++) {
+      const item = payload.items[idx];
+      const rowIndex = Number(item.rowIndex || idx + 1);
+      const rawId = String(item.internalRecordId || "").trim();
+      const rawCadetNo = String(item.cadetNumber || "").trim();
+      const rawExNo = String(item.exCadetNumber || "").trim();
+      const rawName = String(item.fullName || "").trim();
+      const identifierLabel = rawCadetNo || rawExNo || rawId || rawName || `Row #${rowIndex}`;
+
+      const normalizedUrl = normalizeSubmittedPhotoUrl(item.imageUrl);
+      if (!normalizedUrl) {
+        invalidCount += 1;
+        results.push({
+          rowIndex,
+          identifier: identifierLabel,
+          cadetNumber: rawCadetNo,
+          fullName: rawName,
+          status: "invalid_url",
+          reason: "Missing or invalid image link URL.",
+        });
+        continue;
+      }
+
+      let match: CentralCadetRecord | undefined;
+      if (rawId && byRecordId.has(rawId.toUpperCase())) {
+        match = byRecordId.get(rawId.toUpperCase());
+      } else if (rawCadetNo && byCadetNumber.has(rawCadetNo.toUpperCase())) {
+        match = byCadetNumber.get(rawCadetNo.toUpperCase());
+      } else if (rawExNo && byExCadetNumber.has(rawExNo.toUpperCase())) {
+        match = byExCadetNumber.get(rawExNo.toUpperCase());
+      } else if (rawCadetNo && byExCadetNumber.has(rawCadetNo.toUpperCase())) {
+        match = byExCadetNumber.get(rawCadetNo.toUpperCase());
+      } else if (rawName) {
+        const cleanName = rawName.toLowerCase().replace(/\s+/g, " ").trim();
+        const hits = byFullNameCounts.get(cleanName) || [];
+        if (hits.length === 1) match = hits[0];
+      }
+
+      if (!match) {
+        unmatchedCount += 1;
+        results.push({
+          rowIndex,
+          identifier: identifierLabel,
+          cadetNumber: rawCadetNo,
+          fullName: rawName,
+          status: "unmatched",
+          imageUrl: normalizedUrl,
+          reason: "No unique Central Cadet Database record matched this identifier.",
+        });
+        continue;
+      }
+
+      const prevActive = String(
+        match.currentPhotoUrl || match.originalPhotoUrl || match.profilePhotoUrl || ""
+      ).trim();
+
+      if (prevActive === normalizedUrl || (prevActive && !overwriteExisting)) {
+        unchangedCount += 1;
+        results.push({
+          rowIndex,
+          identifier: identifierLabel,
+          cadetNumber: match.cadetNumber,
+          fullName: match.fullName,
+          status: "unchanged",
+          imageUrl: prevActive,
+          reason:
+            prevActive === normalizedUrl
+              ? "Photo link is already identical."
+              : "Existing photo preserved (overwrite disabled).",
+        });
+        continue;
+      }
+
+      const nextRec: CentralCadetRecord = {
+        ...match,
+        profilePhotoUrl: overwriteExisting || !match.profilePhotoUrl ? normalizedUrl : match.profilePhotoUrl,
+        originalPhotoUrl: overwriteExisting || !match.originalPhotoUrl ? normalizedUrl : match.originalPhotoUrl,
+        originalPhotoRef: match.originalPhotoRef || "historical_import_url",
+        currentPhotoUrl: normalizedUrl,
+        currentPhotoRef: "excel_bulk_import",
+        photoVersion: Math.max(1, Number(match.photoVersion || 0) + 1),
+        photoUpdatedAt: nowIso,
+        photoUpdatedByUserId: actorUid,
+        photoApprovalStatus: "APPROVED",
+        updatedAt: nowIso,
+      };
+      updatedRecords.push(nextRec);
+      updatedCount += 1;
+      results.push({
+        rowIndex,
+        identifier: identifierLabel,
+        cadetNumber: match.cadetNumber,
+        fullName: match.fullName,
+        status: "updated",
+        imageUrl: normalizedUrl,
+        reason: "Photo updated in Central Cadet Database.",
+      });
+    }
+
+    if (updatedRecords.length > 0) {
+      let batch = writeBatch(db);
+      let ops = 0;
+      for (const rec of updatedRecords) {
+        batch.set(doc(db, "central_cadet_records", rec.internalRecordId), rec, { merge: true });
+        ops += 1;
+        if (ops >= 350) {
+          await batch.commit();
+          batch = writeBatch(db);
+          ops = 0;
+        }
+      }
+      if (ops > 0) {
+        await batch.commit();
+      }
+    }
+
+    responseData = {
+      success: true,
+      totalRows: payload.items.length,
+      updatedCount,
+      unchangedCount,
+      unmatchedCount,
+      invalidCount,
+      updatedRecords,
+      results,
+    };
+  }
+
+  // Mirror updated records into Firestore when authenticated
+  if (responseData && responseData.updatedRecords.length > 0 && hasLiveFirebaseUser()) {
+    try {
+      let batch = writeBatch(db);
+      let ops = 0;
+      for (const rec of responseData.updatedRecords) {
+        batch.set(doc(db, "central_cadet_records", rec.internalRecordId), rec, { merge: true });
+        ops += 1;
+        if (ops >= 350) {
+          await batch.commit();
+          batch = writeBatch(db);
+          ops = 0;
+        }
+      }
+      if (ops > 0) {
+        await batch.commit();
+      }
+    } catch {
+      // Non-fatal Firestore mirror error
+    }
+  }
+
+  if (responseData && responseData.updatedRecords.length > 0) {
+    await syncUpdatedCentralRecordsToLocalStore(responseData.updatedRecords).catch(() => {});
+  }
+
+  return responseData!;
 }

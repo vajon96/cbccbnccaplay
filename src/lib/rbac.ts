@@ -25,6 +25,7 @@ export type PermissionKey =
   | "manage_qr_attendance"
   | "manage_exams"
   | "grade_exams"
+  | "manage_certificates"
   | "view_audit_logs"
   | "reset_passwords"
   | "export_data"
@@ -81,6 +82,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
     "manage_qr_attendance",
     "manage_exams",
     "grade_exams",
+    "manage_certificates",
     "view_audit_logs",
     "reset_passwords",
     "export_data",
@@ -99,6 +101,7 @@ export const ROLE_PERMISSIONS: Record<UserRole, PermissionKey[]> = {
     "manage_qr_attendance",
     "manage_exams",
     "grade_exams",
+    "manage_certificates",
     "view_audit_logs",
     "reset_passwords",
     "export_data",

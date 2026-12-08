@@ -36,6 +36,7 @@ import {
   DynamicProfileBundle,
   UserPersonalProfile,
 } from "../../types/cadetProfile";
+import { CadetCertificatePortal } from "../certificates/CadetCertificatePortal";
 import {
   savePersonalProfile,
   submitProfileUpdateRequest,
@@ -67,6 +68,7 @@ type SectionTabId =
   | "service"
   | "training"
   | "attendance"
+  | "certificates"
   | "vault"
   | "timeline";
 
@@ -504,6 +506,7 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
                 { id: "service", label: "Service & Ranks" },
                 { id: "training", label: "Training & Awards" },
                 { id: "attendance", label: "Attendance & Activities" },
+                { id: "certificates", label: "Certificates" },
                 { id: "vault", label: "Document Vault" },
                 { id: "timeline", label: "Service Timeline" },
               ] as Array<{ id: SectionTabId; label: string }>
@@ -1601,6 +1604,14 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
             </ol>
           )}
         </section>
+      )}
+
+      {/* TAB 7: OFFICIAL BNCC CERTIFICATES */}
+      {activeTab === "certificates" && (
+        <CadetCertificatePortal
+          userId={userProfile.uid || cadetProfile?.userId || user.uid}
+          readOnly={isAdminView}
+        />
       )}
 
       {/* Official Profile Update Request Modal */}

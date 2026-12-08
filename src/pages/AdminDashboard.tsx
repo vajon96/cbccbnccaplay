@@ -101,6 +101,7 @@ import { AdmissionPortalWorkspace } from "../components/admin/AdmissionPortalWor
 import { AdmissionQrWorkspace } from "../components/admin/AdmissionQrWorkspace";
 import { CadetManagementWorkspace } from "../components/admin/CadetManagementWorkspace";
 import { CentralCadetDatabaseWorkspace } from "../components/admin/CentralCadetDatabaseWorkspace";
+import { CertificateManagementWorkspace } from "../components/admin/CertificateManagementWorkspace";
 import { LocalSyncManagerCard } from "../components/admin/LocalSyncManagerCard";
 import { RecordDeletionModal } from "../components/admin/RecordDeletionModal";
 import { adminFetchCentralOverview } from "../services/centralCadetService";
@@ -126,6 +127,7 @@ const VALID_MODULES = new Set<AdminModuleId>([
   "users",
   "cadets",
   "central-cadets",
+  "certificates",
   "media",
   "suite-exam",
   "suite-admission",
@@ -2659,6 +2661,11 @@ export function AdminDashboard() {
                 canPermanentDelete={canPermanentDelete}
               />
             )
+          )}
+
+          {/* MODULE 4D: OFFICIAL BNCC CERTIFICATE GENERATION & MANAGEMENT */}
+          {activeModule === "certificates" && (
+            <CertificateManagementWorkspace onNotify={handleWorkspaceNotify} />
           )}
 
           {/* MODULE 5: MEDIA MANAGEMENT */}

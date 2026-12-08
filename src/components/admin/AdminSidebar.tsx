@@ -29,6 +29,7 @@ export type AdminModuleId =
   | "users"
   | "cadets"
   | "central-cadets"
+  | "certificates"
   | "media"
   | "suite-exam"
   | "suite-admission"
@@ -67,6 +68,11 @@ export const ADMIN_MODULE_LABELS: Record<AdminModuleId, { title: string; subtitl
   "central-cadets": {
     title: "Central Cadet Database",
     subtitle: "Historical cadet archive (2023–2025+), claim verification, imports & audit",
+    group: "MAIN ADMIN",
+  },
+  certificates: {
+    title: "Certificate Management",
+    subtitle: "Endorsement certificate requests, approval editor, PDF vault, templates & revocation",
     group: "MAIN ADMIN",
   },
   media: {
@@ -180,6 +186,7 @@ export function AdminSidebar({
       icon: Database,
       badge: pendingCentralClaimsCount > 0 ? pendingCentralClaimsCount : undefined,
     },
+    { id: "certificates", label: "Certificate Management", icon: Award },
     { id: "media", label: "Media Management", icon: ImageIcon },
   ];
 

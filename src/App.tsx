@@ -127,6 +127,11 @@ const ProfilePage = lazyWithRetry(() =>
 const CadetVerifyPage = lazyWithRetry(() =>
   import("./pages/CadetVerifyPage").then((m) => ({ default: m.CadetVerifyPage }))
 );
+const CertificateVerifyPage = lazyWithRetry(() =>
+  import("./pages/CertificateVerifyPage").then((m) => ({
+    default: m.CertificateVerifyPage,
+  }))
+);
 const OfflineApplicationPublicPage = lazyWithRetry(() =>
   import("./pages/OfflineApplicationPublicPage").then((m) => ({
     default: m.OfflineApplicationPublicPage,
@@ -218,6 +223,11 @@ export default function App() {
                     <Route path="/qr-scan" element={<PublicQrScan />} />
                     <Route path="/verify-cadet" element={<CadetVerifyPage />} />
                     <Route path="/verify-cadet/:queryId" element={<CadetVerifyPage />} />
+                    <Route path="/verify-certificate" element={<CertificateVerifyPage />} />
+                    <Route
+                      path="/verify-certificate/:certificateId"
+                      element={<CertificateVerifyPage />}
+                    />
                     <Route path="/offline-application" element={<OfflineApplicationPublicPage />} />
                     <Route path="/offline-form" element={<OfflineApplicationPublicPage />} />
                     <Route path="/admin" element={<Login />} />

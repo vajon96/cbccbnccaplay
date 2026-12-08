@@ -35,6 +35,7 @@ import { CadetProfileView } from "../components/cadet/CadetProfileView";
 import { StandardUserProfileView } from "../components/cadet/StandardUserProfileView";
 import { ProfessionalCadetProfileView } from "../components/cadet/ProfessionalCadetProfileView";
 import { UserClaimAndCompletionPanel } from "../components/cadet/UserClaimAndCompletionPanel";
+import { CadetCertificatePortal } from "../components/certificates/CadetCertificatePortal";
 import { getDynamicProfileBundle } from "../services/cadetSystemService";
 import { CadetProfile } from "../types";
 import { DynamicProfileBundle, UserPersonalProfile } from "../types/cadetProfile";
@@ -50,7 +51,7 @@ export function UserDashboard() {
   } | null>(null);
   const [profileBundle, setProfileBundle] = useState<DynamicProfileBundle | null>(null);
   const [applicantViewMode, setApplicantViewMode] = useState<"profile" | "dossier">("dossier");
-  const [cadetViewMode, setCadetViewMode] = useState<"cadet" | "admit">("cadet");
+  const [cadetViewMode, setCadetViewMode] = useState<"cadet" | "certificates" | "admit">("cadet");
   const [loading, setLoading] = useState(true);
   const [dbError, setDbError] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
@@ -475,15 +476,37 @@ export function UserDashboard() {
                 </Link>
               )}
 
+              <button
+                type="button"
+                onClick={() =>
+                  setCadetViewMode((m) => (m === "certificates" ? "cadet" : "certificates"))
+                }
+                className={`min-h-[40px] px-3 py-2 border rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer ${
+                  cadetViewMode === "certificates"
+                    ? "bg-[#C5A059] border-[#C5A059] text-[#002147]"
+                    : "bg-white/10 hover:bg-white/15 border-white/15 text-white"
+                }`}
+              >
+                <Award
+                  size={14}
+                  className={
+                    cadetViewMode === "certificates" ? "text-[#002147]" : "text-[#C5A059]"
+                  }
+                />
+                <span className="hidden sm:inline">
+                  {cadetViewMode === "certificates" ? "Cadet Profile" : "Certificates"}
+                </span>
+              </button>
+
               {user && (
                 <button
                   type="button"
-                  onClick={() => setCadetViewMode((m) => (m === "cadet" ? "admit" : "cadet"))}
+                  onClick={() => setCadetViewMode((m) => (m === "admit" ? "cadet" : "admit"))}
                   className="min-h-[40px] px-3 py-2 bg-white/10 hover:bg-white/15 border border-white/15 rounded-xl text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
                 >
                   <FileText size={14} className="text-[#C5A059]" />
                   <span className="hidden sm:inline">
-                    {cadetViewMode === "cadet" ? "Admission Card" : "Cadet Dashboard"}
+                    {cadetViewMode === "admit" ? "Cadet Dashboard" : "Admission Card"}
                   </span>
                 </button>
               )}
@@ -516,7 +539,11 @@ export function UserDashboard() {
         )}
         {AnnouncementsBar}
 
-        {cadetViewMode === "admit" && user ? (
+        {cadetViewMode === "certificates" ? (
+          <div className="max-w-7xl mx-auto px-4 py-8">
+            <CadetCertificatePortal userId={currentUid} readOnly={isImpersonating} />
+          </div>
+        ) : cadetViewMode === "admit" && user ? (
           <div className="bg-[#020B18] py-6">
             <CadetProfileView
               user={
