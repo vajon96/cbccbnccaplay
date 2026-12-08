@@ -1269,6 +1269,14 @@ service cloud.firestore {
       allow delete: if isValidId(attemptId) && isSuperAdmin();
     }
 
+    function isEligibleCadetUser() {
+      return isAuthenticatedUser()
+        && exists(/databases/$(database)/documents/cadet_profiles/$(request.auth.uid))
+        && get(/databases/$(database)/documents/cadet_profiles/$(request.auth.uid)).data.cadetStatus in ['Active Cadet', 'Ex-Cadet']
+        && get(/databases/$(database)/documents/cadet_profiles/$(request.auth.uid)).data.cadetNumber is string
+        && get(/databases/$(database)/documents/cadet_profiles/$(request.auth.uid)).data.cadetNumber.size() > 0;
+    }
+
     // 16. Official BNCC Certificate Generation & Verification Subsystem
     match /certificate_applications/{appId} {
       allow get: if isValidId(appId) && (
@@ -1278,7 +1286,7 @@ service cloud.firestore {
       allow list: if isAdmin() || (isAuthenticatedUser() && resource.data.ownerUid == request.auth.uid);
       allow create: if isValidId(appId) && isValidCertificateApplication(incoming()) && (
         isAdmin() ||
-        (isAuthenticatedUser()
+        (isEligibleCadetUser()
           && incoming().ownerUid == request.auth.uid
           && incoming().userId == request.auth.uid
           && incoming().submittedByUid == request.auth.uid
@@ -1290,7 +1298,7 @@ service cloud.firestore {
       );
       allow update: if isValidId(appId) && isValidCertificateApplication(incoming()) && (
         isAdmin() ||
-        (isAuthenticatedUser()
+        (isEligibleCadetUser()
           && existing().ownerUid == request.auth.uid
           && existing().status in ['Draft', 'Revision Required']
           && incoming().ownerUid == existing().ownerUid

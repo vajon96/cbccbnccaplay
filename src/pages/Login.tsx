@@ -1,4 +1,4 @@
-import { useState, FormEvent } from "react";
+import { useState, useEffect, FormEvent } from "react";
 import { useNavigate, useLocation, Link } from "react-router-dom";
 import {
   Shield,
@@ -46,6 +46,25 @@ import {
 type LoginMethodTab = "portal_email" | "cadet_id" | "officer_admin";
 type RegistrationType = "new_applicant" | "existing_cadet" | "ex_cadet";
 
+function sanitizeInternalRedirectPath(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (
+    !trimmed ||
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("://") ||
+    trimmed.includes("\\")
+  ) {
+    return null;
+  }
+  const pathOnly = trimmed.split("?")[0].split("#")[0];
+  if (pathOnly === "/login" || pathOnly === "/admin") {
+    return null;
+  }
+  return trimmed;
+}
+
 export function Login() {
   const { lang } = useLanguage();
   useDocumentMeta({
@@ -78,6 +97,7 @@ export function Login() {
 
   const {
     user: activeSession,
+    loading: authLoading,
     loginWithEmail,
     registerWithEmail,
     loginWithCredentials,
@@ -86,10 +106,20 @@ export function Login() {
   const navigate = useNavigate();
   const location = useLocation();
 
+  const searchRedirect = new URLSearchParams(location.search).get("redirect");
+  const intendedRedirect =
+    sanitizeInternalRedirectPath(searchRedirect) ||
+    sanitizeInternalRedirectPath((location.state as any)?.from);
+
+  useEffect(() => {
+    if (!authLoading && activeSession && intendedRedirect && !needsCadetLink) {
+      navigate(intendedRedirect, { replace: true });
+    }
+  }, [authLoading, activeSession, intendedRedirect, needsCadetLink, navigate]);
+
   const navigateByRole = (role?: string) => {
-    const targetPath = (location.state as any)?.from;
-    if (targetPath && typeof targetPath === "string" && targetPath !== "/login") {
-      navigate(targetPath);
+    if (intendedRedirect) {
+      navigate(intendedRedirect, { replace: true });
       return;
     }
     navigate(getDefaultLandingRoute(role));
@@ -97,6 +127,10 @@ export function Login() {
 
   const handleGoToDashboard = () => {
     if (!activeSession) return;
+    if (intendedRedirect) {
+      navigate(intendedRedirect, { replace: true });
+      return;
+    }
     navigate(getDefaultLandingRoute(activeSession.role));
   };
 
@@ -166,7 +200,7 @@ export function Login() {
               verificationDetails: pendingClaimDraft.verification,
             });
             setPendingClaimDraft(null);
-            navigate("/dashboard");
+            navigate(intendedRedirect || "/dashboard", { replace: true });
             return;
           } catch (claimErr: any) {
             setError(claimErr?.message || "Account created, but claim submission failed.");
@@ -311,9 +345,25 @@ export function Login() {
           />
         )}
 
+        {intendedRedirect === "/apply-certificate" && !needsCadetLink && (
+          <div className="p-3.5 rounded-xl bg-[#002147]/5 border border-[#C5A059]/60 text-xs text-[#002147] flex items-center gap-2.5">
+            <Award size={16} className="text-[#C5A059] shrink-0" />
+            <span>
+              {lang === "bn"
+                ? "অফিশিয়াল বিএনসিসি সার্টিফিকেট আবেদনের জন্য আপনার অ্যাকাউন্টে সাইন ইন করুন।"
+                : "Sign in to continue to your official BNCC Certificate Application."}
+            </span>
+          </div>
+        )}
+
         {activeSession && !needsCadetLink && (
           <SessionResumeCard
             session={activeSession}
+            continueLabel={
+              intendedRedirect === "/apply-certificate"
+                ? "Continue to Certificate Application"
+                : undefined
+            }
             onContinue={handleGoToDashboard}
             onLogout={() => void handleLogoutExisting()}
           />
@@ -340,10 +390,12 @@ export function Login() {
                 </Link>
                 <button
                   type="button"
-                  onClick={() => navigate("/dashboard")}
+                  onClick={() => navigate(intendedRedirect || "/dashboard")}
                   className="min-h-[36px] px-3 py-1.5 bg-white border border-slate-300 text-[#002147] font-bold rounded-lg cursor-pointer"
                 >
-                  পোর্টাল ড্যাশবোর্ড
+                  {intendedRedirect === "/apply-certificate"
+                    ? "Certificate Application →"
+                    : "পোর্টাল ড্যাশবোর্ড"}
                 </button>
               </div>
             </div>

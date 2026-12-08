@@ -24,12 +24,22 @@ import type {
   RankUpdateScope,
 } from "../types/certificate";
 
+export interface DuplicateCertificateOverride {
+  userId: string;
+  certificateType: string;
+  grantedByUid: string;
+  grantedByName: string;
+  reason: string;
+  grantedAt: string;
+}
+
 export interface CertificateStore {
   applications: CertificateApplication[];
   issuedCertificates: IssuedCertificate[];
   templates: CertificateTemplate[];
   publicVerifications: PublicCertificateVerification[];
   auditLogs: CertificateAuditEntry[];
+  duplicateOverrides?: DuplicateCertificateOverride[];
   serialCounter: number;
 }
 
@@ -68,6 +78,7 @@ function emptyCertificateStore(): CertificateStore {
     templates: [{ ...DEFAULT_CERTIFICATE_TEMPLATE }],
     publicVerifications: [],
     auditLogs: [],
+    duplicateOverrides: [],
     serialCounter: 1000,
   };
 }
@@ -303,6 +314,9 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
           ? parsed.publicVerifications
           : [],
         auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+        duplicateOverrides: Array.isArray(parsed.duplicateOverrides)
+          ? parsed.duplicateOverrides
+          : [],
         serialCounter:
           typeof parsed.serialCounter === "number" && parsed.serialCounter >= 1000
             ? parsed.serialCounter
@@ -435,6 +449,40 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         ? "Applicant"
         : "Standard User");
 
+    const hasEligibleCadetProfile = Boolean(
+      cadetProfile &&
+        (cadetProfile.cadetStatus === "Active Cadet" ||
+          cadetProfile.cadetStatus === "Ex-Cadet") &&
+        String(
+          cadetProfile.currentProfileCadetNumber ||
+            cadetProfile.cadetNumber ||
+            cadetProfile.officialCadetNumber ||
+            ""
+        ).trim()
+    );
+    const hasEligibleCentralLink = Boolean(
+      centralRecord &&
+        (profileLink?.status === "ACTIVE" || centralRecord.claimedByUserId === userId) &&
+        centralRecord.claimStatus === "CLAIMED" &&
+        String(
+          centralRecord.linkedProfileCadetNumber ||
+            centralRecord.cadetNumber ||
+            centralRecord.officialCadetNumber ||
+            ""
+        ).trim() &&
+        cadetStatus !== "Suspended" &&
+        cadetStatus !== "Inactive"
+    );
+    const isEligibleCadet = hasEligibleCadetProfile || hasEligibleCentralLink;
+    const eligibilityReason = isEligibleCadet
+      ? undefined
+      : "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration.";
+
+    const certStore = readCertificateStore();
+    const allowDuplicateCertificateTypes = (certStore.duplicateOverrides || [])
+      .filter((ov) => ov.userId === userId)
+      .map((ov) => ov.certificateType);
+
     const bundle: CadetAutoFillBundle = {
       userId,
       permanentUserId,
@@ -453,6 +501,9 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       batch,
       institution,
       cadetStatus,
+      isEligibleCadet,
+      eligibilityReason,
+      allowDuplicateCertificateTypes,
       missingFields: [],
     };
     bundle.missingFields = computeMissingCertificateFields({
@@ -705,6 +756,15 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       const template = getActiveTemplate(store);
       const bundle = resolveCadetAutoFillBundle(uid, session);
 
+      if (!bundle.isEligibleCadet) {
+        return res.status(403).json({
+          error:
+            bundle.eligibilityReason ||
+            "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration.",
+          code: "CADET_NOT_ELIGIBLE",
+        });
+      }
+
       const requestedStatusRaw = safeCleanText(req.body?.status || "Pending", 40);
       const status: CertificateStatus =
         requestedStatusRaw === "Draft" ? "Draft" : "Pending";
@@ -716,6 +776,39 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         template.certificateType ||
         "Certificate of Endorsement";
       const additionalNotes = cleanMultilineText(req.body?.additionalNotes, 1500);
+
+      const ACTIVE_APP_STATUSES = new Set<CertificateStatus>([
+        "Draft",
+        "Pending",
+        "Under Review",
+        "Revision Required",
+        "Approved",
+      ]);
+      const existingActive = store.applications.find(
+        (a) =>
+          (a.ownerUid === uid || a.userId === uid) &&
+          ACTIVE_APP_STATUSES.has(a.status) &&
+          a.certificateType.trim().toLowerCase() === certificateType.trim().toLowerCase()
+      );
+      if (existingActive) {
+        const overrides = Array.isArray(store.duplicateOverrides) ? store.duplicateOverrides : [];
+        const overrideIdx = overrides.findIndex(
+          (ov) =>
+            ov.userId === uid &&
+            ov.certificateType.trim().toLowerCase() === certificateType.trim().toLowerCase()
+        );
+        if (overrideIdx < 0) {
+          return res.status(409).json({
+            error: `You already have an active "${certificateType}" application (${existingActive.status}, Reference: ${existingActive.id}). Please await review or contact the BNCC administration before submitting a duplicate request.`,
+            code: "DUPLICATE_ACTIVE_APPLICATION",
+            existingApplicationId: existingActive.id,
+            existingStatus: existingActive.status,
+          });
+        }
+        // Consume one-time admin duplicate allowance upon creating the new application
+        overrides.splice(overrideIdx, 1);
+        store.duplicateOverrides = overrides;
+      }
 
       const draftData = buildDefaultCertificateDraft(bundle, template, {
         certificateType,
@@ -799,6 +892,14 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
 
       const template = getActiveTemplate(store);
       const bundle = resolveCadetAutoFillBundle(uid, session);
+      if (!bundle.isEligibleCadet) {
+        return res.status(403).json({
+          error:
+            bundle.eligibilityReason ||
+            "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration.",
+          code: "CADET_NOT_ELIGIBLE",
+        });
+      }
       const nextPurpose = safeCleanText(req.body?.purpose, 240) || existing.purpose;
       const nextType = safeCleanText(req.body?.certificateType, 120) || existing.certificateType;
       const nextNotes =
@@ -894,8 +995,79 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         issuedCertificates: store.issuedCertificates,
         activeTemplate: getActiveTemplate(store),
         templates: store.templates,
+        duplicateOverrides: store.duplicateOverrides || [],
         auditLogs: store.auditLogs.slice(0, 300),
       });
+    }
+  );
+
+  // Admin: Grant or Revoke explicit allowance for a cadet to submit another active application of the same certificate type
+  app.post(
+    "/api/admin/certificates/allow-duplicate",
+    rateLimit(5 * 60 * 1000, 60),
+    requireAuth(certificateAdminRoles),
+    (req, res) => {
+      if (!verifySameOriginMutation(req)) {
+        return res.status(403).json({ error: "Cross-origin request rejected" });
+      }
+      const actor = (req as any).serverUser;
+      const userId = safeCleanText(req.body?.userId, 128);
+      const certificateType =
+        safeCleanText(req.body?.certificateType, 120) || "Certificate of Endorsement";
+      const allow = Boolean(req.body?.allow ?? true);
+      const reason =
+        cleanMultilineText(req.body?.reason, 400) ||
+        "Administrator permitted an additional certificate application.";
+
+      if (!userId) {
+        return res.status(400).json({ error: "Cadet userId is required" });
+      }
+
+      const store = readCertificateStore();
+      const overrides = Array.isArray(store.duplicateOverrides)
+        ? [...store.duplicateOverrides]
+        : [];
+      const existingIdx = overrides.findIndex(
+        (ov) =>
+          ov.userId === userId &&
+          ov.certificateType.trim().toLowerCase() === certificateType.trim().toLowerCase()
+      );
+
+      if (allow) {
+        const entry = {
+          userId,
+          certificateType,
+          grantedByUid: actor.uid || actor.id,
+          grantedByName: actor.name || actor.email || "Administrator",
+          reason,
+          grantedAt: new Date().toISOString(),
+        };
+        if (existingIdx >= 0) {
+          overrides[existingIdx] = entry;
+        } else {
+          overrides.unshift(entry);
+        }
+      } else if (existingIdx >= 0) {
+        overrides.splice(existingIdx, 1);
+      }
+
+      store.duplicateOverrides = overrides;
+      store.auditLogs.unshift(
+        makeAuditEntry({
+          action: "DUPLICATE_ALLOWANCE_UPDATED",
+          actorUid: actor.uid || actor.id,
+          actorName: actor.name || actor.email || "Administrator",
+          actorRole: actor.role || "admin",
+          targetType: "profile",
+          targetId: userId,
+          userId,
+          summary: allow
+            ? `Permitted duplicate "${certificateType}" application for cadet ${userId}. Reason: ${reason}`
+            : `Revoked duplicate "${certificateType}" allowance for cadet ${userId}.`,
+        })
+      );
+      writeCertificateStore(store);
+      return res.json({ success: true, duplicateOverrides: store.duplicateOverrides });
     }
   );
 

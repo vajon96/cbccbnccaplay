@@ -38,7 +38,9 @@ import {
   adminReissueCertificate,
   adminRevokeCertificate,
   adminSaveCertificateApplication,
+  adminSetDuplicateAllowance,
   adminUpdateCertificateTemplate,
+  DuplicateOverrideEntry,
   fetchStoredCertificatePdfBlob,
   getAdminCadetAutoFillBundle,
   getAdminCertificatesOverview,
@@ -124,6 +126,7 @@ export const CertificateManagementWorkspace: React.FC<
   const [activeTemplate, setActiveTemplate] = useState<CertificateTemplate>(
     DEFAULT_CERTIFICATE_TEMPLATE
   );
+  const [duplicateOverrides, setDuplicateOverrides] = useState<DuplicateOverrideEntry[]>([]);
   const [auditLogs, setAuditLogs] = useState<CertificateAuditEntry[]>([]);
 
   // Filters
@@ -177,6 +180,7 @@ export const CertificateManagementWorkspace: React.FC<
       setIssuedCertificates(res.issuedCertificates);
       setActiveTemplate(res.activeTemplate);
       setTemplateDraft(res.activeTemplate);
+      setDuplicateOverrides(res.duplicateOverrides || []);
       setAuditLogs(res.auditLogs);
 
       if (!preserveSelection || !selectedAppId) {
@@ -734,18 +738,63 @@ export const CertificateManagementWorkspace: React.FC<
                     </div>
 
                     {selectedApp.status !== "Issued" && (
-                      <button
-                        type="button"
-                        disabled={busyAction !== null}
-                        onClick={() => void handleRefreshFromLatestProfile()}
-                        className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <RefreshCw
-                          size={13}
-                          className={busyAction === "refresh_profile" ? "animate-spin" : ""}
-                        />
-                        <span>Sync Latest Profile</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        {(() => {
+                          const hasDupOverride = duplicateOverrides.some(
+                            (ov) =>
+                              ov.userId === selectedApp.userId &&
+                              ov.certificateType.trim().toLowerCase() ===
+                                (selectedApp.certificateType || "").trim().toLowerCase()
+                          );
+                          return (
+                            <button
+                              type="button"
+                              disabled={busyAction !== null}
+                              onClick={async () => {
+                                setBusyAction("dup_override");
+                                try {
+                                  const next = await adminSetDuplicateAllowance({
+                                    userId: selectedApp.userId,
+                                    certificateType:
+                                      selectedApp.certificateType || "Certificate of Endorsement",
+                                    allow: !hasDupOverride,
+                                  });
+                                  setDuplicateOverrides(next);
+                                  notify(
+                                    !hasDupOverride
+                                      ? "Permitted cadet to submit one additional application for this certificate type."
+                                      : "Revoked duplicate application allowance."
+                                  );
+                                } catch (err: any) {
+                                  notify(err?.message || "Could not update duplicate allowance.", "error");
+                                } finally {
+                                  setBusyAction(null);
+                                }
+                              }}
+                              className={`px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer ${
+                                hasDupOverride
+                                  ? "bg-emerald-500/20 border-emerald-400/50 text-emerald-200 hover:bg-emerald-500/30"
+                                  : "bg-white/5 border-white/15 text-slate-200 hover:bg-white/10"
+                              }`}
+                              title="Allow cadet to submit another application for the same certificate type while this one is active"
+                            >
+                              {hasDupOverride ? "Duplicate Allowed ✓ (Revoke)" : "Allow Duplicate Request"}
+                            </button>
+                          );
+                        })()}
+                        <button
+                          type="button"
+                          disabled={busyAction !== null}
+                          onClick={() => void handleRefreshFromLatestProfile()}
+                          className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <RefreshCw
+                            size={13}
+                            className={busyAction === "refresh_profile" ? "animate-spin" : ""}
+                          />
+                          <span>Sync Latest Profile</span>
+                        </button>
+                      </div>
                     )}
                   </div>
 

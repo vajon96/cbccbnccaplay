@@ -51,10 +51,13 @@ export function ProtectedRoute({
   }
 
   if (!session) {
+    const intended = `${location.pathname}${location.search || ""}`;
+    const loginBase = getContextualLoginRoute(location.pathname);
+    const loginUrl = `${loginBase}?redirect=${encodeURIComponent(intended)}`;
     return (
       <Navigate
-        to={getContextualLoginRoute(location.pathname)}
-        state={{ from: location.pathname }}
+        to={loginUrl}
+        state={{ from: intended }}
         replace
       />
     );

@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Users, Award, ArrowRight, FileText, Phone,
   Sparkles, Send, Loader2, BookOpen, Camera,
@@ -9,6 +9,7 @@ import {
 import { getQuickFAQ } from "../services/geminiService";
 import { CircularViewerModal } from "../components/modular/CircularViewerModal";
 import { AdmissionGuideModal } from "../components/AdmissionGuideModal";
+import { useAuth } from "../context/AuthContext";
 import { useCMS } from "../context/CMSContext";
 import { useLanguage } from "../context/LanguageContext";
 import { useDocumentMeta } from "../hooks/useDocumentMeta";
@@ -16,6 +17,8 @@ import { resolveMediaUrl } from "../lib/api";
 
 export function Home() {
   const cms = useCMS();
+  const { user, isAuthenticated } = useAuth();
+  const navigate = useNavigate();
   const { lang, t } = useLanguage();
 
   useDocumentMeta({
@@ -49,6 +52,16 @@ export function Home() {
   const [isFaqLoading, setIsFaqLoading] = useState(false);
   const [isCircularOpen, setIsCircularOpen] = useState(false);
   const [isGuideOpen, setIsGuideOpen] = useState(false);
+
+  const handleApplyForCertificate = () => {
+    if (isAuthenticated && user) {
+      navigate("/apply-certificate");
+      return;
+    }
+    navigate("/login?redirect=%2Fapply-certificate", {
+      state: { from: "/apply-certificate" },
+    });
+  };
 
   const handleFaqSubmit = async () => {
     if (!faqQuestion.trim() || isFaqLoading) return;
@@ -220,6 +233,15 @@ export function Home() {
 
                 <button
                   type="button"
+                  onClick={handleApplyForCertificate}
+                  className="px-6 py-3.5 bg-white hover:bg-[#f8fafc] text-[#002147] font-extrabold text-xs uppercase tracking-wider rounded-xl border border-[#C5A059] flex items-center gap-2 transition-colors shadow-lg cursor-pointer"
+                >
+                  <Award size={16} className="text-[#C5A059]" />
+                  <span>APPLY FOR CERTIFICATE</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setIsCircularOpen(true)}
                   className="px-5 py-3.5 bg-[#00152e]/80 hover:bg-[#00152e] text-slate-200 hover:text-white font-bold text-xs uppercase tracking-wider rounded-xl border border-white/15 flex items-center gap-2 transition-colors cursor-pointer"
                 >
@@ -306,6 +328,43 @@ export function Home() {
               <p className="text-xs text-slate-600 font-medium">{st.desc}</p>
             </div>
           ))}
+        </div>
+      </section>
+
+      {/* 2B. OFFICIAL BNCC CERTIFICATE APPLICATION ENTRY SECTION */}
+      <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+        <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6 hover:border-[#C5A059] transition-colors">
+          <div className="flex items-start gap-4">
+            <div className="w-12 h-12 rounded-xl bg-[#002147] text-[#C5A059] flex items-center justify-center shrink-0 shadow-md">
+              <Award size={24} />
+            </div>
+            <div className="space-y-1">
+              <span className="text-[11px] font-bold uppercase tracking-[0.18em] text-[#C5A059] block">
+                {lang === "bn" ? "বিএনসিসি অফিশিয়াল সার্টিফিকেট সেবা" : "Official BNCC Certificate Portal"}
+              </span>
+              <h2 className="text-lg sm:text-xl font-extrabold text-[#002147] font-display">
+                {lang === "bn"
+                  ? "বিএনসিসি এনডোর্সমেন্ট সার্টিফিকেটের জন্য আবেদন করুন"
+                  : "BNCC Certificate of Endorsement Application"}
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600">
+                Apply for your official BNCC Certificate of Endorsement.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <button
+              type="button"
+              id="home-apply-certificate-btn"
+              onClick={handleApplyForCertificate}
+              className="w-full sm:w-auto px-6 py-3.5 bg-[#002147] hover:bg-[#001836] text-white font-extrabold text-xs uppercase tracking-wider rounded-xl border border-[#C5A059]/60 flex items-center justify-center gap-2.5 shadow-lg transition-colors cursor-pointer"
+            >
+              <Award size={17} className="text-[#C5A059]" />
+              <span>APPLY FOR CERTIFICATE</span>
+              <ArrowRight size={15} className="text-[#C5A059]" />
+            </button>
+          </div>
         </div>
       </section>
 

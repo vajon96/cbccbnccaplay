@@ -132,6 +132,11 @@ const CertificateVerifyPage = lazyWithRetry(() =>
     default: m.CertificateVerifyPage,
   }))
 );
+const ApplyCertificatePage = lazyWithRetry(() =>
+  import("./pages/ApplyCertificatePage").then((m) => ({
+    default: m.ApplyCertificatePage,
+  }))
+);
 const OfflineApplicationPublicPage = lazyWithRetry(() =>
   import("./pages/OfflineApplicationPublicPage").then((m) => ({
     default: m.OfflineApplicationPublicPage,
@@ -234,6 +239,14 @@ export default function App() {
                     <Route path="/admin2" element={<Admin2Login />} />
 
                     {/* Protected Cadet / User Routes */}
+                    <Route
+                      path="/apply-certificate"
+                      element={
+                        <ProtectedRoute>
+                          <ApplyCertificatePage />
+                        </ProtectedRoute>
+                      }
+                    />
                     <Route
                       path="/dashboard"
                       element={

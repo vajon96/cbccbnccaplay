@@ -74,6 +74,8 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
   const [editingAppId, setEditingAppId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [submittedConfirmation, setSubmittedConfirmation] =
+    useState<CertificateApplication | null>(null);
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(
     null
   );
@@ -113,8 +115,9 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
   const handleSaveOrSubmit = async (targetStatus: "Draft" | "Pending") => {
     setSubmitting(true);
     setFeedback(null);
+    setSubmittedConfirmation(null);
     try {
-      await submitCadetCertificateApplication({
+      const saved = await submitCadetCertificateApplication({
         certificateType,
         purpose,
         additionalNotes,
@@ -124,15 +127,19 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
       setConfirmOpen(false);
       setEditingAppId(null);
       setAdditionalNotes("");
+      if (targetStatus === "Pending") {
+        setSubmittedConfirmation(saved);
+      }
       setFeedback({
         type: "success",
         text:
           targetStatus === "Draft"
-            ? "Certificate draft saved with your latest profile data."
-            : "Certificate request submitted! An administrator will review and issue your certificate.",
+            ? `Certificate draft saved (Ref: ${saved.id}).`
+            : `Certificate request submitted successfully! Reference Number: ${saved.id}`,
       });
       await loadData();
     } catch (err: any) {
+      setConfirmOpen(false);
       setFeedback({
         type: "error",
         text: err?.message || "Could not submit certificate application.",
@@ -212,8 +219,64 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
       ? template.enabledCertificateTypes
       : ["Certificate of Endorsement"];
 
+  const activeStatuses = new Set<CertificateStatus>([
+    "Draft",
+    "Pending",
+    "Under Review",
+    "Revision Required",
+    "Approved",
+  ]);
+  const existingActiveForType = applications.find(
+    (a) =>
+      activeStatuses.has(a.status) &&
+      a.certificateType.trim().toLowerCase() === certificateType.trim().toLowerCase()
+  );
+  const isDuplicateAllowed = (bundle?.allowDuplicateCertificateTypes || []).some(
+    (t) => t.trim().toLowerCase() === certificateType.trim().toLowerCase()
+  );
+  const blockedByDuplicate = Boolean(
+    !editingAppId && existingActiveForType && !isDuplicateAllowed
+  );
+
   return (
     <div className="space-y-6">
+      {/* Submission Confirmation & Reference Number Card */}
+      {submittedConfirmation && (
+        <div className="bg-emerald-50 border-2 border-emerald-400 rounded-2xl p-5 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <CheckCircle2 size={20} />
+            </div>
+            <div className="space-y-1">
+              <p className="text-sm font-extrabold text-emerald-950">
+                Certificate Application Submitted Successfully
+              </p>
+              <p className="text-xs text-emerald-900">
+                Your application for{" "}
+                <strong>{submittedConfirmation.certificateType}</strong> has been forwarded to the
+                BNCC Platoon Administration for review and issuance.
+              </p>
+              <div className="flex flex-wrap items-center gap-3 pt-1 text-xs">
+                <span className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 font-mono font-extrabold text-[#002147]">
+                  Reference No: {submittedConfirmation.id}
+                </span>
+                <span className="px-2.5 py-1 rounded-lg bg-amber-100 border border-amber-300 text-amber-900 font-bold uppercase text-[10px]">
+                  Status: {submittedConfirmation.status}
+                </span>
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSubmittedConfirmation(null)}
+            className="self-end sm:self-center text-emerald-800 hover:text-emerald-950 cursor-pointer"
+            aria-label="Dismiss confirmation"
+          >
+            <X size={16} />
+          </button>
+        </div>
+      )}
+
       {/* Feedback Banner */}
       {feedback && (
         <div
@@ -241,8 +304,57 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
         </div>
       )}
 
+      {/* ELIGIBILITY GATE NOTICE FOR NON-ELIGIBLE / UNLINKED ACCOUNTS */}
+      {!readOnly && bundle && !bundle.isEligibleCadet && (
+        <div className="bg-white rounded-2xl border border-rose-300 shadow-sm overflow-hidden">
+          <div className="px-6 py-4 bg-[#002147] text-white flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 flex items-center justify-center">
+              <ShieldAlert size={20} />
+            </div>
+            <div>
+              <h2 className="text-sm sm:text-base font-extrabold tracking-tight">
+                Cadet Eligibility Verification Required
+              </h2>
+              <p className="text-[11px] text-slate-300">
+                BNCC Official Certificate Application Portal
+              </p>
+            </div>
+          </div>
+          <div className="p-6 space-y-4">
+            <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs sm:text-sm font-semibold flex items-start gap-3">
+              <AlertTriangle size={18} className="shrink-0 mt-0.5 text-rose-600" />
+              <div className="space-y-1">
+                <p>
+                  {bundle.eligibilityReason ||
+                    "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration."}
+                </p>
+                <p className="text-xs font-normal text-rose-800">
+                  Account Status: <strong>{bundle.cadetStatus || "Standard User"}</strong>. Only
+                  authenticated and verified active or ex-cadets linked to the Central Cadet
+                  Database may submit certificate requests.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <Link
+                to="/dashboard"
+                className="px-4 py-2.5 rounded-xl bg-[#002147] text-white font-bold hover:bg-[#001836]"
+              >
+                Go to Member Dashboard
+              </Link>
+              <Link
+                to="/contact"
+                className="px-4 py-2.5 rounded-xl border border-slate-300 text-slate-800 font-bold hover:bg-slate-50"
+              >
+                Contact BNCC Administration
+              </Link>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* APPLY FOR CERTIFICATE PANEL */}
-      {!readOnly && bundle && (
+      {!readOnly && bundle && bundle.isEligibleCadet && (
         <div className="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
           <div className="px-6 py-4 bg-[#002147] text-white flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -419,6 +531,35 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
               />
             </div>
 
+            {blockedByDuplicate && existingActiveForType && (
+              <div className="p-4 rounded-xl bg-amber-50 border border-amber-300 text-amber-950 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-600" />
+                  <div>
+                    <p className="font-extrabold">
+                      Active Application Already Exists ({existingActiveForType.status})
+                    </p>
+                    <p className="mt-0.5">
+                      You already have an active <strong>{certificateType}</strong> request
+                      (Reference: <strong className="font-mono">{existingActiveForType.id}</strong>).
+                      Duplicate applications for the same certificate type are blocked unless an
+                      administrator permits another request.
+                    </p>
+                  </div>
+                </div>
+                {(existingActiveForType.status === "Draft" ||
+                  existingActiveForType.status === "Revision Required") && (
+                  <button
+                    type="button"
+                    onClick={() => handleStartEditRevision(existingActiveForType)}
+                    className="px-3.5 py-2 rounded-xl bg-[#002147] text-white font-bold shrink-0 cursor-pointer"
+                  >
+                    Continue Existing Request
+                  </button>
+                )}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <div className="text-[11px] text-slate-500 flex items-center gap-1.5">
                 <Clock size={14} className="text-[#002147]" />
@@ -443,7 +584,7 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
                 )}
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || blockedByDuplicate}
                   onClick={() => void handleSaveOrSubmit("Draft")}
                   className="px-4 py-2.5 rounded-xl border border-[#002147] text-[#002147] hover:bg-slate-50 text-xs font-bold disabled:opacity-50 cursor-pointer"
                 >
@@ -451,7 +592,7 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || blockedByDuplicate}
                   onClick={() => setConfirmOpen(true)}
                   className="px-5 py-2.5 rounded-xl bg-[#002147] hover:bg-[#001836] text-white text-xs font-extrabold flex items-center gap-2 disabled:opacity-50 cursor-pointer"
                 >

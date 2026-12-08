@@ -118,6 +118,27 @@ export async function getCadetCertificateRecords(userIdOverride?: string): Promi
   const cp = profileBundle?.cadetProfile;
   const personal = profileBundle?.userProfile;
   const hist = profileBundle?.historicalRecord;
+  const cadetStatus = cp?.cadetStatus || profileBundle?.user?.cadetStatus || "Standard User";
+  const resolvedNumber =
+    cp?.currentProfileCadetNumber ||
+    cp?.cadetNumber ||
+    hist?.linkedProfileCadetNumber ||
+    hist?.cadetNumber ||
+    "";
+  const isEligibleCadet =
+    Boolean(
+      cp &&
+        (cp.cadetStatus === "Active Cadet" || cp.cadetStatus === "Ex-Cadet") &&
+        String(resolvedNumber).trim()
+    ) ||
+    Boolean(
+      hist &&
+        hist.claimStatus === "CLAIMED" &&
+        String(hist.cadetNumber || hist.linkedProfileCadetNumber || "").trim() &&
+        cadetStatus !== "Suspended" &&
+        cadetStatus !== "Inactive"
+    );
+
   const bundle: CadetAutoFillBundle = {
     userId: uid,
     permanentUserId:
@@ -131,12 +152,7 @@ export async function getCadetCertificateRecords(userIdOverride?: string): Promi
       "",
     cadetNameBangla:
       personal?.fullNameBangla || cp?.fullNameBangla || hist?.banglaName || "",
-    cadetNumber:
-      cp?.currentProfileCadetNumber ||
-      cp?.cadetNumber ||
-      hist?.linkedProfileCadetNumber ||
-      hist?.cadetNumber ||
-      "",
+    cadetNumber: resolvedNumber,
     officialCadetNumber:
       cp?.officialCadetNumber || cp?.cadetNumber || hist?.cadetNumber || "",
     cadetPhotoUrl:
@@ -155,7 +171,12 @@ export async function getCadetCertificateRecords(userIdOverride?: string): Promi
     batch: (cp as any)?.batch || hist?.batch || personal?.academicSession || "",
     institution:
       cp?.institution || personal?.institution || hist?.institution || "Cox’s Bazar City College",
-    cadetStatus: cp?.cadetStatus || profileBundle?.user?.cadetStatus || "Standard User",
+    cadetStatus,
+    isEligibleCadet,
+    eligibilityReason: isEligibleCadet
+      ? undefined
+      : "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration.",
+    allowDuplicateCertificateTypes: [],
     missingFields: [],
   };
   bundle.missingFields = computeMissingCertificateFields({
@@ -222,7 +243,27 @@ export async function submitCadetCertificateApplication(params: {
   }
 
   if (!savedApp && hasLiveFirebaseUser()) {
-    const { bundle, template } = await getCadetCertificateRecords();
+    const { bundle, applications, template } = await getCadetCertificateRecords();
+    if (!bundle.isEligibleCadet) {
+      throw new Error(
+        bundle.eligibilityReason ||
+          "Your account is not linked to an eligible cadet profile. Please contact the BNCC administration."
+      );
+    }
+    if (!params.applicationId) {
+      const existingActive = applications.find(
+        (a) =>
+          ["Draft", "Pending", "Under Review", "Revision Required", "Approved"].includes(
+            a.status
+          ) &&
+          a.certificateType.trim().toLowerCase() === params.certificateType.trim().toLowerCase()
+      );
+      if (existingActive) {
+        throw new Error(
+          `You already have an active "${params.certificateType}" application (${existingActive.status}, Reference: ${existingActive.id}).`
+        );
+      }
+    }
     const uid = resolveSessionUid();
     const nowIso = new Date().toISOString();
     const draftData = buildDefaultCertificateDraft(bundle, template, {
@@ -266,6 +307,15 @@ export async function submitCadetCertificateApplication(params: {
   return savedApp;
 }
 
+export interface DuplicateOverrideEntry {
+  userId: string;
+  certificateType: string;
+  grantedByUid: string;
+  grantedByName: string;
+  reason: string;
+  grantedAt: string;
+}
+
 export interface AdminCertificateOverviewResponse {
   stats: CertificateOverviewStats;
   applications: Array<
@@ -278,6 +328,7 @@ export interface AdminCertificateOverviewResponse {
   issuedCertificates: IssuedCertificate[];
   activeTemplate: CertificateTemplate;
   templates: CertificateTemplate[];
+  duplicateOverrides: DuplicateOverrideEntry[];
   auditLogs: CertificateAuditEntry[];
 }
 
@@ -302,6 +353,9 @@ export async function getAdminCertificatesOverview(): Promise<AdminCertificateOv
       templates: Array.isArray(data.templates)
         ? data.templates
         : [{ ...DEFAULT_CERTIFICATE_TEMPLATE }],
+      duplicateOverrides: Array.isArray(data.duplicateOverrides)
+        ? data.duplicateOverrides
+        : [],
       auditLogs: Array.isArray(data.auditLogs) ? data.auditLogs : [],
     };
   }
@@ -345,8 +399,29 @@ export async function getAdminCertificatesOverview(): Promise<AdminCertificateOv
     issuedCertificates: mergeById(issuedCertificates, []),
     activeTemplate,
     templates: [activeTemplate],
+    duplicateOverrides: [],
     auditLogs,
   };
+}
+
+export async function adminSetDuplicateAllowance(params: {
+  userId: string;
+  certificateType: string;
+  allow: boolean;
+  reason?: string;
+}): Promise<DuplicateOverrideEntry[]> {
+  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
+  const res = await apiFetch("/api/admin/certificates/allow-duplicate", {
+    method: "POST",
+    headers,
+    credentials: "include",
+    body: JSON.stringify(params),
+  });
+  const data = isJsonResponse(res) ? await res.json().catch(() => ({})) : {};
+  if (!res.ok) {
+    throw new Error(data?.error || "Failed to update duplicate application allowance");
+  }
+  return Array.isArray(data.duplicateOverrides) ? data.duplicateOverrides : [];
 }
 
 export async function getAdminCadetAutoFillBundle(

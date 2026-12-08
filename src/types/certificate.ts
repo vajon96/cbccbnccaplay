@@ -71,6 +71,9 @@ export interface CadetAutoFillBundle {
   batch: string;
   institution: string;
   cadetStatus: string;
+  isEligibleCadet: boolean;
+  eligibilityReason?: string;
+  allowDuplicateCertificateTypes?: string[];
   missingFields: string[];
 }
 
@@ -210,7 +213,8 @@ export interface CertificateAuditEntry {
     | "CERTIFICATE_REISSUED"
     | "CERTIFICATE_REVOKED"
     | "TEMPLATE_UPDATED"
-    | "PDF_DOWNLOADED";
+    | "PDF_DOWNLOADED"
+    | "DUPLICATE_ALLOWANCE_UPDATED";
   actorUid: string;
   actorName: string;
   actorRole: string;
