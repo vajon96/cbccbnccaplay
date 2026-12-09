@@ -26,6 +26,16 @@ import {
 } from "./rbac";
 import { apiFetch, isJsonResponse } from "./api";
 
+export interface CadetRegistrationDetails {
+  phone?: string;
+  fatherName?: string;
+  motherName?: string;
+  dob?: string;
+  institution?: string;
+  requestedCadetNumber?: string;
+  accountType?: "Cadet";
+}
+
 export interface AuthUser {
   id: string;
   uid?: string;
@@ -36,6 +46,9 @@ export interface AuthUser {
   name: string;
   photoURL?: string;
   role: UserRole;
+  accountType?: string;
+  linkingStatus?: string;
+  linkedCadetNumber?: string | null;
   username?: string;
   registrationNumber?: string;
   permissions?: Record<string, boolean>;
@@ -308,7 +321,8 @@ async function ensureUserPersonalProfileDoc(
   uid: string,
   emailLower: string,
   displayName: string,
-  photoURL?: string | null
+  photoURL?: string | null,
+  details?: CadetRegistrationDetails
 ) {
   try {
     const profileRef = doc(db, "user_profiles", uid);
@@ -318,9 +332,13 @@ async function ensureUserPersonalProfileDoc(
         uid,
         permanentUserId: derivePermanentUserId(uid),
         fullNameEnglish: displayName || "BNCC Member",
+        ...(details?.fatherName ? { fatherName: details.fatherName.trim() } : {}),
+        ...(details?.motherName ? { motherName: details.motherName.trim() } : {}),
+        ...(details?.dob ? { dob: details.dob.trim() } : {}),
+        ...(details?.phone ? { phone: details.phone.trim() } : {}),
         email: emailLower || "",
         photoURL: photoURL || "",
-        institution: "Cox's Bazar City College",
+        institution: (details?.institution || "").trim() || "Cox's Bazar City College",
         skills: { leadership: "", communication: "", computer: "", firstAid: "", other: [] },
         updatedAt: new Date().toISOString(),
       }).catch(() => {});
@@ -339,12 +357,14 @@ async function syncFirebaseUserProfileDoc(
     applicantId?: string;
     registrationNumber?: string;
     isSuperBootstrap?: boolean;
+    registrationDetails?: CadetRegistrationDetails;
   }
 ): Promise<{ role: UserRole; isSuspended: boolean; data?: Record<string, any> }> {
   const userDocRef = doc(db, "users", fbUser.uid);
   const nowIso = new Date().toISOString();
   const permanentUserId = derivePermanentUserId(fbUser.uid);
   const profileUrl = `/profile/${fbUser.uid}`;
+  const details = options.registrationDetails;
 
   const activeProvider = fbUser.providerData?.[0]?.providerId || "password";
 
@@ -367,6 +387,11 @@ async function syncFirebaseUserProfileDoc(
         updatedAt: Timestamp.now(),
       };
       if (fbUser.photoURL) updateFields.photoURL = fbUser.photoURL;
+      if (details?.phone && !existingData.phone) updateFields.phone = details.phone.trim();
+      if (details?.fatherName && !existingData.fatherName) updateFields.fatherName = details.fatherName.trim();
+      if (details?.motherName && !existingData.motherName) updateFields.motherName = details.motherName.trim();
+      if (details?.dob && !existingData.dob) updateFields.dob = details.dob.trim();
+      if (details?.institution && !existingData.institution) updateFields.institution = details.institution.trim();
       if (options.applicantId) updateFields.applicantId = options.applicantId;
       if (options.registrationNumber) updateFields.registrationNumber = options.registrationNumber;
       if (options.isSuperBootstrap) {
@@ -380,7 +405,8 @@ async function syncFirebaseUserProfileDoc(
         fbUser.uid,
         options.emailLower || existingData.email || "",
         options.displayName || existingData.displayName || "",
-        fbUser.photoURL || existingData.photoURL
+        fbUser.photoURL || existingData.photoURL,
+        details
       );
       return {
         role: options.isSuperBootstrap ? "super_admin" : normalizeRole(existingData.role || options.initialRole),
@@ -390,14 +416,24 @@ async function syncFirebaseUserProfileDoc(
     }
 
     const createRole: UserRole = options.isSuperBootstrap ? "super_admin" : "user";
-    await setDoc(userDocRef, {
+    const cleanRequestedCadetNo = (details?.requestedCadetNumber || "").trim();
+    const createdDoc = {
       uid: fbUser.uid,
       permanentUserId,
       profileUrl,
+      accountType: details?.accountType || "Cadet",
+      linkingStatus: cleanRequestedCadetNo ? "Under Review" : "Unlinked",
+      ...(cleanRequestedCadetNo ? { requestedCadetNumber: cleanRequestedCadetNo } : {}),
       cadetStatus: "Standard User",
       email: options.emailLower,
       emailVerified: Boolean(fbUser.emailVerified),
       displayName: options.displayName,
+      ...(details?.phone ? { phone: details.phone.trim() } : {}),
+      ...(details?.fatherName ? { fatherName: details.fatherName.trim() } : {}),
+      ...(details?.motherName ? { motherName: details.motherName.trim() } : {}),
+      ...(details?.dob ? { dob: details.dob.trim() } : {}),
+      ...(details?.institution ? { institution: details.institution.trim() } : {}),
+      registrationDate: nowIso,
       ...(fbUser.photoURL ? { photoURL: fbUser.photoURL } : {}),
       role: createRole,
       ...(options.applicantId ? { applicantId: options.applicantId } : {}),
@@ -408,10 +444,21 @@ async function syncFirebaseUserProfileDoc(
       createdAt: Timestamp.now(),
       updatedAt: Timestamp.now(),
       lastLoginAt: nowIso,
-    }).catch(() => {});
+    };
+    await setDoc(userDocRef, createdDoc).catch(() => {});
 
-    void ensureUserPersonalProfileDoc(fbUser.uid, options.emailLower, options.displayName, fbUser.photoURL);
-    return { role: options.isSuperBootstrap ? "super_admin" : options.initialRole, isSuspended: false };
+    void ensureUserPersonalProfileDoc(
+      fbUser.uid,
+      options.emailLower,
+      options.displayName,
+      fbUser.photoURL,
+      details
+    );
+    return {
+      role: options.isSuperBootstrap ? "super_admin" : options.initialRole,
+      isSuspended: false,
+      data: createdDoc,
+    };
   } catch {
     return { role: options.initialRole, isSuspended: false };
   }
@@ -423,7 +470,8 @@ async function syncFirebaseUserProfileDoc(
 async function resolveFirebaseSessionUser(
   fbUser: NonNullable<typeof auth.currentUser>,
   fallbackName?: string,
-  requireAdmin = false
+  requireAdmin = false,
+  registrationDetails?: CadetRegistrationDetails
 ) {
   const emailLower = (fbUser.email || "").toLowerCase();
   const displayName = fbUser.displayName || fallbackName || emailLower || "BNCC Member";
@@ -561,6 +609,7 @@ async function resolveFirebaseSessionUser(
     emailLower,
     displayName,
     initialRole: "user",
+    registrationDetails,
   });
   if (userProfileSync.isSuspended) {
     await logoutEverywhere();
@@ -730,17 +779,27 @@ async function resolveFirebaseSessionUser(
     if (err?.message?.includes("নিষ্ক্রিয়")) throw err;
   }
 
+  const requestedCadetNo =
+    (registrationDetails?.requestedCadetNumber || "").trim() ||
+    userProfileSync.data?.requestedCadetNumber ||
+    "";
+  const resolvedLinkingStatus =
+    userProfileSync.data?.linkingStatus ||
+    (requestedCadetNo ? "Under Review" : "Unlinked");
   const visitorUser: AuthUser = {
     id: fbUser.uid,
     uid: fbUser.uid,
     email: emailLower,
     emailVerified: Boolean(fbUser.emailVerified),
     name: displayName,
-    role: "user",
+    role: normalizeRole(userProfileSync.role || "user"),
+    accountType: registrationDetails?.accountType || userProfileSync.data?.accountType || "Cadet",
+    linkingStatus: resolvedLinkingStatus,
+    linkedCadetNumber: userProfileSync.data?.linkedCadetNumber || userProfileSync.data?.cadetNumber || null,
     authSource: "firebase",
   };
   await syncServerSession(visitorUser, idToken);
-  void apiFetch("/api/cadet-system/users/sync", {
+  await apiFetch("/api/cadet-system/users/sync", {
     method: "POST",
     headers: await getServerAuthHeaders({ "Content-Type": "application/json" }),
     credentials: "include",
@@ -748,11 +807,19 @@ async function resolveFirebaseSessionUser(
       email: emailLower,
       displayName,
       photoURL: fbUser.photoURL || "",
+      phone: registrationDetails?.phone || userProfileSync.data?.phone || "",
+      fatherName: registrationDetails?.fatherName || userProfileSync.data?.fatherName || "",
+      motherName: registrationDetails?.motherName || userProfileSync.data?.motherName || "",
+      dob: registrationDetails?.dob || userProfileSync.data?.dob || "",
+      institution: registrationDetails?.institution || userProfileSync.data?.institution || "",
+      requestedCadetNumber: requestedCadetNo || undefined,
+      accountType: visitorUser.accountType,
+      linkingStatus: resolvedLinkingStatus,
       emailVerified: fbUser.emailVerified,
       provider: fbUser.providerData?.[0]?.providerId || "password",
     }),
   }).catch(() => {});
-  return { user: visitorUser, needsCadetLink: true };
+  return { user: visitorUser, needsCadetLink: false };
 }
 
 /**
@@ -816,7 +883,8 @@ export async function authenticateWithEmailPassword(
 export async function registerWithEmailPassword(
   email: string,
   plainPassword: string,
-  displayName?: string
+  displayName?: string,
+  details?: CadetRegistrationDetails
 ): Promise<{
   success: boolean;
   user?: AuthUser;
@@ -853,7 +921,10 @@ export async function registerWithEmailPassword(
     } catch {
       verificationEmailSent = false;
     }
-    const resolved = await resolveFirebaseSessionUser(cred.user, cleanName);
+    const resolved = await resolveFirebaseSessionUser(cred.user, cleanName, false, {
+      accountType: "Cadet",
+      ...details,
+    });
     resetLoginAttempts();
     return { success: true, user: resolved.user, verificationEmailSent };
   } catch (err: any) {
@@ -1340,6 +1411,9 @@ export async function centralAuthenticate(
       const data = await cadetRes.json();
       if (data?.token) {
         setServerAuthToken(data.token);
+      }
+      if (data?.verifiedEmail && (!auth.currentUser || auth.currentUser.email?.toLowerCase() !== String(data.verifiedEmail).toLowerCase())) {
+        await signInWithEmailAndPassword(auth, String(data.verifiedEmail), cleanPassword).catch(() => {});
       }
       if (data?.user) {
         resetLoginAttempts();

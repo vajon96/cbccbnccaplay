@@ -1275,9 +1275,12 @@ export async function adminUpdateCentralCadet(
     }
     const rec = data.record as CentralCadetRecord;
     if (await waitForLiveFirebaseUser()) {
-      await setDoc(doc(db, "central_cadet_records", rec.internalRecordId), rec, { merge: true }).catch(
-        () => {}
-      );
+      await Promise.all([
+        setDoc(doc(db, "central_cadet_records", rec.internalRecordId), rec, { merge: true }).catch(() => {}),
+        data.cadetProfile?.userId
+          ? setDoc(doc(db, "cadet_profiles", data.cadetProfile.userId), data.cadetProfile, { merge: true }).catch(() => {})
+          : Promise.resolve(),
+      ]);
     }
     if (updates.profilePhotoUrl !== undefined || updates.currentPhotoUrl !== undefined) {
       await syncUpdatedCentralRecordsToLocalStore([rec]).catch(() => {});

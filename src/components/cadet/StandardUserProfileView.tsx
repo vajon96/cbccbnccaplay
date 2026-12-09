@@ -18,9 +18,14 @@ import {
   Camera,
   Loader2,
   X,
+  Trash2,
 } from "lucide-react";
 import { DynamicProfileBundle, UserPersonalProfile } from "../../types/cadetProfile";
-import { savePersonalProfile, uploadCadetProfilePhoto } from "../../services/cadetSystemService";
+import {
+  removeCadetProfilePhoto,
+  savePersonalProfile,
+  uploadCadetProfilePhoto,
+} from "../../services/cadetSystemService";
 import { resolveMediaUrl, appRouteUrl } from "../../lib/api";
 import { ProfilePhotoCropModal } from "./ProfilePhotoCropModal";
 
@@ -42,6 +47,7 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
   const [feedback, setFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [form, setForm] = useState<UserPersonalProfile>({ ...userProfile });
   const [showPhotoModal, setShowPhotoModal] = useState(false);
+  const [removingPhoto, setRemovingPhoto] = useState(false);
 
   useEffect(() => {
     setForm({ ...userProfile });
@@ -81,10 +87,42 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
     dataBase64: string;
   }) => {
     const res = await uploadCadetProfilePhoto(user.uid, payload);
-    const updatedProfile = { ...form, photoURL: res.photoUrl };
+    const updatedProfile = {
+      ...form,
+      personalPhotoUrl: res.photoUrl,
+      photoURL: res.photoUrl,
+    };
     setForm(updatedProfile);
     onUpdated(updatedProfile);
-    setFeedback({ type: "success", text: "Profile photograph updated and synced cleanly." });
+    setFeedback({ type: "success", text: "Personal profile photograph updated and synced cleanly." });
+  };
+
+  const handleRemovePersonalPhoto = async () => {
+    setRemovingPhoto(true);
+    setFeedback(null);
+    try {
+      const res = await removeCadetProfilePhoto(user.uid);
+      const updatedProfile = {
+        ...form,
+        personalPhotoUrl: "",
+        photoURL: res.photoUrl || "",
+      };
+      setForm(updatedProfile);
+      onUpdated(updatedProfile);
+      setFeedback({
+        type: "success",
+        text: res.photoUrl
+          ? "Personal profile photograph removed. Display reverted cleanly."
+          : "Personal profile photograph removed. Default avatar restored.",
+      });
+    } catch (err: any) {
+      setFeedback({
+        type: "error",
+        text: err?.message || "Failed to remove personal profile photograph.",
+      });
+    } finally {
+      setRemovingPhoto(false);
+    }
   };
 
   const handleSave = async (e: React.FormEvent) => {
@@ -104,7 +142,11 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
     }
   };
 
-  const avatarSrc = resolveMediaUrl(form.photoURL || user.photoURL || "");
+  const personalPhotoRaw =
+    form.personalPhotoUrl !== undefined
+      ? form.personalPhotoUrl
+      : userProfile.personalPhotoUrl ?? user.personalPhotoUrl ?? "";
+  const avatarSrc = resolveMediaUrl(personalPhotoRaw || form.photoURL || user.photoURL || "");
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-8 space-y-6 text-slate-900">
@@ -126,13 +168,26 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
                 )}
               </div>
               {canEdit && (
-                <button
-                  type="button"
-                  onClick={() => setShowPhotoModal(true)}
-                  className="px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 border border-white/20 text-[10px] font-bold text-[#f2d085] flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                >
-                  <Camera size={10} /> Change Profile Photo
-                </button>
+                <div className="flex flex-col items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowPhotoModal(true)}
+                    className="px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 border border-white/20 text-[10px] font-bold text-[#f2d085] flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                  >
+                    <Camera size={10} /> Change Profile Photo
+                  </button>
+                  {personalPhotoRaw && (
+                    <button
+                      type="button"
+                      disabled={removingPhoto}
+                      onClick={() => void handleRemovePersonalPhoto()}
+                      className="px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/30 text-[10px] font-semibold text-rose-200 flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
+                    >
+                      {removingPhoto ? <Loader2 size={10} className="animate-spin" /> : <Trash2 size={10} />}
+                      <span>{removingPhoto ? "Removing..." : "Remove Photo"}</span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
 
@@ -498,6 +553,16 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
                   <span className="font-bold text-[#002147]">{user.cadetStatus || "Standard User"}</span>
                 </div>
                 <div className="flex justify-between py-2 border-b border-slate-100">
+                  <span>Linking Status</span>
+                  <span className="font-bold text-[#002147]">{user.linkingStatus || "Unlinked"}</span>
+                </div>
+                {user.requestedCadetNumber && (
+                  <div className="flex justify-between py-2 border-b border-slate-100">
+                    <span>Requested Cadet No.</span>
+                    <span className="font-mono font-bold text-[#002147]">{user.requestedCadetNumber}</span>
+                  </div>
+                )}
+                <div className="flex justify-between py-2 border-b border-slate-100">
                   <span>Profile Route</span>
                   <span className="font-mono text-slate-800 truncate max-w-[160px]">{profilePath}</span>
                 </div>
@@ -548,10 +613,12 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
       <ProfilePhotoCropModal
         open={showPhotoModal}
         subjectName={form.fullNameEnglish || user.displayName || "Portal Member"}
-        title="Update Profile Photograph"
-        currentPhotoUrl={avatarSrc}
+        title="Update Personal Profile Photo"
+        currentPhotoUrl={personalPhotoRaw || avatarSrc}
+        hasPersonalPhoto={Boolean(personalPhotoRaw)}
         onClose={() => setShowPhotoModal(false)}
         onSaveCroppedPhoto={handleSaveCroppedPhoto}
+        onRemovePersonalPhoto={handleRemovePersonalPhoto}
       />
     </div>
   );

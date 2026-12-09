@@ -36,7 +36,7 @@ function resolvePort(): number {
 
 const PORT = resolvePort();
 
-function loadBundledFirebaseConfig(): { projectId: string; databaseId: string } {
+function loadBundledFirebaseConfig(): { projectId: string; databaseId: string; apiKey: string } {
   try {
     const cfgPath = path.join(process.cwd(), "firebase-applet-config.json");
     if (fs.existsSync(cfgPath)) {
@@ -50,12 +50,13 @@ function loadBundledFirebaseConfig(): { projectId: string; databaseId: string } 
           typeof parsed?.firestoreDatabaseId === "string" && parsed.firestoreDatabaseId.trim()
             ? parsed.firestoreDatabaseId.trim()
             : "(default)",
+        apiKey: typeof parsed?.apiKey === "string" ? parsed.apiKey.trim() : "",
       };
     }
   } catch {
     // Fallback below
   }
-  return { projectId: "gen-lang-client-0584243831", databaseId: "cbcc-bncc-portal-db" };
+  return { projectId: "gen-lang-client-0584243831", databaseId: "cbcc-bncc-portal-db", apiKey: "" };
 }
 
 const BUNDLED_FIREBASE_CONFIG = loadBundledFirebaseConfig();
@@ -68,6 +69,12 @@ const FIREBASE_DATABASE_ID = (
   process.env.FIREBASE_DATABASE_ID ||
   process.env.VITE_FIREBASE_DATABASE_ID ||
   BUNDLED_FIREBASE_CONFIG.databaseId
+).trim();
+const FIREBASE_WEB_API_KEY = (
+  process.env.FIREBASE_WEB_API_KEY ||
+  process.env.VITE_FIREBASE_API_KEY ||
+  BUNDLED_FIREBASE_CONFIG.apiKey ||
+  ""
 ).trim();
 const SUPER_ADMIN_EMAIL = (process.env.VITE_ADMIN_EMAIL || "sajondey102@gmail.com").trim().toLowerCase();
 
@@ -3900,40 +3907,171 @@ app.post("/api/auth/cadet-login", rateLimit(10 * 60 * 1000, 30), async (req, res
   if (!cleanId || !cleanPw) {
     return res.status(400).json({ error: "ক্যাডেট আইডি এবং পাসওয়ার্ড উভয়ই দিন।" });
   }
+  const cleanIdUpper = cleanId.trim().toUpperCase();
   const all = readStoredApplicants();
   const match = all.find(
-    (a) => a.id === cleanId || a.registrationNumber === cleanId || a.studentPhone === cleanId
+    (a) =>
+      String(a.id || "").trim().toUpperCase() === cleanIdUpper ||
+      String(a.registrationNumber || "").trim().toUpperCase() === cleanIdUpper ||
+      String(a.studentPhone || "").trim() === cleanId
   );
-  if (!match) {
-    return res.status(404).json({ error: "আবেদনকারী খুঁজে পাওয়া যায়নি।" });
+
+  if (match) {
+    if (isDeletedAccountUid(match.ownerUid || match.id)) {
+      return res.status(403).json({ error: "এই অ্যাকাউন্টটি অ্যাডমিনিস্ট্রেটর কর্তৃক মুছে ফেলা হয়েছে।" });
+    }
+    if (match.isActive === false || match.accountStatus === "Suspended") {
+      return res.status(403).json({ error: "আপনার অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে।" });
+    }
+    const storedHash = match.passwordHash || match.password || "";
+    if (!storedHash || !(await bcrypt.compare(cleanPw, storedHash))) {
+      return res.status(401).json({ error: "ভুল পাসওয়ার্ড। আবার চেষ্টা করুন।" });
+    }
+
+    const st = String(match.status || "").toLowerCase();
+    const derivedRole = st === "approved" || st === "joined" || match.role === "cadet" ? "cadet" : "user";
+
+    const cadetUser: ServerSessionUser = {
+      id: match.id,
+      uid: match.ownerUid && match.ownerUid !== "public_applicant" ? match.ownerUid : undefined,
+      email: match.studentEmail || null,
+      name: match.fullNameEnglish || match.fullNameBangla || "BNCC Member",
+      role: derivedRole,
+      registrationNumber: match.registrationNumber || match.id,
+      authSource: "credential",
+      exp: Date.now() + 1000 * 60 * 60 * 12,
+    };
+    (cadetUser as any).applicantId = match.id;
+    const token = setSessionCookie(res, cadetUser, req);
+    return res.json({ authenticated: true, user: cadetUser, token });
   }
-  if (isDeletedAccountUid(match.ownerUid || match.id)) {
+
+  // Fallback 2: Linked Cadet login via Cadet Number (Admin-linked historical or designated Cadet profile)
+  const cadetStore = readCadetSystemStore();
+  const centralRecords = centralCadetApi?.readCentralStore?.()?.records || [];
+
+  const matchedProfile = cadetStore.cadetProfiles.find((cp: any) => {
+    const candidates = [
+      cp.cadetNumber,
+      cp.officialCadetNumber,
+      cp.currentProfileCadetNumber,
+      cp.idCardNumber,
+    ]
+      .filter(Boolean)
+      .map((v: string) => String(v).trim().toUpperCase());
+    return candidates.includes(cleanIdUpper);
+  });
+
+  const matchedCentral = !matchedProfile
+    ? centralRecords.find((r: any) => {
+        if (r.claimStatus !== "CLAIMED" || !r.claimedByUserId) return false;
+        const candidates = [
+          r.cadetNumber,
+          r.officialCadetNumber,
+          r.linkedProfileCadetNumber,
+          r.exCadetNumber,
+          r.idCardNumber,
+        ]
+          .filter(Boolean)
+          .map((v: string) => String(v).trim().toUpperCase());
+        return candidates.includes(cleanIdUpper);
+      })
+    : centralRecords.find(
+        (r: any) =>
+          (matchedProfile.centralRecordId && r.internalRecordId === matchedProfile.centralRecordId) ||
+          (r.claimStatus === "CLAIMED" && r.claimedByUserId === matchedProfile.userId)
+      );
+
+  const matchedUser =
+    cadetStore.users.find((u: any) => {
+      if (matchedProfile?.userId && u.uid === matchedProfile.userId) return true;
+      if (matchedCentral?.claimedByUserId && u.uid === matchedCentral.claimedByUserId) return true;
+      const linkedNo = String(u.linkedCadetNumber || u.cadetNumber || "").trim().toUpperCase();
+      return Boolean(linkedNo && linkedNo === cleanIdUpper && u.linkingStatus === "Linked");
+    }) || null;
+
+  const targetUid = matchedProfile?.userId || matchedCentral?.claimedByUserId || matchedUser?.uid || "";
+  if (!targetUid) {
+    return res.status(404).json({ error: "ক্যাডেট বা আবেদনকারী অ্যাকাউন্ট খুঁজে পাওয়া যায়নি।" });
+  }
+  if (isDeletedAccountUid(targetUid)) {
     return res.status(403).json({ error: "এই অ্যাকাউন্টটি অ্যাডমিনিস্ট্রেটর কর্তৃক মুছে ফেলা হয়েছে।" });
   }
-  if (match.isActive === false || match.accountStatus === "Suspended") {
-    return res.status(403).json({ error: "আপনার অ্যাকাউন্টটি নিষ্ক্রিয় করা হয়েছে।" });
-  }
-  const storedHash = match.passwordHash || match.password || "";
-  if (!storedHash || !(await bcrypt.compare(cleanPw, storedHash))) {
-    return res.status(401).json({ error: "ভুল পাসওয়ার্ড। আবার চেষ্টা করুন।" });
+  if (
+    matchedUser?.isActive === false ||
+    matchedUser?.accountStatus === "Suspended" ||
+    matchedProfile?.cadetStatus === "Suspended"
+  ) {
+    return res.status(403).json({ error: "আপনার অ্যাকাউন্টটি সাময়িকভাবে নিষ্ক্রিয় করা হয়েছে।" });
   }
 
-  const st = String(match.status || "").toLowerCase();
-  const derivedRole = st === "approved" || st === "joined" || match.role === "cadet" ? "cadet" : "user";
+  const targetEmail = String(
+    matchedUser?.email || matchedProfile?.emailAddress || matchedCentral?.emailAddress || ""
+  )
+    .trim()
+    .toLowerCase();
 
-  const cadetUser: ServerSessionUser = {
-    id: match.id,
-    uid: match.ownerUid && match.ownerUid !== "public_applicant" ? match.ownerUid : undefined,
-    email: match.studentEmail || null,
-    name: match.fullNameEnglish || match.fullNameBangla || "BNCC Member",
-    role: derivedRole,
-    registrationNumber: match.registrationNumber || match.id,
-    authSource: "credential",
+  let passwordVerified = false;
+  if (matchedUser?.passwordHash && (await bcrypt.compare(cleanPw, matchedUser.passwordHash))) {
+    passwordVerified = true;
+  } else if (FIREBASE_WEB_API_KEY && targetEmail) {
+    try {
+      const fbAuthRes = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(FIREBASE_WEB_API_KEY)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            email: targetEmail,
+            password: cleanPw,
+            returnSecureToken: true,
+          }),
+        }
+      );
+      if (fbAuthRes.ok) {
+        const fbJson = await fbAuthRes.json().catch(() => null);
+        if (fbJson?.localId && (!targetUid || fbJson.localId === targetUid)) {
+          passwordVerified = true;
+        }
+      }
+    } catch {
+      // ignore network errors
+    }
+  }
+
+  if (!passwordVerified) {
+    return res.status(401).json({ error: "ভুল ক্যাডেট নম্বর বা পাসওয়ার্ড। আবার চেষ্টা করুন।" });
+  }
+
+  const activeCadetNumber =
+    matchedProfile?.currentProfileCadetNumber ||
+    matchedProfile?.cadetNumber ||
+    matchedCentral?.cadetNumber ||
+    matchedUser?.linkedCadetNumber ||
+    cleanId;
+  const resolvedName =
+    matchedProfile?.fullNameEnglish ||
+    matchedCentral?.fullName ||
+    matchedUser?.displayName ||
+    "BNCC Cadet";
+
+  const linkedCadetSession: ServerSessionUser = {
+    id: targetUid,
+    uid: targetUid,
+    email: targetEmail || null,
+    name: resolvedName,
+    role: FULL_ADMIN_ROLES.includes(String(matchedUser?.role || "")) ? matchedUser.role : "cadet",
+    registrationNumber: activeCadetNumber,
+    authSource: "firebase",
     exp: Date.now() + 1000 * 60 * 60 * 12,
   };
-  (cadetUser as any).applicantId = match.id;
-  const token = setSessionCookie(res, cadetUser, req);
-  return res.json({ authenticated: true, user: cadetUser, token });
+  const token = setSessionCookie(res, linkedCadetSession, req);
+  return res.json({
+    authenticated: true,
+    user: linkedCadetSession,
+    token,
+    verifiedEmail: targetEmail || undefined,
+  });
 });
 
 // =========================================================================
@@ -4881,6 +5019,9 @@ interface CadetSystemStore {
   activities: any[];
   numberHistory: any[];
   identityCorrectionRequests: any[];
+  profileCorrectionRequests: any[];
+  profileAuditLogs: any[];
+  userNotifications: any[];
   deletionAuditLogs: any[];
   orgConfig: {
     id: string;
@@ -4964,6 +5105,9 @@ function emptyCadetSystemStore(): CadetSystemStore {
     activities: [],
     numberHistory: [],
     identityCorrectionRequests: [],
+    profileCorrectionRequests: [],
+    profileAuditLogs: [],
+    userNotifications: [],
     deletionAuditLogs: [],
     orgConfig: defaultCadetOrgConfig(),
     auditLogs: [],
@@ -4993,6 +5137,11 @@ function readCadetSystemStore(): CadetSystemStore {
       identityCorrectionRequests: Array.isArray(parsed.identityCorrectionRequests)
         ? parsed.identityCorrectionRequests
         : [],
+      profileCorrectionRequests: Array.isArray(parsed.profileCorrectionRequests)
+        ? parsed.profileCorrectionRequests
+        : [],
+      profileAuditLogs: Array.isArray(parsed.profileAuditLogs) ? parsed.profileAuditLogs : [],
+      userNotifications: Array.isArray(parsed.userNotifications) ? parsed.userNotifications : [],
       deletionAuditLogs: Array.isArray(parsed.deletionAuditLogs) ? parsed.deletionAuditLogs : [],
       orgConfig:
         parsed.orgConfig && typeof parsed.orgConfig === "object"
@@ -5152,6 +5301,24 @@ app.post("/api/cadet-system/users/sync", requireAuth(), (req, res) => {
 
   const isVerifiedCadetStatus =
     linkedCadet?.cadetStatus === "Active Cadet" || linkedCadet?.cadetStatus === "Ex-Cadet";
+  const nowIso = new Date().toISOString();
+  const rawAccountType = safeCleanText(body.accountType || existingUser?.accountType || "Cadet", 40);
+  const normalizedAccountType =
+    rawAccountType === "existing_cadet" || rawAccountType === "ex_cadet" || rawAccountType === "cadet"
+      ? "Cadet"
+      : rawAccountType || "Cadet";
+  const cleanRequestedCadetNo = safeCleanText(
+    body.requestedCadetNumber || existingUser?.requestedCadetNumber || "",
+    64
+  );
+  const derivedLinkingStatus =
+    isVerifiedCadetStatus || existingUser?.linkingStatus === "Linked"
+      ? "Linked"
+      : existingUser?.linkingStatus && existingUser.linkingStatus !== "Unlinked"
+      ? existingUser.linkingStatus
+      : cleanRequestedCadetNo
+      ? "Under Review"
+      : safeCleanText(body.linkingStatus || "Unlinked", 40) || "Unlinked";
 
   const syncedUser = {
     uid,
@@ -5165,7 +5332,31 @@ app.post("/api/cadet-system/users/sync", requireAuth(), (req, res) => {
       typeof body.photoURL === "string" && body.photoURL.length <= 500000
         ? body.photoURL
         : existingUser?.photoURL || "",
+    personalPhotoUrl:
+      existingUser?.personalPhotoUrl !== undefined
+        ? existingUser.personalPhotoUrl
+        : typeof body.photoURL === "string" && body.photoURL.length <= 500000
+        ? body.photoURL
+        : existingUser?.photoURL || "",
     phone: safeCleanText(body.phone || existingUser?.phone || "", 32),
+    fatherName: safeCleanText(body.fatherName || existingUser?.fatherName || "", 160),
+    motherName: safeCleanText(body.motherName || existingUser?.motherName || "", 160),
+    dob: safeCleanText(body.dob || existingUser?.dob || "", 32),
+    institution: safeCleanText(body.institution || existingUser?.institution || "", 180),
+    requestedCadetNumber: cleanRequestedCadetNo || null,
+    accountType: normalizedAccountType,
+    linkingStatus: derivedLinkingStatus,
+    linkedHistoricalCadetId: existingUser?.linkedHistoricalCadetId || linkedCadet?.centralRecordId || null,
+    linkedCadetNumber:
+      existingUser?.linkedCadetNumber ||
+      linkedCadet?.currentProfileCadetNumber ||
+      linkedCadet?.cadetNumber ||
+      null,
+    linkedBy: existingUser?.linkedBy || linkedCadet?.linkedBy || null,
+    linkedByName: existingUser?.linkedByName || linkedCadet?.linkedByName || null,
+    linkedAt: existingUser?.linkedAt || linkedCadet?.linkedAt || null,
+    linkingRemarks: existingUser?.linkingRemarks || null,
+    registrationDate: existingUser?.registrationDate || existingUser?.createdAt || nowIso,
     role: FULL_ADMIN_ROLES.includes(String(session.role || ""))
       ? session.role
       : isVerifiedCadetStatus
@@ -5185,13 +5376,13 @@ app.post("/api/cadet-system/users/sync", requireAuth(), (req, res) => {
     ),
     emailVerified: Boolean(body.emailVerified ?? existingUser?.emailVerified),
     provider: safeCleanText(body.provider || existingUser?.provider || "password", 40),
-    createdAt: existingUser?.createdAt || new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    lastLoginAt: new Date().toISOString(),
+    createdAt: existingUser?.createdAt || nowIso,
+    updatedAt: nowIso,
+    lastLoginAt: nowIso,
   };
 
   if (existingIdx >= 0) {
-    store.users[existingIdx] = syncedUser;
+    store.users[existingIdx] = { ...existingUser, ...syncedUser };
   } else {
     store.users.unshift(syncedUser);
   }
@@ -5203,17 +5394,41 @@ app.post("/api/cadet-system/users/sync", requireAuth(), (req, res) => {
       permanentUserId: permId,
       fullNameEnglish: syncedUser.displayName,
       fullNameBangla: safeCleanText(body.fullNameBangla || "", 160),
+      fatherName: syncedUser.fatherName || "",
+      motherName: syncedUser.motherName || "",
+      dob: syncedUser.dob || "",
       email: syncedUser.email,
       phone: syncedUser.phone,
       photoURL: syncedUser.photoURL,
-      institution: safeCleanText(body.institution || "Cox's Bazar City College", 180),
+      institution: syncedUser.institution || "Cox's Bazar City College",
       skills: { leadership: "", communication: "", computer: "", firstAid: "", other: [] },
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     });
+  } else {
+    const prevProf = store.userProfiles[profIdx];
+    store.userProfiles[profIdx] = {
+      ...prevProf,
+      fatherName: prevProf.fatherName || syncedUser.fatherName || "",
+      motherName: prevProf.motherName || syncedUser.motherName || "",
+      dob: prevProf.dob || syncedUser.dob || "",
+      phone: prevProf.phone || syncedUser.phone || "",
+      institution: prevProf.institution || syncedUser.institution || "Cox's Bazar City College",
+      updatedAt: nowIso,
+    };
   }
 
   writeCadetSystemStore(store);
   return res.json({ success: true, user: syncedUser });
+});
+
+app.get("/api/cadet-system/notifications/my", requireAuth(), (req, res) => {
+  const session = (req as any).serverUser as ServerSessionUser;
+  const uid = safeCleanText(session.uid || session.id, 128);
+  const store = readCadetSystemStore();
+  const mine = (store.userNotifications || []).filter(
+    (n: any) => n.ownerUid === uid || n.targetId === "ALL"
+  );
+  return res.json({ notifications: mine.slice(0, 60) });
 });
 
 app.get("/api/cadet-system/users", requireAuth(FULL_ADMIN_ROLES), (_req, res) => {
@@ -5336,13 +5551,25 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
   }
 
   const storedPersonal = store.userProfiles.find((p) => p.uid === userId);
-  const historicalPhoto =
+  const centralPhoto =
     historicalRecord?.originalPhotoUrl || historicalRecord?.profilePhotoUrl || "";
+  const storedCadetProf = store.cadetProfiles.find((c) => c.userId === userId) || null;
+  const userUploadedPhoto =
+    storedCadetProf?.personalPhotoUrl !== undefined
+      ? storedCadetProf.personalPhotoUrl
+      : storedPersonal?.personalPhotoUrl !== undefined
+      ? storedPersonal.personalPhotoUrl
+      : userRec?.personalPhotoUrl !== undefined
+      ? userRec.personalPhotoUrl
+      : storedPersonal?.photoURL && storedPersonal.photoURL !== centralPhoto
+      ? storedPersonal.photoURL
+      : userRec?.photoURL && userRec.photoURL !== centralPhoto
+      ? userRec.photoURL
+      : "";
+  // Display precedence: User Profile Photo -> Central Database Photo -> Applicant Photo -> Default Avatar ("")
   const activePhotoUrl =
-    storedPersonal?.photoURL ||
-    userRec.photoURL ||
-    historicalRecord?.currentPhotoUrl ||
-    historicalPhoto ||
+    userUploadedPhoto ||
+    centralPhoto ||
     matchedApp?.photo ||
     "";
 
@@ -5430,14 +5657,9 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
 
   let cadetProfile = store.cadetProfiles.find((c) => c.userId === userId) || null;
   if (cadetProfile) {
-    const resolvedPhoto =
-      cadetProfile.currentPhotoUrl ||
-      cadetProfile.photoUrl ||
-      historicalRecord?.currentPhotoUrl ||
-      historicalPhoto ||
-      activePhotoUrl ||
-      "";
-    const resolvedOrig = cadetProfile.originalPhotoUrl || historicalPhoto || "";
+    const resolvedOrig = centralPhoto || cadetProfile.originalPhotoUrl || "";
+    // Strict priority: User Profile Photo -> Central Database Photo -> Default Avatar ("")
+    const resolvedPhoto = userUploadedPhoto || resolvedOrig || activePhotoUrl || "";
     const resolvedOfficialNo =
       cadetProfile.officialCadetNumber ||
       historicalRecord?.officialCadetNumber ||
@@ -5454,7 +5676,8 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
       idCardUpdatedAt: cadetProfile.idCardUpdatedAt || historicalRecord?.idCardUpdatedAt || "",
       idCardUpdatedBy: cadetProfile.idCardUpdatedBy || historicalRecord?.idCardUpdatedBy || "",
       photoUrl: resolvedPhoto,
-      currentPhotoUrl: cadetProfile.currentPhotoUrl || resolvedPhoto,
+      personalPhotoUrl: userUploadedPhoto || "",
+      currentPhotoUrl: resolvedPhoto,
       originalPhotoUrl: resolvedOrig,
       originalPhotoRef:
         cadetProfile.originalPhotoRef || (resolvedOrig ? "historical_import_url" : ""),
@@ -5463,11 +5686,7 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
     };
   }
 
-  const finalPhoto =
-    cadetProfile?.currentPhotoUrl ||
-    cadetProfile?.photoUrl ||
-    activePhotoUrl ||
-    "";
+  const finalPhoto = activePhotoUrl || "";
 
   const serviceRecords = store.serviceRecords
     .filter((r) => r.userId === userId)
@@ -5496,6 +5715,7 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
       user: {
         ...userRec,
         photoURL: finalPhoto,
+        personalPhotoUrl: userUploadedPhoto || "",
         cadetStatus: cadetProfile?.cadetStatus || userRec.cadetStatus || "Standard User",
         cadetProfileId: cadetProfile?.id || userRec.cadetProfileId || "",
         cadetNumber: cadetProfile?.currentProfileCadetNumber || cadetProfile?.cadetNumber || userRec.cadetNumber || "",
@@ -5519,6 +5739,7 @@ app.get("/api/cadet-system/profile/:userId", requireAuth(), (req, res) => {
       userProfile: {
         ...personal,
         photoURL: finalPhoto,
+        personalPhotoUrl: userUploadedPhoto || "",
       },
       cadetProfile,
       historicalRecord,
@@ -5685,6 +5906,60 @@ app.post(
   (req, res) => {
     const session = (req as any).serverUser as ServerSessionUser;
     return handleCadetProfilePhotoUpload(req, res, session.uid || session.id);
+  }
+);
+
+function handleCadetProfilePhotoRemove(req: express.Request, res: express.Response, targetUserId: string) {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const session = (req as any).serverUser as ServerSessionUser;
+  const userId = safeCleanText(targetUserId, 128);
+  const isStaff = FULL_ADMIN_ROLES.includes(session.role);
+  const isSelf = session.uid === userId || session.id === userId;
+  if (!userId || (!isStaff && !isSelf)) {
+    return res.status(403).json({ error: "You are not authorized to remove this profile photograph." });
+  }
+  if (!centralCadetApi || typeof centralCadetApi.applyUserPhotoRemoval !== "function") {
+    return res.status(503).json({ error: "Central Cadet service is initializing." });
+  }
+
+  const result = centralCadetApi.applyUserPhotoRemoval({
+    targetUserId: userId,
+    actorUid: session.uid || session.id,
+    actorName: session.name || session.email || "Cadet Member",
+    actorRole: session.role || "user",
+  });
+
+  return res.json({
+    success: true,
+    photoUrl: result.activeDisplayPhoto,
+    personalPhotoUrl: "",
+    centralPhotoUrl: result.centralPhotoUrl,
+    photoEntry: result.photoEntry,
+    historicalRecord: result.historicalRecord,
+    cadetProfile: result.cadetProfile,
+    photoHistory: result.photoHistory,
+  });
+}
+
+app.delete(
+  "/api/cadet-system/profile/:userId/photo",
+  requireAuth(),
+  rateLimit(5 * 60 * 1000, 30),
+  (req, res) => {
+    const rawUserId = Array.isArray(req.params.userId) ? req.params.userId[0] : req.params.userId;
+    return handleCadetProfilePhotoRemove(req, res, rawUserId);
+  }
+);
+
+app.delete(
+  "/api/central-cadets/my-profile/photo",
+  requireAuth(),
+  rateLimit(5 * 60 * 1000, 30),
+  (req, res) => {
+    const session = (req as any).serverUser as ServerSessionUser;
+    return handleCadetProfilePhotoRemove(req, res, session.uid || session.id);
   }
 );
 

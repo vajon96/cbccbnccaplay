@@ -55,19 +55,44 @@ export type CadetDocumentCategory =
   | "Release or Discharge Documents"
   | "Other Institutional Documents";
 
+export type AccountLinkingStatus =
+  | "Unlinked"
+  | "Under Review"
+  | "Linked"
+  | "Rejected"
+  | "Additional Information Required";
+
+export type RegisteredAccountType = "Cadet" | "Applicant" | "Officer";
+
 export interface UserAccountRecord {
   uid: string;
   permanentUserId: string;
   email: string;
   displayName: string;
   photoURL?: string;
+  personalPhotoUrl?: string;
   phone?: string;
   role: string;
+  accountType?: RegisteredAccountType | string;
   accountStatus: "Active" | "Suspended";
   isActive?: boolean;
   cadetStatus: CadetLifecycleStatus;
+  linkingStatus?: AccountLinkingStatus;
+  linkedHistoricalCadetId?: string | null;
+  linkedCadetNumber?: string | null;
+  linkedBy?: string | null;
+  linkedByName?: string | null;
+  linkedAt?: string | null;
+  linkingRemarks?: string | null;
+  additionalInfoResponse?: string | null;
+  fatherName?: string;
+  motherName?: string;
+  dob?: string;
+  institution?: string;
+  registrationDate?: string;
   cadetProfileId?: string;
   cadetNumber?: string;
+  requestedCadetNumber?: string | null;
   officialCadetNumber?: string;
   currentProfileCadetNumber?: string;
   idCardNumber?: string;
@@ -86,6 +111,8 @@ export interface UserPersonalProfile {
   permanentUserId: string;
   fullNameEnglish: string;
   fullNameBangla?: string;
+  fatherName?: string;
+  motherName?: string;
   dob?: string;
   gender?: string;
   bloodGroup?: string;
@@ -110,6 +137,7 @@ export interface UserPersonalProfile {
   };
   bio?: string;
   photoURL?: string;
+  personalPhotoUrl?: string;
   updatedAt?: any;
 }
 
@@ -132,7 +160,20 @@ export interface CadetProfileRecord {
   publicVerificationId: string;
   fullNameEnglish: string;
   fullNameBangla?: string;
+  fatherName?: string;
+  motherName?: string;
+  dob?: string;
+  gender?: string;
+  bloodGroup?: string;
+  mobileNumber?: string;
+  emailAddress?: string;
+  batch?: string;
+  servicePeriod?: string;
+  presentAddress?: string;
+  permanentAddress?: string;
+  educationalQualification?: string;
   photoUrl?: string;
+  personalPhotoUrl?: string;
   originalPhotoUrl?: string;
   originalPhotoRef?: string;
   importSource?: string;
@@ -156,6 +197,10 @@ export interface CadetProfileRecord {
   currentAppointment?: string;
   cadetStatus: CadetLifecycleStatus;
   verificationStatus: "Verified" | "Pending" | "Revoked";
+  linkingStatus?: AccountLinkingStatus;
+  linkedBy?: string;
+  linkedByName?: string;
+  linkedAt?: string;
   previousUnitInfo?: string;
   approvedByUid?: string;
   approvedByName?: string;
@@ -306,6 +351,71 @@ export interface CadetActivityRecord {
   reviewedAt?: string;
   reviewNote?: string;
   createdAt?: any;
+}
+
+export type ProfileCorrectionRequestStatus =
+  | "Pending"
+  | "Approved"
+  | "Rejected"
+  | "Additional Information Required";
+
+export interface ProfileCorrectionDocument {
+  fileName: string;
+  fileUrl: string;
+  mimeType?: string;
+  sizeBytes?: number;
+}
+
+export interface ProfileCorrectionRequest {
+  id: string;
+  requestId: string;
+  userId: string;
+  permanentUserId?: string;
+  cadetProfileId?: string;
+  historicalCadetId?: string;
+  cadetNumber: string;
+  cadetName: string;
+  fieldName: string;
+  fieldLabel: string;
+  isSensitiveField: boolean;
+  oldValue: string;
+  requestedValue: string;
+  approvedValue?: string;
+  reason: string;
+  supportingDocuments?: ProfileCorrectionDocument[];
+  status: ProfileCorrectionRequestStatus;
+  adminRemarks?: string;
+  additionalInfoMessage?: string;
+  cadetResponseNote?: string;
+  reviewedBy?: string;
+  reviewedByName?: string;
+  reviewedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProfileAuditLogEntry {
+  id: string;
+  userId: string;
+  historicalCadetId?: string;
+  cadetNumber?: string;
+  action:
+    | "ACCOUNT_LINKED"
+    | "ACCOUNT_UNLINKED"
+    | "ACCOUNT_REASSIGNED"
+    | "LINKING_STATUS_UPDATED"
+    | "CORRECTION_APPROVED"
+    | "CORRECTION_EDITED_AND_APPROVED"
+    | "CORRECTION_REJECTED"
+    | "CORRECTION_INFO_REQUESTED";
+  fieldName: string;
+  previousValue: string;
+  updatedValue: string;
+  changedBy: string;
+  changedByName: string;
+  notes?: string;
+  requestId?: string;
+  timestamp: string;
 }
 
 export interface AdminAuditLogRecord {

@@ -361,6 +361,20 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
           cadetNumber: fsCadet?.cadetNumber || fsHistoricalRecord?.cadetNumber || u.cadetNumber || "",
           applicantId: u.applicantId || appData?.id || "",
           registrationNumber: u.registrationNumber || fsHistoricalRecord?.cadetNumber || appData?.registrationNumber || "",
+          accountType: u.accountType || (fsCadet || fsHistoricalRecord ? "Cadet" : appData ? "Applicant" : undefined),
+          linkingStatus:
+            u.linkingStatus ||
+            (fsHistoricalRecord || fsCadet?.cadetStatus === "Active Cadet" || fsCadet?.cadetStatus === "Ex-Cadet"
+              ? "Linked"
+              : "Unlinked"),
+          linkingRemarks: u.linkingRemarks || "",
+          additionalInfoResponse: u.additionalInfoResponse || "",
+          linkedHistoricalCadetId: u.linkedHistoricalCadetId || fsHistoricalRecord?.internalRecordId || undefined,
+          linkedCadetNumber: u.linkedCadetNumber || fsHistoricalRecord?.cadetNumber || undefined,
+          fatherName: u.fatherName || fsCadet?.fatherName || fsHistoricalRecord?.fatherName || "",
+          motherName: u.motherName || fsCadet?.motherName || fsHistoricalRecord?.motherName || "",
+          dob: u.dob || fsCadet?.dob || fsHistoricalRecord?.dateOfBirth || "",
+          institution: u.institution || fsCadet?.institution || fsHistoricalRecord?.institution || "",
           profileUrl: u.profileUrl || `/profile/${userId}`,
           provider: u.provider,
           emailVerified: u.emailVerified,
@@ -442,12 +456,21 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
       fallbackUser.displayName,
   };
 
-  const resolvedCadetPhoto =
-    mergedCadet?.currentPhotoUrl ||
-    mergedCadet?.photoUrl ||
-    mergedHistorical?.currentPhotoUrl ||
+  const centralPhoto =
     mergedHistorical?.originalPhotoUrl ||
     mergedHistorical?.profilePhotoUrl ||
+    mergedCadet?.originalPhotoUrl ||
+    "";
+  const personalPhoto =
+    mergedCadet?.personalPhotoUrl ||
+    mergedPersonal.personalPhotoUrl ||
+    fallbackUser.personalPhotoUrl ||
+    "";
+  const resolvedCadetPhoto =
+    personalPhoto ||
+    centralPhoto ||
+    mergedCadet?.currentPhotoUrl ||
+    mergedCadet?.photoUrl ||
     mergedPersonal.photoURL ||
     fallbackUser.photoURL ||
     "";
@@ -469,13 +492,10 @@ export async function getDynamicProfileBundle(userId: string): Promise<DynamicPr
         idCardNumber: mergedCadet.idCardNumber || mergedHistorical?.idCardNumber || "",
         idCardUpdatedAt: mergedCadet.idCardUpdatedAt || mergedHistorical?.idCardUpdatedAt || "",
         idCardUpdatedBy: mergedCadet.idCardUpdatedBy || mergedHistorical?.idCardUpdatedBy || "",
+        personalPhotoUrl: personalPhoto,
         photoUrl: resolvedCadetPhoto,
-        currentPhotoUrl: mergedCadet.currentPhotoUrl || resolvedCadetPhoto,
-        originalPhotoUrl:
-          mergedCadet.originalPhotoUrl ||
-          mergedHistorical?.originalPhotoUrl ||
-          mergedHistorical?.profilePhotoUrl ||
-          "",
+        currentPhotoUrl: resolvedCadetPhoto,
+        originalPhotoUrl: centralPhoto,
       }
     : null;
 
@@ -618,6 +638,7 @@ export async function uploadCadetProfilePhoto(
 
     if (existingCadet) {
       await updateDoc(doc(db, "cadet_profiles", userId), {
+        personalPhotoUrl: photoUrl,
         photoUrl,
         currentPhotoUrl: photoUrl,
         currentPhotoRef: storageReference,
@@ -628,25 +649,20 @@ export async function uploadCadetProfilePhoto(
         updatedAt: nowIso,
       }).catch(() => {});
     }
-    if (existingCentral) {
-      await updateDoc(doc(db, "central_cadet_records", existingCentral.internalRecordId), {
-        currentPhotoUrl: photoUrl,
-        currentPhotoRef: storageReference,
-        photoVersion: nextVersion,
-        photoUpdatedAt: nowIso,
-        photoUpdatedByUserId: auth.currentUser.uid,
-        photoApprovalStatus: "APPROVED",
-        updatedAt: nowIso,
-      }).catch(() => {});
-    }
+    // CRITICAL: Never update central_cadet_records on user profile photo upload
     await Promise.all([
-      updateDoc(doc(db, "users", userId), { photoURL: photoUrl, updatedAt: nowIso }).catch(() => {}),
+      updateDoc(doc(db, "users", userId), {
+        personalPhotoUrl: photoUrl,
+        photoURL: photoUrl,
+        updatedAt: nowIso,
+      }).catch(() => {}),
       setDoc(
         doc(db, "user_profiles", userId),
         {
           uid: userId,
           permanentUserId: derivePermanentUserId(userId),
           fullNameEnglish: existingCadet?.fullNameEnglish || existingCentral?.fullName || session?.name || "BNCC Member",
+          personalPhotoUrl: photoUrl,
           photoURL: photoUrl,
           updatedAt: nowIso,
         },
@@ -663,8 +679,8 @@ export async function uploadCadetProfilePhoto(
       photoUrl,
       storageReference,
       photoEntry,
-      historicalRecord: existingCentral ? { ...existingCentral, currentPhotoUrl: photoUrl, photoVersion: nextVersion } : null,
-      cadetProfile: existingCadet ? { ...existingCadet, photoUrl, currentPhotoUrl: photoUrl } : null,
+      historicalRecord: existingCentral || null,
+      cadetProfile: existingCadet ? { ...existingCadet, personalPhotoUrl: photoUrl, photoUrl, currentPhotoUrl: photoUrl } : null,
       photoHistory: [photoEntry, ...existingHist].sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0)),
     };
   }
@@ -678,11 +694,12 @@ export async function uploadCadetProfilePhoto(
     });
   }
 
-  // Mirror updates into Firestore if client has live Firebase Auth
+  // Mirror personal profile photo updates into Firestore without altering central_cadet_records
   if (hasLiveFirebaseUser()) {
     const nowIso = new Date().toISOString();
     await Promise.all([
       updateDoc(doc(db, "users", userId), {
+        personalPhotoUrl: data.photoUrl,
         photoURL: data.photoUrl,
         updatedAt: nowIso,
       }).catch(() => {}),
@@ -690,6 +707,7 @@ export async function uploadCadetProfilePhoto(
         doc(db, "user_profiles", userId),
         {
           uid: userId,
+          personalPhotoUrl: data.photoUrl,
           photoURL: data.photoUrl,
           updatedAt: nowIso,
         },
@@ -698,17 +716,169 @@ export async function uploadCadetProfilePhoto(
       data.cadetProfile
         ? setDoc(doc(db, "cadet_profiles", userId), data.cadetProfile, { merge: true }).catch(() => {})
         : Promise.resolve(),
-      data.historicalRecord?.internalRecordId
-        ? setDoc(
-            doc(db, "central_cadet_records", data.historicalRecord.internalRecordId),
-            data.historicalRecord,
-            { merge: true }
-          ).catch(() => {})
-        : Promise.resolve(),
       data.photoEntry?.id
         ? setDoc(doc(db, "cadet_photo_history", data.photoEntry.id), data.photoEntry, {
             merge: true,
           }).catch(() => {})
+        : Promise.resolve(),
+      data.cadetProfile ? syncPublicCadetProjectionToFirestore(data.cadetProfile) : Promise.resolve(),
+    ]);
+  }
+
+  return data;
+}
+
+export async function removeCadetProfilePhoto(userId: string): Promise<{
+  photoUrl: string;
+  personalPhotoUrl: string;
+  centralPhotoUrl: string;
+  photoEntry?: CadetPhotoHistoryEntry;
+  historicalRecord?: CentralCadetRecord | null;
+  cadetProfile?: CadetProfileRecord | null;
+  photoHistory?: CadetPhotoHistoryEntry[];
+}> {
+  let data: any = null;
+  try {
+    const headers = await getServerAuthHeaders();
+    const res = await apiFetch(`/api/cadet-system/profile/${encodeURIComponent(userId)}/photo`, {
+      method: "DELETE",
+      headers,
+      credentials: "include",
+    });
+    if (isJsonResponse(res)) {
+      const parsed = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(parsed?.error || "Failed to remove personal profile photograph.");
+      }
+      data = parsed;
+    }
+  } catch (err: any) {
+    if (err?.message && !String(err.message).toLowerCase().includes("fetch")) {
+      throw err;
+    }
+  }
+
+  if (!data) {
+    if (!hasLiveFirebaseUser() || !auth.currentUser) {
+      throw new Error("প্রোফাইল ছবি রিমুভ করার জন্য প্রথমে সাইন-ইন করুন।");
+    }
+    const nowIso = new Date().toISOString();
+    const session = getSession();
+    const [cadetSnap, centralSnap, existingHistSnap] = await Promise.all([
+      getDoc(doc(db, "cadet_profiles", userId)).catch(() => null),
+      getDocs(
+        query(
+          collection(db, "central_cadet_records"),
+          where("claimedByUserId", "==", userId),
+          where("claimStatus", "==", "CLAIMED")
+        )
+      ).catch(() => null),
+      getDocs(query(collection(db, "cadet_photo_history"), where("userId", "==", userId))).catch(() => null),
+    ]);
+    const existingCadet = cadetSnap?.exists() ? (cadetSnap.data() as CadetProfileRecord) : null;
+    const existingCentral =
+      centralSnap && !centralSnap.empty ? (centralSnap.docs[0].data() as CentralCadetRecord) : null;
+    const existingHist = existingHistSnap?.docs.map((d) => d.data() as CadetPhotoHistoryEntry) || [];
+    const centralPhotoUrl =
+      existingCentral?.originalPhotoUrl ||
+      existingCentral?.profilePhotoUrl ||
+      existingCadet?.originalPhotoUrl ||
+      "";
+    const nextVersion = existingHist.reduce((max, h) => Math.max(max, Number(h.versionNumber || 1)), 1) + 1;
+    const photoEntry: CadetPhotoHistoryEntry = {
+      id: makeId("PHT"),
+      cadetRecordId: existingCentral?.internalRecordId || existingCadet?.id || userId,
+      cadetNumber: existingCentral?.cadetNumber || existingCadet?.cadetNumber || "",
+      userId,
+      previousPhotoUrl: existingCadet?.personalPhotoUrl || existingCadet?.photoUrl || "",
+      previousPhotoRef: existingCadet?.currentPhotoRef || "",
+      photoUrl: centralPhotoUrl,
+      storageReference: centralPhotoUrl ? "historical_import_url" : "removed",
+      photoType: "USER_UPLOADED",
+      uploadedAt: nowIso,
+      uploadedBy: auth.currentUser.uid,
+      uploadedByName: session?.name || auth.currentUser.displayName || "Cadet",
+      fileName: "personal-photo-removed",
+      fileSize: 0,
+      imageType: "image/jpeg",
+      approvalStatus: "REMOVED",
+      versionNumber: nextVersion,
+    };
+
+    await setDoc(doc(db, "cadet_photo_history", photoEntry.id), photoEntry).catch(() => {});
+    const updatedCadet = existingCadet
+      ? {
+          ...existingCadet,
+          personalPhotoUrl: "",
+          originalPhotoUrl: centralPhotoUrl,
+          photoUrl: centralPhotoUrl,
+          currentPhotoUrl: centralPhotoUrl,
+          photoApprovalStatus: centralPhotoUrl ? ("RESTORED" as const) : ("REMOVED" as const),
+          updatedAt: nowIso,
+        }
+      : null;
+
+    await Promise.all([
+      updateDoc(doc(db, "users", userId), {
+        personalPhotoUrl: "",
+        photoURL: centralPhotoUrl,
+        updatedAt: nowIso,
+      }).catch(() => {}),
+      setDoc(
+        doc(db, "user_profiles", userId),
+        { uid: userId, personalPhotoUrl: "", photoURL: centralPhotoUrl, updatedAt: nowIso },
+        { merge: true }
+      ).catch(() => {}),
+      updatedCadet
+        ? setDoc(doc(db, "cadet_profiles", userId), updatedCadet, { merge: true }).catch(() => {})
+        : Promise.resolve(),
+      updatedCadet ? syncPublicCadetProjectionToFirestore(updatedCadet) : Promise.resolve(),
+    ]);
+
+    const currentSess = getSession();
+    if (currentSess && (currentSess.uid === userId || currentSess.id === userId)) {
+      setSession({ ...currentSess, photoURL: centralPhotoUrl });
+    }
+
+    return {
+      photoUrl: centralPhotoUrl,
+      personalPhotoUrl: "",
+      centralPhotoUrl,
+      photoEntry,
+      historicalRecord: existingCentral || null,
+      cadetProfile: updatedCadet,
+      photoHistory: [photoEntry, ...existingHist].sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0)),
+    };
+  }
+
+  const currentSess = getSession();
+  if (currentSess && (currentSess.uid === userId || currentSess.id === userId)) {
+    setSession({ ...currentSess, photoURL: data.photoUrl || "" });
+  }
+
+  if (hasLiveFirebaseUser()) {
+    const nowIso = new Date().toISOString();
+    await Promise.all([
+      updateDoc(doc(db, "users", userId), {
+        personalPhotoUrl: "",
+        photoURL: data.photoUrl || "",
+        updatedAt: nowIso,
+      }).catch(() => {}),
+      setDoc(
+        doc(db, "user_profiles", userId),
+        {
+          uid: userId,
+          personalPhotoUrl: "",
+          photoURL: data.photoUrl || "",
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      ).catch(() => {}),
+      data.cadetProfile
+        ? setDoc(doc(db, "cadet_profiles", userId), data.cadetProfile, { merge: true }).catch(() => {})
+        : Promise.resolve(),
+      data.photoEntry?.id
+        ? setDoc(doc(db, "cadet_photo_history", data.photoEntry.id), data.photoEntry, { merge: true }).catch(() => {})
         : Promise.resolve(),
       data.cadetProfile ? syncPublicCadetProjectionToFirestore(data.cadetProfile) : Promise.resolve(),
     ]);

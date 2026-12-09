@@ -3,6 +3,7 @@ import type { User as FirebaseUser } from "firebase/auth";
 import { auth, onAuthStateChanged } from "../firebase";
 import {
   AuthUser,
+  CadetRegistrationDetails,
   getSession,
   setSession,
   logoutEverywhere,
@@ -44,7 +45,12 @@ interface AuthContextValue {
     pw: string,
     options?: { requireAdmin?: boolean }
   ) => ReturnType<typeof authenticateWithEmailPassword>;
-  registerWithEmail: (email: string, pw: string, name?: string) => ReturnType<typeof registerWithEmailPassword>;
+  registerWithEmail: (
+    email: string,
+    pw: string,
+    name?: string,
+    details?: CadetRegistrationDetails
+  ) => ReturnType<typeof registerWithEmailPassword>;
   resendVerificationEmail: () => ReturnType<typeof sendVerificationEmailToCurrentUser>;
   sendPasswordReset: (email: string) => ReturnType<typeof requestEmailPasswordReset>;
   loginWithCredentials: (
@@ -187,8 +193,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return res;
   };
 
-  const registerWithEmail = async (email: string, pw: string, name?: string) => {
-    const res = await registerWithEmailPassword(email, pw, name);
+  const registerWithEmail = async (
+    email: string,
+    pw: string,
+    name?: string,
+    details?: CadetRegistrationDetails
+  ) => {
+    const res = await registerWithEmailPassword(email, pw, name, details);
     setFirebaseUser(auth.currentUser);
     if (res.success && res.user) {
       setSession(res.user);

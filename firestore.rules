@@ -74,7 +74,15 @@ service cloud.firestore {
         && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
         && data.role in ['super_admin', 'admin', 'moderator', 'sub_admin', 'exam_admin', 'qr_admin', 'attendance_officer', 'cadet', 'user']
         && data.accountStatus in ['Active', 'Suspended']
+        && (!('accountType' in data) || data.accountType in ['Cadet', 'Applicant', 'Officer'])
+        && (!('linkingStatus' in data) || data.linkingStatus in ['Unlinked', 'Under Review', 'Linked', 'Rejected', 'Additional Information Required'])
+        && (!('fatherName' in data) || (data.fatherName is string && data.fatherName.size() <= 160))
+        && (!('motherName' in data) || (data.motherName is string && data.motherName.size() <= 160))
+        && (!('dob' in data) || (data.dob is string && data.dob.size() <= 32))
+        && (!('institution' in data) || (data.institution is string && data.institution.size() <= 180))
+        && (!('registrationDate' in data) || (data.registrationDate is string && data.registrationDate.size() <= 64))
         && (!('idCardNumber' in data) || (data.idCardNumber is string && data.idCardNumber.size() <= 64))
+        && (!('requestedCadetNumber' in data) || (data.requestedCadetNumber is string && data.requestedCadetNumber.size() <= 64))
         && (!('email' in data) || (data.email is string && data.email.size() <= 160))
         && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 160));
     }
@@ -171,7 +179,8 @@ service cloud.firestore {
         && (!('idCardNumber' in data) || (data.idCardNumber is string && data.idCardNumber.size() <= 64))
         && (!('idCardUpdatedAt' in data) || (data.idCardUpdatedAt is string && data.idCardUpdatedAt.size() <= 64))
         && (!('idCardUpdatedBy' in data) || (data.idCardUpdatedBy is string && data.idCardUpdatedBy.size() <= 160))
-        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500000));
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500000))
+        && (!('personalPhotoUrl' in data) || (data.personalPhotoUrl is string && data.personalPhotoUrl.size() <= 500000));
     }
 
     function isValidPublicCadetVerification(data) {
@@ -262,7 +271,7 @@ service cloud.firestore {
         && data.userId is string && data.userId.size() <= 128
         && data.photoUrl is string && data.photoUrl.size() > 0 && data.photoUrl.size() <= 500000
         && data.photoType in ['ORIGINAL', 'USER_UPLOADED']
-        && data.approvalStatus in ['APPROVED', 'PENDING', 'REJECTED', 'RESTORED']
+        && data.approvalStatus in ['APPROVED', 'PENDING', 'REJECTED', 'RESTORED', 'REMOVED']
         && data.versionNumber is int && data.versionNumber >= 1
         && (!('previousPhotoUrl' in data) || (data.previousPhotoUrl is string && data.previousPhotoUrl.size() <= 500000))
         && (!('fileName' in data) || (data.fileName is string && data.fileName.size() <= 256))
@@ -442,6 +451,44 @@ service cloud.firestore {
         && data.size() <= 20;
     }
 
+    function isValidProfileUpdateRequest(data) {
+      return data.keys().hasAll(['id', 'requestId', 'userId', 'cadetNumber', 'cadetName', 'fieldName', 'fieldLabel', 'requestedValue', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.requestId is string && data.requestId.size() > 0 && data.requestId.size() <= 64
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.cadetNumber is string && data.cadetNumber.size() > 0 && data.cadetNumber.size() <= 64
+        && data.cadetName is string && data.cadetName.size() > 0 && data.cadetName.size() <= 160
+        && data.fieldName is string && data.fieldName.size() > 0 && data.fieldName.size() <= 80
+        && data.fieldLabel is string && data.fieldLabel.size() > 0 && data.fieldLabel.size() <= 120
+        && (!('isSensitiveField' in data) || data.isSensitiveField is bool)
+        && (!('oldValue' in data) || (data.oldValue is string && data.oldValue.size() <= 1000))
+        && data.requestedValue is string && data.requestedValue.size() > 0 && data.requestedValue.size() <= 1000
+        && (!('approvedValue' in data) || (data.approvedValue is string && data.approvedValue.size() <= 1000))
+        && data.reason is string && data.reason.size() > 0 && data.reason.size() <= 1500
+        && (!('supportingDocuments' in data) || (data.supportingDocuments is list && data.supportingDocuments.size() <= 5))
+        && data.status in ['Pending', 'Approved', 'Rejected', 'Additional Information Required']
+        && (!('adminRemarks' in data) || (data.adminRemarks is string && data.adminRemarks.size() <= 1000))
+        && (!('additionalInfoMessage' in data) || (data.additionalInfoMessage is string && data.additionalInfoMessage.size() <= 1000))
+        && (!('cadetResponseNote' in data) || (data.cadetResponseNote is string && data.cadetResponseNote.size() <= 1000))
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64
+        && data.size() <= 35;
+    }
+
+    function isValidProfileAuditLog(data) {
+      return data.keys().hasAll(['id', 'userId', 'action', 'fieldName', 'changedBy', 'changedByName', 'timestamp'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.action in ['ACCOUNT_LINKED', 'ACCOUNT_UNLINKED', 'ACCOUNT_REASSIGNED', 'LINKING_STATUS_UPDATED', 'CORRECTION_APPROVED', 'CORRECTION_EDITED_AND_APPROVED', 'CORRECTION_REJECTED', 'CORRECTION_INFO_REQUESTED']
+        && data.fieldName is string && data.fieldName.size() > 0 && data.fieldName.size() <= 80
+        && (!('previousValue' in data) || (data.previousValue is string && data.previousValue.size() <= 1000))
+        && (!('updatedValue' in data) || (data.updatedValue is string && data.updatedValue.size() <= 1000))
+        && data.changedBy is string && data.changedBy.size() > 0 && data.changedBy.size() <= 128
+        && data.changedByName is string && data.changedByName.size() > 0 && data.changedByName.size() <= 160
+        && data.timestamp is string && data.timestamp.size() > 0 && data.timestamp.size() <= 64
+        && data.size() <= 20;
+    }
+
     // 0. Firebase Auth UID-Linked User Profiles & RBAC Directory
     match /users/{uid} {
       allow get: if isValidId(uid) && (isModerator() || (isAuthenticatedUser() && uid == request.auth.uid));
@@ -453,11 +500,25 @@ service cloud.firestore {
           && incoming().uid == request.auth.uid
           && incoming().role == 'user'
           && incoming().accountStatus == 'Active'
+          && (!('accountType' in incoming()) || incoming().accountType == 'Cadet')
+          && (
+            !('linkingStatus' in incoming()) ||
+            incoming().linkingStatus == 'Unlinked' ||
+            (incoming().linkingStatus == 'Under Review'
+              && ('requestedCadetNumber' in incoming())
+              && incoming().requestedCadetNumber is string
+              && incoming().requestedCadetNumber.size() > 0
+              && incoming().requestedCadetNumber.size() <= 64)
+          )
           && (!('cadetStatus' in incoming()) || incoming().cadetStatus == 'Standard User')
           && !('cadetNumber' in incoming())
           && !('officialCadetNumber' in incoming())
           && !('currentProfileCadetNumber' in incoming())
-          && !('cadetProfileId' in incoming()))
+          && !('cadetProfileId' in incoming())
+          && !('linkedHistoricalCadetId' in incoming())
+          && !('linkedCadetNumber' in incoming())
+          && !('linkedBy' in incoming())
+          && !('linkedAt' in incoming()))
       );
       allow update: if isValidId(uid) && (
         isSuperAdmin() ||
@@ -469,6 +530,10 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().role == existing().role
           && incoming().accountStatus == existing().accountStatus
+          && (!('accountType' in existing()) || incoming().accountType == existing().accountType)
+          && (!('linkingStatus' in existing()) || incoming().linkingStatus == existing().linkingStatus)
+          && (!('linkedHistoricalCadetId' in existing()) || incoming().linkedHistoricalCadetId == existing().linkedHistoricalCadetId)
+          && (!('linkedCadetNumber' in existing()) || incoming().linkedCadetNumber == existing().linkedCadetNumber)
           && (!('isActive' in existing()) || incoming().isActive == existing().isActive)
           && (!('cadetStatus' in existing()) || incoming().cadetStatus == existing().cadetStatus)
           && (!('cadetNumber' in existing()) || incoming().cadetNumber == existing().cadetNumber)
@@ -477,7 +542,9 @@ service cloud.firestore {
           && (!('cadetProfileId' in existing()) || incoming().cadetProfileId == existing().cadetProfileId)
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'photoURL', 'phone', 'email', 'emailVerified', 'provider',
-            'applicantId', 'registrationNumber', 'permanentUserId', 'profileUrl', 'lastLoginAt', 'updatedAt'
+            'applicantId', 'registrationNumber', 'permanentUserId', 'profileUrl',
+            'additionalInfoResponse', 'fatherName', 'motherName', 'dob', 'institution',
+            'lastLoginAt', 'updatedAt'
           ]))
       );
       allow delete: if isValidId(uid) && (
@@ -1019,7 +1086,7 @@ service cloud.firestore {
           && (!('publicVerificationId' in existing()) || incoming().publicVerificationId == existing().publicVerificationId)
           && (!('originalPhotoUrl' in existing()) || incoming().originalPhotoUrl == existing().originalPhotoUrl)
           && incoming().diff(existing()).affectedKeys().hasOnly([
-            'photoUrl', 'currentPhotoUrl', 'currentPhotoRef', 'photoUploadedAt',
+            'photoUrl', 'personalPhotoUrl', 'currentPhotoUrl', 'currentPhotoRef', 'photoUploadedAt',
             'photoUploadedByUserId', 'photoVersion', 'photoApprovalStatus', 'updatedAt'
           ]))
       );
@@ -1128,24 +1195,7 @@ service cloud.firestore {
         isAuthenticatedUser() && resource.data.claimStatus == 'CLAIMED' && resource.data.claimedByUserId == request.auth.uid
       );
       allow create: if isValidId(recordId) && isAdmin() && isValidCentralCadetRecord(incoming());
-      allow update: if isValidId(recordId) && isValidCentralCadetRecord(incoming()) && (
-        isAdmin() ||
-        (isAuthenticatedUser()
-          && existing().claimStatus == 'CLAIMED'
-          && existing().claimedByUserId == request.auth.uid
-          && incoming().internalRecordId == existing().internalRecordId
-          && incoming().cadetNumber == existing().cadetNumber
-          && (!('officialCadetNumber' in existing()) || incoming().officialCadetNumber == existing().officialCadetNumber)
-          && (!('linkedProfileCadetNumber' in existing()) || incoming().linkedProfileCadetNumber == existing().linkedProfileCadetNumber)
-          && incoming().claimStatus == existing().claimStatus
-          && incoming().claimedByUserId == existing().claimedByUserId
-          && incoming().profilePhotoUrl == existing().profilePhotoUrl
-          && (!('originalPhotoUrl' in existing()) || incoming().originalPhotoUrl == existing().originalPhotoUrl)
-          && incoming().diff(existing()).affectedKeys().hasOnly([
-            'currentPhotoUrl', 'currentPhotoRef', 'photoVersion', 'photoUpdatedAt',
-            'photoUpdatedByUserId', 'photoApprovalStatus', 'updatedAt'
-          ]))
-      );
+      allow update: if isValidId(recordId) && isAdmin() && isValidCentralCadetRecord(incoming());
       allow delete: if isValidId(recordId) && isAdmin();
     }
 
@@ -1340,6 +1390,45 @@ service cloud.firestore {
     match /certificate_audit_logs/{logId} {
       allow get, list: if isAdmin();
       allow create: if isValidId(logId) && isAdmin() && isValidCertificateAuditLog(incoming());
+      allow update, delete: if false;
+    }
+
+    // 17. Cadet Profile Information Correction Requests & Audit Logs
+    match /profile_update_requests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isAdmin() ||
+        (isAuthenticatedUser() && existing().userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isAuthenticatedUser() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(requestId) && isValidProfileUpdateRequest(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && incoming().userId == request.auth.uid
+          && incoming().status == 'Pending'
+          && !(incoming().fieldName in ['officialCadetNumber', 'linkedHistoricalCadetId'])
+          && !('approvedValue' in incoming())
+          && !('reviewedBy' in incoming())
+          && !('reviewedAt' in incoming()))
+      );
+      allow update: if isValidId(requestId) && isValidProfileUpdateRequest(incoming()) && (
+        isAdmin() ||
+        (isAuthenticatedUser()
+          && existing().userId == request.auth.uid
+          && existing().status == 'Additional Information Required'
+          && incoming().userId == existing().userId
+          && incoming().cadetNumber == existing().cadetNumber
+          && incoming().fieldName == existing().fieldName
+          && incoming().status == 'Pending'
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'cadetResponseNote', 'supportingDocuments', 'status', 'updatedAt'
+          ]))
+      );
+      allow delete: if isValidId(requestId) && isAdmin();
+    }
+
+    match /profile_audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidProfileAuditLog(incoming());
       allow update, delete: if false;
     }
   }

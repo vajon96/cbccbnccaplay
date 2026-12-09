@@ -20,6 +20,7 @@ import {
   LogOut,
   ExternalLink,
   Database,
+  Link2,
 } from "lucide-react";
 
 export type AdminModuleId =
@@ -28,6 +29,8 @@ export type AdminModuleId =
   | "content"
   | "users"
   | "cadets"
+  | "cadet-linking"
+  | "profile-corrections"
   | "central-cadets"
   | "certificates"
   | "media"
@@ -63,6 +66,16 @@ export const ADMIN_MODULE_LABELS: Record<AdminModuleId, { title: string; subtitl
   cadets: {
     title: "Cadet Management",
     subtitle: "Manage Cadet Designation, ranks, training, attendance, documents & org lists",
+    group: "MAIN ADMIN",
+  },
+  "cadet-linking": {
+    title: "Cadet Account Linking",
+    subtitle: "Verify registered Cadet accounts and link them 1-to-1 with Historical Cadet Records",
+    group: "MAIN ADMIN",
+  },
+  "profile-corrections": {
+    title: "Profile Update Requests",
+    subtitle: "Review, edit & approve Cadet profile information corrections with full audit logs",
     group: "MAIN ADMIN",
   },
   "central-cadets": {
@@ -126,6 +139,8 @@ interface AdminSidebarProps {
   adminRole?: string;
   pendingApplicantsCount?: number;
   pendingCentralClaimsCount?: number;
+  pendingCadetLinkingCount?: number;
+  pendingProfileCorrectionsCount?: number;
   pendingResetsCount?: number;
   unreadInquiriesCount?: number;
   canViewLogs?: boolean;
@@ -144,6 +159,8 @@ export function AdminSidebar({
   adminRole = "super_admin",
   pendingApplicantsCount = 0,
   pendingCentralClaimsCount = 0,
+  pendingCadetLinkingCount = 0,
+  pendingProfileCorrectionsCount = 0,
   pendingResetsCount = 0,
   unreadInquiriesCount = 0,
   canViewLogs = true,
@@ -180,6 +197,18 @@ export function AdminSidebar({
     { id: "content", label: "Content Management", icon: FileEdit },
     { id: "users", label: "User Management", icon: Users },
     { id: "cadets", label: "Cadet Management", icon: ShieldCheck },
+    {
+      id: "cadet-linking",
+      label: "Cadet Account Linking",
+      icon: Link2,
+      badge: pendingCadetLinkingCount > 0 ? pendingCadetLinkingCount : undefined,
+    },
+    {
+      id: "profile-corrections",
+      label: "Profile Update Requests",
+      icon: FileEdit,
+      badge: pendingProfileCorrectionsCount > 0 ? pendingProfileCorrectionsCount : undefined,
+    },
     {
       id: "central-cadets",
       label: "Central Cadet Database",

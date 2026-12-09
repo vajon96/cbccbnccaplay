@@ -100,11 +100,17 @@ import { ExamPortalWorkspace } from "../components/admin/ExamPortalWorkspace";
 import { AdmissionPortalWorkspace } from "../components/admin/AdmissionPortalWorkspace";
 import { AdmissionQrWorkspace } from "../components/admin/AdmissionQrWorkspace";
 import { CadetManagementWorkspace } from "../components/admin/CadetManagementWorkspace";
+import { CadetAccountLinkingWorkspace } from "../components/admin/CadetAccountLinkingWorkspace";
+import { ProfileCorrectionRequestsWorkspace } from "../components/admin/ProfileCorrectionRequestsWorkspace";
 import { CentralCadetDatabaseWorkspace } from "../components/admin/CentralCadetDatabaseWorkspace";
 import { CertificateManagementWorkspace } from "../components/admin/CertificateManagementWorkspace";
 import { LocalSyncManagerCard } from "../components/admin/LocalSyncManagerCard";
 import { RecordDeletionModal } from "../components/admin/RecordDeletionModal";
 import { adminFetchCentralOverview } from "../services/centralCadetService";
+import {
+  fetchAdminProfileCorrectionRequests,
+  fetchCadetLinkingAccounts,
+} from "../services/cadetLinkingService";
 import { listRegisteredUsersAndCadets } from "../services/cadetSystemService";
 import type {
   DeletionExecutionResponse,
@@ -126,6 +132,8 @@ const VALID_MODULES = new Set<AdminModuleId>([
   "content",
   "users",
   "cadets",
+  "cadet-linking",
+  "profile-corrections",
   "central-cadets",
   "certificates",
   "media",
@@ -329,6 +337,8 @@ export function AdminDashboard() {
   const [adminSession, setAdminSession] = useState<any>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [pendingCentralClaimsCount, setPendingCentralClaimsCount] = useState<number>(0);
+  const [pendingCadetLinkingCount, setPendingCadetLinkingCount] = useState<number>(0);
+  const [pendingProfileCorrectionsCount, setPendingProfileCorrectionsCount] = useState<number>(0);
   const [centralRefreshNonce, setCentralRefreshNonce] = useState<number>(0);
   const [serverAdminPwInput, setServerAdminPwInput] = useState("");
   const [savingServerAdminPw, setSavingServerAdminPw] = useState(false);
@@ -594,12 +604,30 @@ export function AdminDashboard() {
 
   const loadPendingCentralClaimsBadge = async () => {
     try {
-      const overview = await adminFetchCentralOverview();
-      const count =
-        (overview.stats.pendingVerificationClaims || 0) +
-        (overview.stats.manualVerificationClaims || 0) +
-        (overview.stats.infoRequestedClaims || 0);
-      setPendingCentralClaimsCount(count);
+      const [overview, linkingData, correctionData] = await Promise.all([
+        adminFetchCentralOverview().catch(() => null),
+        fetchCadetLinkingAccounts("ALL", "").catch(() => null),
+        fetchAdminProfileCorrectionRequests("ALL", "").catch(() => null),
+      ]);
+      if (overview?.stats) {
+        const count =
+          (overview.stats.pendingVerificationClaims || 0) +
+          (overview.stats.manualVerificationClaims || 0) +
+          (overview.stats.infoRequestedClaims || 0);
+        setPendingCentralClaimsCount(count);
+      }
+      if (linkingData?.counts) {
+        setPendingCadetLinkingCount(
+          (linkingData.counts.unlinked || 0) +
+            (linkingData.counts.underReview || 0) +
+            (linkingData.counts.additionalInfo || 0)
+        );
+      }
+      if (correctionData?.counts) {
+        setPendingProfileCorrectionsCount(
+          (correctionData.counts.pending || 0) + (correctionData.counts.additionalInfo || 0)
+        );
+      }
     } catch {
       // Non-blocking
     }
@@ -1872,6 +1900,8 @@ export function AdminDashboard() {
         adminRole={adminSession?.role || "super_admin"}
         pendingApplicantsCount={stats.pending}
         pendingCentralClaimsCount={pendingCentralClaimsCount}
+        pendingCadetLinkingCount={pendingCadetLinkingCount}
+        pendingProfileCorrectionsCount={pendingProfileCorrectionsCount}
         pendingResetsCount={pendingResetsCount}
         unreadInquiriesCount={unreadInquiriesCount}
         canViewLogs={Boolean(adminSession?.permissions?.canViewLogs || adminSession?.role === "super_admin")}
@@ -2642,6 +2672,24 @@ export function AdminDashboard() {
               onNotify={handleWorkspaceNotify}
               canPermanentDelete={canPermanentDelete}
               currentActorUid={currentActorUid}
+            />
+          )}
+
+          {/* MODULE 4B-2: CADET ACCOUNT LINKING & HISTORICAL VERIFICATION */}
+          {activeModule === "cadet-linking" && (
+            <CadetAccountLinkingWorkspace
+              onNotify={handleWorkspaceNotify}
+              onCountsChange={setPendingCadetLinkingCount}
+              onRequireReauth={handleRequireCentralReauth}
+            />
+          )}
+
+          {/* MODULE 4B-3: PROFILE UPDATE REQUESTS & AUDIT HISTORY */}
+          {activeModule === "profile-corrections" && (
+            <ProfileCorrectionRequestsWorkspace
+              onNotify={handleWorkspaceNotify}
+              onCountsChange={setPendingProfileCorrectionsCount}
+              onRequireReauth={handleRequireCentralReauth}
             />
           )}
 

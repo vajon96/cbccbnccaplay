@@ -36,11 +36,12 @@ import { StandardUserProfileView } from "../components/cadet/StandardUserProfile
 import { ProfessionalCadetProfileView } from "../components/cadet/ProfessionalCadetProfileView";
 import { UserClaimAndCompletionPanel } from "../components/cadet/UserClaimAndCompletionPanel";
 import { CadetCertificatePortal } from "../components/certificates/CadetCertificatePortal";
+import { CadetLinkingStatusPanel } from "../components/cadet/CadetLinkingStatusPanel";
 import { getDynamicProfileBundle } from "../services/cadetSystemService";
 import { CadetProfile } from "../types";
-import { DynamicProfileBundle, UserPersonalProfile } from "../types/cadetProfile";
+import { AccountLinkingStatus, DynamicProfileBundle, UserPersonalProfile } from "../types/cadetProfile";
 import { useDocumentMeta } from "../hooks/useDocumentMeta";
-import { apiFetch } from "../lib/api";
+import { apiFetch, isJsonResponse } from "../lib/api";
 
 export function UserDashboard() {
   const [user, setUser] = useState<CadetProfile | null>(null);
@@ -48,6 +49,17 @@ export function UserDashboard() {
     displayName?: string;
     email?: string;
     role?: string;
+    accountType?: string;
+    linkingStatus?: AccountLinkingStatus;
+    linkingRemarks?: string;
+    additionalInfoResponse?: string;
+    fatherName?: string;
+    motherName?: string;
+    dob?: string;
+    phone?: string;
+    institution?: string;
+    linkedCadetNumber?: string;
+    requestedCadetNumber?: string | null;
   } | null>(null);
   const [profileBundle, setProfileBundle] = useState<DynamicProfileBundle | null>(null);
   const [applicantViewMode, setApplicantViewMode] = useState<"profile" | "dossier">("dossier");
@@ -116,10 +128,15 @@ export function UserDashboard() {
       ? session.id
       : session.applicantId || (session.id && session.id !== uid ? session.id : "");
 
+    let unsubUser = () => {};
+    let unsubCadetDoc = () => {};
+    let unsubUserDoc = () => {};
+
     if (!isImpersonating && uid) {
       void refreshDynamicBundle(uid);
-      void getDoc(doc(db, "users", uid))
-        .then((uSnap) => {
+      unsubUserDoc = onSnapshot(
+        doc(db, "users", uid),
+        (uSnap) => {
           if (uSnap.exists()) {
             setPortalProfile(uSnap.data() as any);
           } else {
@@ -129,21 +146,17 @@ export function UserDashboard() {
               role: session.role || "user",
             });
           }
-        })
-        .catch(() => {
+        },
+        () => {
           setPortalProfile({
             displayName: session.name || firebaseUser.displayName || "BNCC Portal User",
             email: session.email || firebaseUser.email || "",
             role: session.role || "user",
           });
-        });
-    }
+        }
+      );
 
-    let unsubUser = () => {};
-    let unsubCadetDoc = () => {};
-
-    // Realtime listener on /cadet_profiles/{uid} so dashboard transforms instantly when admin designates user
-    if (!isImpersonating && uid) {
+      // Realtime listener on /cadet_profiles/{uid} so dashboard transforms instantly when admin designates or links user
       unsubCadetDoc = onSnapshot(
         doc(db, "cadet_profiles", uid),
         () => {
@@ -241,17 +254,35 @@ export function UserDashboard() {
 
     let globalNotifs: any[] = [];
     let personalNotifs: any[] = [];
+    let serverNotifs: any[] = [];
 
     const mergeAndSortNotifs = () => {
       const mergedMap = new Map<string, any>();
-      [...globalNotifs, ...personalNotifs].forEach((n) => mergedMap.set(n.id, n));
+      [...serverNotifs, ...globalNotifs, ...personalNotifs].forEach((n) => {
+        if (n?.id) mergedMap.set(n.id, n);
+      });
       const sorted = Array.from(mergedMap.values()).sort((a, b) => {
-        const ta = a.timestamp?.toMillis?.() || 0;
-        const tb = b.timestamp?.toMillis?.() || 0;
+        const ta = a.timestamp?.toMillis?.() || (a.createdAtIso ? Date.parse(a.createdAtIso) : 0) || 0;
+        const tb = b.timestamp?.toMillis?.() || (b.createdAtIso ? Date.parse(b.createdAtIso) : 0) || 0;
         return tb - ta;
       });
       setNotifications(sorted);
     };
+
+    void getServerAuthHeaders()
+      .then((headers) => apiFetch("/api/cadet-system/notifications/my", { headers, credentials: "include" }))
+      .then(async (res) => {
+        if (res.ok && isJsonResponse(res)) {
+          const data = await res.json();
+          if (Array.isArray(data?.notifications)) {
+            serverNotifs = data.notifications;
+            mergeAndSortNotifs();
+          }
+        }
+      })
+      .catch(() => {
+        // Non-blocking fallback
+      });
 
     const globalQ = query(collection(db, "notifications"), where("targetId", "==", "ALL"));
     const unsubGlobal = onSnapshot(
@@ -283,6 +314,7 @@ export function UserDashboard() {
     return () => {
       unsubUser();
       unsubCadetDoc();
+      unsubUserDoc();
       unsubGlobal();
       unsubPersonal();
     };
@@ -568,16 +600,6 @@ export function UserDashboard() {
               canEditPersonal={true}
               onRefresh={() => refreshDynamicBundle(currentUid)}
             />
-            <UserClaimAndCompletionPanel
-              userDisplayName={
-                profileBundle.cadetProfile.fullNameEnglish || profileBundle.user.displayName
-              }
-              userEmail={firebaseUser?.email || profileBundle.user.email}
-              showFinder={false}
-              onClaimApprovedOrUpdated={() => {
-                if (currentUid) void refreshDynamicBundle(currentUid);
-              }}
-            />
           </div>
         )}
       </div>
@@ -687,10 +709,54 @@ export function UserDashboard() {
         {AnnouncementsBar}
 
         {currentUid && !isImpersonating && (
-          <UserClaimAndCompletionPanel
-            userDisplayName={fallbackBundle.user.displayName}
-            userEmail={firebaseUser?.email || fallbackBundle.user.email}
-            onClaimApprovedOrUpdated={() => {
+          <CadetLinkingStatusPanel
+            linkingStatus={
+              portalProfile?.linkingStatus || profileBundle?.user?.linkingStatus || "Unlinked"
+            }
+            requestedCadetNumber={
+              portalProfile?.requestedCadetNumber ||
+              profileBundle?.user?.requestedCadetNumber ||
+              null
+            }
+            linkingRemarks={
+              portalProfile?.linkingRemarks || profileBundle?.user?.linkingRemarks || ""
+            }
+            additionalInfoResponse={
+              portalProfile?.additionalInfoResponse ||
+              profileBundle?.user?.additionalInfoResponse ||
+              ""
+            }
+            initialFatherName={
+              portalProfile?.fatherName ||
+              profileBundle?.user?.fatherName ||
+              fallbackBundle.userProfile?.fatherName ||
+              ""
+            }
+            initialMotherName={
+              portalProfile?.motherName ||
+              profileBundle?.user?.motherName ||
+              fallbackBundle.userProfile?.motherName ||
+              ""
+            }
+            initialDob={
+              portalProfile?.dob ||
+              profileBundle?.user?.dob ||
+              fallbackBundle.userProfile?.dob ||
+              ""
+            }
+            initialPhone={
+              portalProfile?.phone ||
+              profileBundle?.user?.phone ||
+              fallbackBundle.userProfile?.phone ||
+              ""
+            }
+            initialInstitution={
+              portalProfile?.institution ||
+              profileBundle?.user?.institution ||
+              fallbackBundle.userProfile?.institution ||
+              ""
+            }
+            onSubmitted={() => {
               if (currentUid) void refreshDynamicBundle(currentUid);
             }}
           />
@@ -821,6 +887,7 @@ export function UserDashboard() {
           <UserClaimAndCompletionPanel
             userDisplayName={profileBundle.user.displayName}
             userEmail={firebaseUser?.email || profileBundle.user.email}
+            showFinder={false}
             onClaimApprovedOrUpdated={() => {
               if (currentUid) void refreshDynamicBundle(currentUid);
             }}

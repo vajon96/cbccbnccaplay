@@ -16,7 +16,7 @@ export type CentralDataSource =
 
 export type PhotoHistoryType = "ORIGINAL" | "USER_UPLOADED";
 
-export type PhotoApprovalStatus = "APPROVED" | "PENDING" | "REJECTED" | "RESTORED";
+export type PhotoApprovalStatus = "APPROVED" | "PENDING" | "REJECTED" | "RESTORED" | "REMOVED";
 
 export interface CadetProfileLink {
   id: string;
@@ -110,6 +110,9 @@ export interface CentralCadetRecord {
   // BNCC Information
   batch: string;
   wing: string;
+  regiment?: string;
+  battalion?: string;
+  company?: string;
   rank: string;
   currentOrFormerStatus: string;
   isFormerCadet: boolean;
@@ -137,6 +140,8 @@ export interface CentralCadetRecord {
   photoUpdatedAt?: string;
   photoUpdatedByUserId?: string;
   photoApprovalStatus?: PhotoApprovalStatus;
+  centralPhotoUrl?: string;
+  documentsCount?: number;
   existingProfileUrl: string;
   sourceFiles: string[];
   otherDocuments: string[];
@@ -292,7 +297,9 @@ export interface CadetRecordHistoryEntry {
     | "IDENTITY_CORRECTION_REQUESTED"
     | "IDENTITY_CORRECTION_APPROVED"
     | "IDENTITY_CORRECTION_REJECTED"
+    | "PROFILE_CORRECTION_APPROVED"
     | "ACCOUNT_LINKED"
+    | "ACCOUNT_REASSIGNED"
     | "ACCOUNT_UNLINKED";
   actorUid: string;
   actorName: string;

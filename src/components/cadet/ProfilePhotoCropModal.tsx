@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Camera, CheckCircle2, ImagePlus, Move, RotateCcw, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
+import { Camera, CheckCircle2, ImagePlus, Move, RotateCcw, Trash2, Upload, X, ZoomIn, ZoomOut } from "lucide-react";
 import { resolveMediaUrl } from "../../lib/api";
 
 interface ProfilePhotoCropModalProps {
@@ -7,6 +7,7 @@ interface ProfilePhotoCropModalProps {
   onClose: () => void;
   currentPhotoUrl?: string;
   originalPhotoUrl?: string;
+  hasPersonalPhoto?: boolean;
   subjectName: string;
   title?: string;
   subtitle?: string;
@@ -15,6 +16,7 @@ interface ProfilePhotoCropModalProps {
     mimeType: string;
     dataBase64: string;
   }) => Promise<void>;
+  onRemovePersonalPhoto?: () => Promise<void>;
 }
 
 const PREVIEW_SIZE = 280;
@@ -25,10 +27,12 @@ export function ProfilePhotoCropModal({
   onClose,
   currentPhotoUrl,
   originalPhotoUrl,
+  hasPersonalPhoto = false,
   subjectName,
   title = "Change Profile Photo",
-  subtitle = "Upload a clear photograph, adjust crop & zoom, and save it to your official profile.",
+  subtitle = "Upload a clear photograph for your personal profile. Central Database photos remain preserved separately.",
   onSaveCroppedPhoto,
+  onRemovePersonalPhoto,
 }: ProfilePhotoCropModalProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -42,6 +46,7 @@ export function ProfilePhotoCropModal({
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
   const [saving, setSaving] = useState(false);
+  const [removing, setRemoving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -228,6 +233,20 @@ export function ProfilePhotoCropModal({
     }
   };
 
+  const handleRemove = async () => {
+    if (!onRemovePersonalPhoto) return;
+    setRemoving(true);
+    setError(null);
+    try {
+      await onRemovePersonalPhoto();
+      onClose();
+    } catch (err: any) {
+      setError(err?.message || "ছবি মুছে ফেলা সম্ভব হয়নি।");
+    } finally {
+      setRemoving(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-[80] bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white rounded-3xl max-w-xl w-full shadow-2xl border border-slate-200 overflow-hidden my-auto">
@@ -382,24 +401,39 @@ export function ProfilePhotoCropModal({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={onClose}
-              disabled={saving}
-              className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={!imageReady || saving}
-              onClick={handleSave}
-              className="px-5 py-2.5 rounded-xl bg-[#002147] hover:bg-[#003366] text-white text-xs font-bold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer shadow-sm"
-            >
-              <CheckCircle2 size={14} />
-              {saving ? "Uploading Photo..." : "Save Profile Photo"}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+            <div>
+              {hasPersonalPhoto && onRemovePersonalPhoto && (
+                <button
+                  type="button"
+                  onClick={handleRemove}
+                  disabled={saving || removing}
+                  className="px-4 py-2.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-xs font-bold text-rose-700 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <Trash2 size={14} />
+                  {removing ? "Removing..." : "Remove Personal Photo"}
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-3 ml-auto">
+              <button
+                type="button"
+                onClick={onClose}
+                disabled={saving || removing}
+                className="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!imageReady || saving || removing}
+                onClick={handleSave}
+                className="px-5 py-2.5 rounded-xl bg-[#002147] hover:bg-[#003366] text-white text-xs font-bold inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer shadow-sm"
+              >
+                <CheckCircle2 size={14} />
+                {saving ? "Uploading Photo..." : "Save Profile Photo"}
+              </button>
+            </div>
           </div>
         </div>
       </div>
