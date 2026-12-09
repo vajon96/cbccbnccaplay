@@ -17,6 +17,7 @@ import { registerAnsarVdpRoutes } from "./src/server/ansarVdpRoutes";
 import { registerCadetSyncRoutes } from "./src/server/cadetSyncRoutes";
 import { registerCertificateRoutes } from "./src/server/certificateRoutes";
 import { registerGalleryImportRoutes } from "./src/server/galleryImportRoutes";
+import { registerBnccAiRoutes } from "./src/server/bnccAiRoutes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -7308,6 +7309,20 @@ registerGalleryImportRoutes({
   fullAdminRoles: FULL_ADMIN_ROLES,
   readServerCmsStore,
   writeServerCmsStore,
+});
+
+registerBnccAiRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  resolveRequestSession,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  readCadetSystemStore,
+  readCentralStore: centralCadetApi.readCentralStore,
+  readServerCmsStore,
+  getAiClient,
+  activeGeminiModel: ACTIVE_GEMINI_MODEL,
 });
 
 app.get("/api/cms/state", async (req, res) => {

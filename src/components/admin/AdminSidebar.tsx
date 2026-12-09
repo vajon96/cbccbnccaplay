@@ -21,6 +21,7 @@ import {
   ExternalLink,
   Database,
   Link2,
+  Bot,
 } from "lucide-react";
 
 export type AdminModuleId =
@@ -34,6 +35,7 @@ export type AdminModuleId =
   | "central-cadets"
   | "certificates"
   | "media"
+  | "bncc-ai"
   | "suite-exam"
   | "suite-admission"
   | "suite-qr"
@@ -91,6 +93,11 @@ export const ADMIN_MODULE_LABELS: Record<AdminModuleId, { title: string; subtitl
   media: {
     title: "Media Management",
     subtitle: "Centralized file vault, image optimization, usage tracking & URL copy",
+    group: "MAIN ADMIN",
+  },
+  "bncc-ai": {
+    title: "BNCC AI Control Center",
+    subtitle: "Offline-first RAG knowledge base, document indexing, 25-module registry & AI tasks",
     group: "MAIN ADMIN",
   },
   "suite-exam": {
@@ -217,6 +224,7 @@ export function AdminSidebar({
     },
     { id: "certificates", label: "Certificate Management", icon: Award },
     { id: "media", label: "Media Management", icon: ImageIcon },
+    { id: "bncc-ai", label: "BNCC AI Intelligence", icon: Bot },
   ];
 
   const suiteItems: Array<{ id: AdminModuleId; label: string; icon: any; badge?: number }> = [

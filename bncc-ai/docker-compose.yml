@@ -1,0 +1,54 @@
+services:
+  bncc-ai:
+    build: .
+    container_name: cbcc-bncc-ai
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      BNCC_AI_DATABASE_URL: postgresql+psycopg2://bncc:bncc_secret@postgres:5432/bncc_ai
+      OLLAMA_BASE_URL: http://ollama:11434
+      REDIS_URL: redis://redis:6379/0
+      WEBSITE_API_BASE_URL: http://host.docker.internal:3000
+    volumes:
+      - bncc_ai_storage:/app/storage
+      - bncc_ai_vectors:/app/vector_store
+      - bncc_ai_backups:/app/backups
+    depends_on:
+      - postgres
+      - redis
+      - ollama
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: cbcc-bncc-ai-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: bncc
+      POSTGRES_PASSWORD: bncc_secret
+      POSTGRES_DB: bncc_ai
+    volumes:
+      - bncc_ai_pgdata:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7-alpine
+    container_name: cbcc-bncc-ai-redis
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: cbcc-bncc-ai-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - bncc_ai_ollama:/root/.ollama
+
+volumes:
+  bncc_ai_storage:
+  bncc_ai_vectors:
+  bncc_ai_backups:
+  bncc_ai_pgdata:
+  bncc_ai_ollama:

@@ -104,6 +104,7 @@ import { CadetAccountLinkingWorkspace } from "../components/admin/CadetAccountLi
 import { ProfileCorrectionRequestsWorkspace } from "../components/admin/ProfileCorrectionRequestsWorkspace";
 import { CentralCadetDatabaseWorkspace } from "../components/admin/CentralCadetDatabaseWorkspace";
 import { CertificateManagementWorkspace } from "../components/admin/CertificateManagementWorkspace";
+import { BnccAiWorkspace } from "../components/admin/BnccAiWorkspace";
 import { LocalSyncManagerCard } from "../components/admin/LocalSyncManagerCard";
 import { RecordDeletionModal } from "../components/admin/RecordDeletionModal";
 import { adminFetchCentralOverview } from "../services/centralCadetService";
@@ -137,6 +138,7 @@ const VALID_MODULES = new Set<AdminModuleId>([
   "central-cadets",
   "certificates",
   "media",
+  "bncc-ai",
   "suite-exam",
   "suite-admission",
   "suite-qr",
@@ -2723,6 +2725,11 @@ export function AdminDashboard() {
               uploadedBy={adminSession?.username || adminSession?.name || "admin"}
               onNotify={showToast}
             />
+          )}
+
+          {/* MODULE 5B: BNCC AI CONTROL CENTER */}
+          {activeModule === "bncc-ai" && (
+            <BnccAiWorkspace onNotify={handleWorkspaceNotify} />
           )}
 
           {/* MODULE 6: SUITE 01 — EXAM PORTAL */}
