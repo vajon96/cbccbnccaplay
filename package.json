@@ -9,7 +9,7 @@
     "build:client": "vite build",
     "start": "node dist/server.cjs",
     "lint": "tsc --noEmit",
-    "lint:rules": "eslint DRAFT_firestore.rules firestore.rules"
+    "lint:rules": "eslint firestore.rules"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

@@ -13,11 +13,14 @@ export async function getChatResponse(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message, history }),
     });
+    const data = await response.json().catch(() => null);
     if (!response.ok) {
+      if (data && typeof data.fallbackText === "string" && data.fallbackText) {
+        return data.fallbackText;
+      }
       throw new Error(`Server returned status: ${response.status}`);
     }
-    const data = await response.json();
-    return data.text || "";
+    return data?.text || "";
   } catch (error) {
     console.error("Client getChatResponse Error:", error);
     return "দুঃখিত, সার্ভারের সাথে যোগাযোগ করা যাচ্ছে না। অনুগ্রহ করে পরে আবার চেষ্টা করুন।";

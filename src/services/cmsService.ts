@@ -15,6 +15,7 @@ import {
   query,
   where,
   reportFirestoreListenerError,
+  verifyFirestoreConfigReachable,
   OperationType
 } from "../firebase";
 import { apiFetch } from "../lib/api";
@@ -82,6 +83,32 @@ export class CMSService {
   private static serverStatePromise: Promise<ServerCmsState> | null = null;
   private static slicePromises = new Map<string, Promise<unknown>>();
   private static sliceCache = new Map<string, { value: unknown; fetchedAt: number }>();
+  private static firestoreReachableCache: { ok: boolean; checkedAt: number } | null = null;
+  private static firestoreReachablePromise: Promise<boolean> | null = null;
+
+  private static async canQueryFirestoreNow(): Promise<boolean> {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return false;
+    }
+    const now = Date.now();
+    if (this.firestoreReachableCache && now - this.firestoreReachableCache.checkedAt < 15000) {
+      return this.firestoreReachableCache.ok;
+    }
+    if (this.firestoreReachablePromise) {
+      return this.firestoreReachablePromise;
+    }
+    this.firestoreReachablePromise = verifyFirestoreConfigReachable()
+      .then((res) => {
+        const ok = res === "valid";
+        this.firestoreReachableCache = { ok, checkedAt: Date.now() };
+        return ok;
+      })
+      .catch(() => false)
+      .finally(() => {
+        this.firestoreReachablePromise = null;
+      });
+    return this.firestoreReachablePromise;
+  }
 
   static setSyncListener(listener: ((error: string | null) => void) | null) {
     this.syncListener = listener;
@@ -243,18 +270,20 @@ export class CMSService {
       }
 
       let firestoreSettings: Partial<CMSSiteSettings> | undefined;
-      try {
-        const sysSnap = await getDocs(collection(db, "system_settings"));
-        if (!sysSnap.empty) {
-          firestoreSettings = sysSnap.docs[0].data() as Partial<CMSSiteSettings>;
-        } else {
-          const cmsSnap = await getDocs(collection(db, "cms_settings"));
-          if (!cmsSnap.empty) {
-            firestoreSettings = cmsSnap.docs[0].data() as Partial<CMSSiteSettings>;
+      if (await this.canQueryFirestoreNow()) {
+        try {
+          const sysSnap = await getDocs(collection(db, "system_settings"));
+          if (!sysSnap.empty) {
+            firestoreSettings = sysSnap.docs[0].data() as Partial<CMSSiteSettings>;
+          } else {
+            const cmsSnap = await getDocs(collection(db, "cms_settings"));
+            if (!cmsSnap.empty) {
+              firestoreSettings = cmsSnap.docs[0].data() as Partial<CMSSiteSettings>;
+            }
           }
+        } catch (err) {
+          console.warn("CMS settings Firestore fallback failed:", err);
         }
-      } catch (err) {
-        console.warn("CMS settings Firestore fallback failed:", err);
       }
 
       if (firestoreSettings) {
@@ -305,21 +334,23 @@ export class CMSService {
         return merged;
       }
 
-      try {
-        const fsSnap = await getDocs(collection(db, "cms_content"));
-        if (!fsSnap.empty) {
-          const map = new Map<string, CMSContentItem>();
-          DEFAULT_UNIVERSAL_TEXT_ITEMS.forEach(d => map.set(d.id, d));
-          fsSnap.docs.forEach(d => {
-            const it = d.data() as CMSContentItem;
-            map.set(it.id, it);
-          });
-          const merged = Array.from(map.values());
-          localStorage.setItem(LS_CONTENT_KEY, JSON.stringify(merged));
-          return merged;
+      if (await this.canQueryFirestoreNow()) {
+        try {
+          const fsSnap = await getDocs(collection(db, "cms_content"));
+          if (!fsSnap.empty) {
+            const map = new Map<string, CMSContentItem>();
+            DEFAULT_UNIVERSAL_TEXT_ITEMS.forEach(d => map.set(d.id, d));
+            fsSnap.docs.forEach(d => {
+              const it = d.data() as CMSContentItem;
+              map.set(it.id, it);
+            });
+            const merged = Array.from(map.values());
+            localStorage.setItem(LS_CONTENT_KEY, JSON.stringify(merged));
+            return merged;
+          }
+        } catch (err) {
+          console.warn("CMS content Firestore fallback failed:", err);
         }
-      } catch (err) {
-        console.warn("CMS content Firestore fallback failed:", err);
       }
 
       const cached = localStorage.getItem(LS_CONTENT_KEY);
@@ -374,21 +405,23 @@ export class CMSService {
         return list;
       }
 
-      try {
-        const fsSnap = await getDocs(collection(db, "cms_sections"));
-        if (!fsSnap.empty) {
-          const map = new Map<string, CMSSectionConfig>();
-          DEFAULT_CMS_SECTIONS.forEach(s => map.set(s.id, s));
-          fsSnap.docs.forEach(d => {
-            const s = d.data() as CMSSectionConfig;
-            map.set(s.id, s);
-          });
-          const list = Array.from(map.values()).sort((a, b) => a.order - b.order);
-          localStorage.setItem(LS_SECTIONS_KEY, JSON.stringify(list));
-          return list;
+      if (await this.canQueryFirestoreNow()) {
+        try {
+          const fsSnap = await getDocs(collection(db, "cms_sections"));
+          if (!fsSnap.empty) {
+            const map = new Map<string, CMSSectionConfig>();
+            DEFAULT_CMS_SECTIONS.forEach(s => map.set(s.id, s));
+            fsSnap.docs.forEach(d => {
+              const s = d.data() as CMSSectionConfig;
+              map.set(s.id, s);
+            });
+            const list = Array.from(map.values()).sort((a, b) => a.order - b.order);
+            localStorage.setItem(LS_SECTIONS_KEY, JSON.stringify(list));
+            return list;
+          }
+        } catch (err) {
+          console.warn("CMS sections Firestore fallback failed:", err);
         }
-      } catch (err) {
-        console.warn("CMS sections Firestore fallback failed:", err);
       }
 
       const cached = localStorage.getItem(LS_SECTIONS_KEY);
@@ -429,19 +462,21 @@ export class CMSService {
         return list;
       }
 
-      try {
-        const fsSnap = await getDocs(collection(db, "cms_cadets"));
-        if (!fsSnap.empty) {
-          const items = fsSnap.docs.map(d => d.data() as CMSCadetProfile);
-          const map = new Map<string, CMSCadetProfile>();
-          DEFAULT_CMS_CADETS.forEach(c => map.set(c.id, c));
-          items.forEach(c => map.set(c.id, c));
-          const list = Array.from(map.values());
-          localStorage.setItem(LS_CADETS_KEY, JSON.stringify(list));
-          return list;
+      if (await this.canQueryFirestoreNow()) {
+        try {
+          const fsSnap = await getDocs(collection(db, "cms_cadets"));
+          if (!fsSnap.empty) {
+            const items = fsSnap.docs.map(d => d.data() as CMSCadetProfile);
+            const map = new Map<string, CMSCadetProfile>();
+            DEFAULT_CMS_CADETS.forEach(c => map.set(c.id, c));
+            items.forEach(c => map.set(c.id, c));
+            const list = Array.from(map.values());
+            localStorage.setItem(LS_CADETS_KEY, JSON.stringify(list));
+            return list;
+          }
+        } catch (err) {
+          console.warn("CMS cadets Firestore fallback failed:", err);
         }
-      } catch (err) {
-        console.warn("CMS cadets Firestore fallback failed:", err);
       }
 
       const cached = localStorage.getItem(LS_CADETS_KEY);
@@ -499,19 +534,21 @@ export class CMSService {
         return list;
       }
 
-      try {
-        const fsSnap = await getDocs(collection(db, "cms_incharges"));
-        if (!fsSnap.empty) {
-          const items = fsSnap.docs.map(d => d.data() as CMSInchargeRecord);
-          const map = new Map<string, CMSInchargeRecord>();
-          DEFAULT_CMS_INCHARGES.forEach(i => map.set(i.id, i));
-          items.forEach(i => map.set(i.id, i));
-          const list = Array.from(map.values()).sort((a, b) => a.order - b.order);
-          localStorage.setItem(LS_INCHARGES_KEY, JSON.stringify(list));
-          return list;
+      if (await this.canQueryFirestoreNow()) {
+        try {
+          const fsSnap = await getDocs(collection(db, "cms_incharges"));
+          if (!fsSnap.empty) {
+            const items = fsSnap.docs.map(d => d.data() as CMSInchargeRecord);
+            const map = new Map<string, CMSInchargeRecord>();
+            DEFAULT_CMS_INCHARGES.forEach(i => map.set(i.id, i));
+            items.forEach(i => map.set(i.id, i));
+            const list = Array.from(map.values()).sort((a, b) => a.order - b.order);
+            localStorage.setItem(LS_INCHARGES_KEY, JSON.stringify(list));
+            return list;
+          }
+        } catch (err) {
+          console.warn("CMS incharges Firestore fallback failed:", err);
         }
-      } catch (err) {
-        console.warn("CMS incharges Firestore fallback failed:", err);
       }
 
       const cached = localStorage.getItem(LS_INCHARGES_KEY);
@@ -568,19 +605,21 @@ export class CMSService {
         return merged;
       }
 
-      try {
-        const fsSnap = await getDocs(collection(db, "cms_commander"));
-        if (!fsSnap.empty) {
-          const fsCommander = fsSnap.docs[0].data() as Partial<CMSCommanderProfile>;
-          const merged: CMSCommanderProfile = {
-            ...DEFAULT_CMS_COMMANDER,
-            ...fsCommander,
-          };
-          localStorage.setItem(LS_COMMANDER_KEY, JSON.stringify(merged));
-          return merged;
+      if (await this.canQueryFirestoreNow()) {
+        try {
+          const fsSnap = await getDocs(collection(db, "cms_commander"));
+          if (!fsSnap.empty) {
+            const fsCommander = fsSnap.docs[0].data() as Partial<CMSCommanderProfile>;
+            const merged: CMSCommanderProfile = {
+              ...DEFAULT_CMS_COMMANDER,
+              ...fsCommander,
+            };
+            localStorage.setItem(LS_COMMANDER_KEY, JSON.stringify(merged));
+            return merged;
+          }
+        } catch (err) {
+          console.warn("CMS commander Firestore fallback failed:", err);
         }
-      } catch (err) {
-        console.warn("CMS commander Firestore fallback failed:", err);
       }
 
       const cached = localStorage.getItem(LS_COMMANDER_KEY);
@@ -615,19 +654,21 @@ export class CMSService {
         return list;
       }
 
-      try {
-        const fsSnap = await getDocs(collection(db, "cms_notices"));
-        if (!fsSnap.empty) {
-          const items = fsSnap.docs.map(d => d.data() as CMSNoticeItem);
-          const map = new Map<string, CMSNoticeItem>();
-          DEFAULT_CMS_NOTICES.forEach(n => map.set(n.id, n));
-          items.forEach(n => map.set(n.id, n));
-          const list = Array.from(map.values());
-          localStorage.setItem(LS_NOTICES_KEY, JSON.stringify(list));
-          return list;
+      if (await this.canQueryFirestoreNow()) {
+        try {
+          const fsSnap = await getDocs(collection(db, "cms_notices"));
+          if (!fsSnap.empty) {
+            const items = fsSnap.docs.map(d => d.data() as CMSNoticeItem);
+            const map = new Map<string, CMSNoticeItem>();
+            DEFAULT_CMS_NOTICES.forEach(n => map.set(n.id, n));
+            items.forEach(n => map.set(n.id, n));
+            const list = Array.from(map.values());
+            localStorage.setItem(LS_NOTICES_KEY, JSON.stringify(list));
+            return list;
+          }
+        } catch (err) {
+          console.warn("CMS notices Firestore fallback failed:", err);
         }
-      } catch (err) {
-        console.warn("CMS notices Firestore fallback failed:", err);
       }
 
       const cached = localStorage.getItem(LS_NOTICES_KEY);
@@ -681,19 +722,21 @@ export class CMSService {
         return list;
       }
 
-      try {
-        const fsSnap = await getDocs(collection(db, "cms_activities"));
-        if (!fsSnap.empty) {
-          const items = fsSnap.docs.map(d => d.data() as CMSActivityItem);
-          const map = new Map<string, CMSActivityItem>();
-          DEFAULT_CMS_ACTIVITIES.forEach(a => map.set(a.id, a));
-          items.forEach(a => map.set(a.id, a));
-          const list = Array.from(map.values());
-          localStorage.setItem(LS_ACTIVITIES_KEY, JSON.stringify(list));
-          return list;
+      if (await this.canQueryFirestoreNow()) {
+        try {
+          const fsSnap = await getDocs(collection(db, "cms_activities"));
+          if (!fsSnap.empty) {
+            const items = fsSnap.docs.map(d => d.data() as CMSActivityItem);
+            const map = new Map<string, CMSActivityItem>();
+            DEFAULT_CMS_ACTIVITIES.forEach(a => map.set(a.id, a));
+            items.forEach(a => map.set(a.id, a));
+            const list = Array.from(map.values());
+            localStorage.setItem(LS_ACTIVITIES_KEY, JSON.stringify(list));
+            return list;
+          }
+        } catch (err) {
+          console.warn("CMS activities Firestore fallback failed:", err);
         }
-      } catch (err) {
-        console.warn("CMS activities Firestore fallback failed:", err);
       }
 
       const cached = localStorage.getItem(LS_ACTIVITIES_KEY);
@@ -748,22 +791,24 @@ export class CMSService {
         return list;
       }
 
-      try {
-        const galleryQuery = auth.currentUser
-          ? collection(db, "cms_gallery")
-          : query(collection(db, "cms_gallery"), where("visibility", "==", "Public"));
-        const fsSnap = await getDocs(galleryQuery);
-        if (!fsSnap.empty) {
-          const items = fsSnap.docs.map(d => d.data() as CMSGalleryMediaItem);
-          const map = new Map<string, CMSGalleryMediaItem>();
-          DEFAULT_CMS_GALLERY.forEach(g => map.set(g.id, g));
-          items.forEach(g => map.set(g.id, g));
-          const list = Array.from(map.values());
-          localStorage.setItem(LS_GALLERY_KEY, JSON.stringify(list));
-          return list;
+      if (await this.canQueryFirestoreNow()) {
+        try {
+          const galleryQuery = auth.currentUser
+            ? collection(db, "cms_gallery")
+            : query(collection(db, "cms_gallery"), where("visibility", "==", "Public"));
+          const fsSnap = await getDocs(galleryQuery);
+          if (!fsSnap.empty) {
+            const items = fsSnap.docs.map(d => d.data() as CMSGalleryMediaItem);
+            const map = new Map<string, CMSGalleryMediaItem>();
+            DEFAULT_CMS_GALLERY.forEach(g => map.set(g.id, g));
+            items.forEach(g => map.set(g.id, g));
+            const list = Array.from(map.values());
+            localStorage.setItem(LS_GALLERY_KEY, JSON.stringify(list));
+            return list;
+          }
+        } catch (err) {
+          console.warn("CMS gallery Firestore fallback failed:", err);
         }
-      } catch (err) {
-        console.warn("CMS gallery Firestore fallback failed:", err);
       }
 
       const cached = localStorage.getItem(LS_GALLERY_KEY);

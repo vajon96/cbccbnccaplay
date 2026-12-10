@@ -300,7 +300,8 @@ export interface CadetRecordHistoryEntry {
     | "PROFILE_CORRECTION_APPROVED"
     | "ACCOUNT_LINKED"
     | "ACCOUNT_REASSIGNED"
-    | "ACCOUNT_UNLINKED";
+    | "ACCOUNT_UNLINKED"
+    | "CADET_PROFILE_SYNCHRONIZED";
   actorUid: string;
   actorName: string;
   source: string;

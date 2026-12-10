@@ -4,9 +4,13 @@ import {
   db,
   doc,
   getDoc,
+  getDownloadURL,
   getDocs,
   query,
   setDoc,
+  storage,
+  storageRef,
+  uploadBytesResumable,
   where,
 } from "../firebase";
 import { apiFetch, isJsonResponse } from "../lib/api";
@@ -17,6 +21,7 @@ import {
   computeMissingCertificateFields,
   formatSignatoryHeading,
   renderCertificateBodyTemplate,
+  resolveCertificateQrUrl,
 } from "../lib/certificateTemplates";
 import { getDynamicProfileBundle } from "./cadetSystemService";
 import type {
@@ -728,6 +733,109 @@ export async function adminSaveCertificateApplication(params: {
   return updated;
 }
 
+export async function storeCertificatePdfPermanent(params: {
+  certificateId: string;
+  ownerUid: string;
+  pdfBlob: Blob;
+  pdfDataUri: string;
+}): Promise<{
+  pdfDataUri: string;
+  pdfDownloadUrl?: string;
+  pdfStoragePath?: string;
+  pdfStorageProvider: "firebase_storage" | "server_vault" | "hybrid";
+}> {
+  if (!params.pdfBlob || params.pdfBlob.size < 16 || !params.pdfDataUri) {
+    throw new Error("Generated PDF buffer is empty or invalid.");
+  }
+
+  const safeOwner = (params.ownerUid || "general").replace(/[^a-zA-Z0-9_-]/g, "_");
+  const safeCertId = params.certificateId.replace(/[^a-zA-Z0-9_-]/g, "_");
+  const firebasePath = `certificates/${safeOwner}/${safeCertId}.pdf`;
+
+  let firebaseUrl: string | undefined;
+  if (hasLiveFirebaseUser() && storage) {
+    try {
+      const refObj = storageRef(storage, firebasePath);
+      await new Promise<void>((resolve, reject) => {
+        const task = uploadBytesResumable(refObj, params.pdfBlob, {
+          contentType: "application/pdf",
+          cacheControl: "private, max-age=31536000",
+        });
+        const timer = setTimeout(() => {
+          try {
+            task.cancel();
+          } catch {
+            // ignore
+          }
+          reject(new Error("FIREBASE_STORAGE_TIMEOUT"));
+        }, 7000);
+        task.on(
+          "state_changed",
+          undefined,
+          (err) => {
+            clearTimeout(timer);
+            reject(err);
+          },
+          () => {
+            clearTimeout(timer);
+            resolve();
+          }
+        );
+      });
+      firebaseUrl = await getDownloadURL(refObj);
+    } catch {
+      firebaseUrl = undefined;
+    }
+  }
+
+  return {
+    pdfDataUri: params.pdfDataUri,
+    pdfDownloadUrl: firebaseUrl,
+    pdfStoragePath: firebaseUrl ? firebasePath : `server_vault/certificates/${safeCertId}.pdf`,
+    pdfStorageProvider: firebaseUrl ? "hybrid" : "server_vault",
+  };
+}
+
+export async function logCertificateAuditEvent(params: {
+  action: CertificateAuditEntry["action"];
+  targetType: CertificateAuditEntry["targetType"];
+  targetId: string;
+  userId?: string;
+  cadetNumber?: string;
+  summary: string;
+}): Promise<void> {
+  try {
+    const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
+    await apiFetch("/api/admin/certificates/audit-event", {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify(params),
+    }).catch(() => null);
+  } catch {
+    // Non-blocking audit call
+  }
+}
+
+export async function logAdminActivityEvent(params: {
+  action: string;
+  candidateId?: string;
+  cadetNumber?: string;
+  details: string;
+}): Promise<void> {
+  try {
+    const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
+    await apiFetch("/api/admin/activity-logs", {
+      method: "POST",
+      headers,
+      credentials: "include",
+      body: JSON.stringify(params),
+    }).catch(() => null);
+  } catch {
+    // Non-blocking audit call
+  }
+}
+
 export async function adminApproveAndIssueCertificate(params: {
   applicationId: string;
   certificateId?: string;
@@ -737,6 +845,10 @@ export async function adminApproveAndIssueCertificate(params: {
   adminReviewNotes?: string;
   allowMissingPhotoOverride?: boolean;
   pdfDataUri?: string;
+  pdfDownloadUrl?: string;
+  pdfStoragePath?: string;
+  pdfStorageProvider?: "firebase_storage" | "server_vault" | "hybrid";
+  requireStoredPdf?: boolean;
   applicationFallback?: CertificateApplication;
 }): Promise<{
   application: CertificateApplication;
@@ -879,6 +991,10 @@ export async function adminDirectGenerateCertificate(params: {
   adminReviewNotes?: string;
   profileHints?: Partial<CadetAutoFillBundle>;
   pdfDataUri?: string;
+  pdfDownloadUrl?: string;
+  pdfStoragePath?: string;
+  pdfStorageProvider?: "firebase_storage" | "server_vault" | "hybrid";
+  requireStoredPdf?: boolean;
 }): Promise<{
   application: CertificateApplication;
   issuedCertificate: IssuedCertificate;
@@ -1038,6 +1154,81 @@ export async function adminUploadIssuedCertificatePdf(
   return null;
 }
 
+export async function adminUpdateIssuedCertificateQr(params: {
+  certificateId: string;
+  qrMode: "auto" | "custom";
+  customQrUrl?: string;
+  pdfDataUri?: string;
+  pdfDownloadUrl?: string;
+  pdfStoragePath?: string;
+  pdfStorageProvider?: "firebase_storage" | "server_vault" | "hybrid";
+  certificateFallback?: IssuedCertificate;
+}): Promise<{
+  issuedCertificate: IssuedCertificate;
+  publicVerification?: PublicCertificateVerification;
+}> {
+  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
+  const res = await apiFetch(
+    `/api/admin/certificates/issued/${encodeURIComponent(params.certificateId)}/qr`,
+    {
+      method: "PATCH",
+      headers,
+      credentials: "include",
+      body: JSON.stringify(params),
+    }
+  ).catch(() => null);
+
+  if (res && res.ok && isJsonResponse(res)) {
+    const data = await res.json();
+    if (data.issuedCertificate) {
+      await syncIssuedRecordsToFirestore({
+        issuedCertificate: data.issuedCertificate,
+        publicVerification: data.publicVerification,
+      });
+    }
+    return {
+      issuedCertificate: data.issuedCertificate,
+      publicVerification: data.publicVerification,
+    };
+  }
+
+  if (res && isJsonResponse(res)) {
+    const canFallback = hasLiveFirebaseUser() && (res.status === 401 || res.status === 404);
+    if (!canFallback) {
+      const err = await res.json().catch(() => null);
+      throw new Error(err?.error || "Failed to update certificate QR settings");
+    }
+  }
+
+  if (hasLiveFirebaseUser() && params.certificateFallback) {
+    const existing = params.certificateFallback;
+    const nextSnapshot: CertificateDraftData = {
+      ...existing.certificateDataSnapshot,
+      qrMode: params.qrMode,
+      customQrUrl: params.qrMode === "custom" ? params.customQrUrl || "" : "",
+    };
+    const resolvedQrUrl = resolveCertificateQrUrl({
+      draft: nextSnapshot,
+      certificateId: existing.certificateId,
+    });
+    const updated: IssuedCertificate = stripUndefined({
+      ...existing,
+      qrMode: params.qrMode,
+      customQrUrl: params.qrMode === "custom" ? params.customQrUrl || "" : undefined,
+      resolvedQrUrl,
+      pdfDownloadUrl: params.pdfDownloadUrl || existing.pdfDownloadUrl,
+      pdfStoragePath: params.pdfStoragePath || existing.pdfStoragePath,
+      pdfStorageProvider: params.pdfStorageProvider || existing.pdfStorageProvider,
+      certificateDataSnapshot: nextSnapshot,
+      updatedAt: new Date().toISOString(),
+    });
+    await syncIssuedRecordsToFirestore({ issuedCertificate: updated });
+    return { issuedCertificate: updated };
+  }
+
+  throw new Error("Failed to update certificate QR settings");
+}
+
 export async function adminReissueCertificate(params: {
   previousCertificateId: string;
   newCertificateId?: string;
@@ -1045,6 +1236,10 @@ export async function adminReissueCertificate(params: {
   draftData: CertificateDraftData;
   rankScope: RankUpdateScope;
   pdfDataUri?: string;
+  pdfDownloadUrl?: string;
+  pdfStoragePath?: string;
+  pdfStorageProvider?: "firebase_storage" | "server_vault" | "hybrid";
+  requireStoredPdf?: boolean;
   certificateFallback?: IssuedCertificate;
 }): Promise<{ issuedCertificate: IssuedCertificate }> {
   const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
@@ -1242,24 +1437,42 @@ export async function adminUpdateCertificateTemplate(
 }
 
 export async function fetchStoredCertificatePdfBlob(
-  certificateId: string
+  certificateId: string,
+  fallbackDownloadUrl?: string,
+  options?: { disposition?: "inline" | "attachment" }
 ): Promise<Blob | null> {
+  const disposition = options?.disposition === "inline" ? "inline" : "attachment";
   try {
     const headers = await getServerAuthHeaders();
     const res = await apiFetch(
-      `/api/certificates/issued/${encodeURIComponent(certificateId)}/pdf`,
+      `/api/certificates/issued/${encodeURIComponent(certificateId)}/pdf?disposition=${disposition}`,
       {
         headers,
         credentials: "include",
       }
     );
-    if (!res.ok) return null;
-    const contentType = res.headers.get("content-type") || "";
-    if (!contentType.includes("pdf")) return null;
-    return await res.blob();
+    if (res.ok) {
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("pdf")) {
+        return await res.blob();
+      }
+    }
   } catch {
-    return null;
+    // Fall through to remote stored URL if provided
   }
+
+  if (fallbackDownloadUrl && /^https?:\/\//i.test(fallbackDownloadUrl)) {
+    try {
+      const remoteRes = await fetch(fallbackDownloadUrl, { mode: "cors", cache: "no-store" });
+      if (remoteRes.ok) {
+        const blob = await remoteRes.blob();
+        if (blob.size > 16) return blob;
+      }
+    } catch {
+      // Ignore
+    }
+  }
+  return null;
 }
 
 export async function verifyPublicCertificate(

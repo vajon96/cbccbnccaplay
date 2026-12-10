@@ -38,7 +38,6 @@ import type {
 } from "../../types/certificate";
 import {
   printCertificateElement,
-  renderCertificateElementToPdf,
   triggerBlobDownload,
 } from "../../utils/certificatePdf";
 import { CertificateRenderer } from "./CertificateRenderer";
@@ -86,6 +85,10 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
 
   // Preview / PDF / Print Modal
   const [viewingIssued, setViewingIssued] = useState<IssuedCertificate | null>(null);
+  const [pdfPreviewUrl, setPdfPreviewUrl] = useState<string | null>(null);
+  const [pdfPreviewLoading, setPdfPreviewLoading] = useState(false);
+  const [pdfPreviewError, setPdfPreviewError] = useState<string | null>(null);
+  const [pdfPreviewMode, setPdfPreviewMode] = useState<"pdf" | "sheet">("pdf");
   const [downloadingCertId, setDownloadingCertId] = useState<string | null>(null);
   const modalPreviewRef = useRef<HTMLDivElement>(null);
   const hiddenExportRef = useRef<HTMLDivElement>(null);
@@ -118,6 +121,14 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    return () => {
+      if (pdfPreviewUrl) {
+        URL.revokeObjectURL(pdfPreviewUrl);
+      }
+    };
+  }, [pdfPreviewUrl]);
 
   const handleSaveOrSubmit = async (targetStatus: "Draft" | "Pending") => {
     setSubmitting(true);
@@ -170,36 +181,79 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
+  const closeViewingModal = () => {
+    if (pdfPreviewUrl) {
+      URL.revokeObjectURL(pdfPreviewUrl);
+    }
+    setPdfPreviewUrl(null);
+    setPdfPreviewError(null);
+    setPdfPreviewLoading(false);
+    setViewingIssued(null);
+  };
+
+  const handleOpenViewCertificate = async (cert: IssuedCertificate) => {
+    if (pdfPreviewUrl) {
+      URL.revokeObjectURL(pdfPreviewUrl);
+      setPdfPreviewUrl(null);
+    }
+    setViewingIssued(cert);
+    setPdfPreviewError(null);
+    setPdfPreviewMode("pdf");
+    if (cert.status !== "Issued") {
+      setPdfPreviewMode("sheet");
+      setPdfPreviewError("Inline stored PDF preview is restricted to currently valid Issued certificates.");
+      return;
+    }
+    setPdfPreviewLoading(true);
+    try {
+      const blob = await fetchStoredCertificatePdfBlob(
+        cert.certificateId,
+        cert.pdfDownloadUrl || cert.pdfStorageUrl,
+        { disposition: "inline" }
+      );
+      if (!blob) {
+        setPdfPreviewMode("sheet");
+        setPdfPreviewError("Canonical stored PDF is not available yet; showing official sheet view.");
+        return;
+      }
+      const nextObjectUrl = URL.createObjectURL(blob);
+      setPdfPreviewUrl(nextObjectUrl);
+    } catch {
+      setPdfPreviewMode("sheet");
+      setPdfPreviewError("Unable to load stored PDF preview; showing official sheet view.");
+    } finally {
+      setPdfPreviewLoading(false);
+    }
+  };
+
   const handleDownloadIssuedPdf = async (cert: IssuedCertificate) => {
+    if (cert.status !== "Issued") {
+      setFeedback({
+        type: "error",
+        text: "PDF download is only available for currently valid, issued certificates.",
+      });
+      return;
+    }
     setDownloadingCertId(cert.certificateId);
     setFeedback(null);
     try {
-      // 1. Prefer canonical stored server PDF
-      const serverBlob = await fetchStoredCertificatePdfBlob(cert.certificateId);
-      if (serverBlob) {
-        triggerBlobDownload(serverBlob, cert.pdfFileName || `${cert.serialNumber}.pdf`);
-        setDownloadingCertId(null);
-        return;
-      }
-
-      // 2. Fallback: deterministic client PDF strictly from frozen certificateDataSnapshot
-      setExportTargetCert(cert);
-      await new Promise((r) => setTimeout(r, 220));
-      if (!hiddenExportRef.current) {
-        throw new Error("Certificate renderer is not ready.");
-      }
-      const { pdf, safeFileName } = await renderCertificateElementToPdf(
-        hiddenExportRef.current,
-        cert.pdfFileName || `${cert.serialNumber}.pdf`
+      const serverBlob = await fetchStoredCertificatePdfBlob(
+        cert.certificateId,
+        cert.pdfDownloadUrl || cert.pdfStorageUrl,
+        { disposition: "attachment" }
       );
-      pdf.save(safeFileName);
+      if (!serverBlob) {
+        throw new Error(
+          "Stored canonical PDF is not yet available for this certificate. Please contact the BNCC administration."
+        );
+      }
+      triggerBlobDownload(serverBlob, cert.pdfFileName || `${cert.serialNumber}.pdf`);
     } catch (err: any) {
       setFeedback({
         type: "error",
         text: err?.message || "Unable to download certificate PDF right now.",
       });
     } finally {
-      setExportTargetCert(null);
       setDownloadingCertId(null);
     }
   };
@@ -680,7 +734,7 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-extrabold text-[#002147]">
-                        {cert.certificateType}
+                        {cert.certificateDataSnapshot?.certificateTitle || cert.certificateType}
                       </span>
                       <span
                         className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold uppercase ${
@@ -689,7 +743,7 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
                             : "bg-emerald-50 text-emerald-800 border-emerald-300"
                         }`}
                       >
-                        {isRevoked ? "REVOKED" : "ISSUED • VALID"}
+                        {isRevoked ? "REVOKED" : "ISSUED • APPROVED"}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-mono font-bold">
                         Rev {cert.revisionNumber || 1}
@@ -698,13 +752,19 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
                       <span>
+                        Certificate ID:{" "}
+                        <strong className="font-mono text-slate-900">
+                          {cert.certificateId}
+                        </strong>
+                      </span>
+                      <span>
                         Serial:{" "}
                         <strong className="font-mono text-slate-900">
                           {cert.serialNumber}
                         </strong>
                       </span>
                       <span>
-                        Rank on Certificate:{" "}
+                        Rank:{" "}
                         <strong className="text-slate-900">
                           {cert.certificateDataSnapshot.cadetRank}
                         </strong>
@@ -725,7 +785,7 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => setViewingIssued(cert)}
+                      onClick={() => void handleOpenViewCertificate(cert)}
                       className="px-3 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-800 flex items-center gap-1.5 cursor-pointer"
                     >
                       <Eye size={14} />
@@ -733,8 +793,13 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
                     </button>
                     <button
                       type="button"
-                      disabled={downloadingCertId === cert.certificateId}
+                      disabled={isRevoked || downloadingCertId === cert.certificateId}
                       onClick={() => void handleDownloadIssuedPdf(cert)}
+                      title={
+                        isRevoked
+                          ? "Download disabled for revoked certificates"
+                          : "Download official stored PDF"
+                      }
                       className="px-3.5 py-2 rounded-xl bg-[#002147] hover:bg-[#001836] text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                     >
                       {downloadingCertId === cert.certificateId ? (
@@ -876,24 +941,46 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
         </div>
       )}
 
-      {/* VIEW ISSUED CERTIFICATE MODAL */}
+      {/* VIEW ISSUED CERTIFICATE MODAL (Stored Canonical PDF + Official Sheet Toggle) */}
       {viewingIssued && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6">
           <div className="bg-white rounded-2xl border border-slate-300 max-w-6xl w-full max-h-[95vh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-5 py-3.5 bg-[#002147] text-white flex flex-wrap items-center justify-between gap-3">
               <div>
                 <p className="text-sm font-extrabold">
-                  {viewingIssued.certificateType} · {viewingIssued.serialNumber}
+                  {viewingIssued.certificateDataSnapshot?.certificateTitle || viewingIssued.certificateType} · {viewingIssued.serialNumber}
                 </p>
                 <p className="text-[11px] text-slate-300">
-                  Official Snapshot Locked at Issuance ({viewingIssued.issueDate})
+                  ID: {viewingIssued.certificateId} · Status: {viewingIssued.status} · Issued: {viewingIssued.issueDate}
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex rounded-lg bg-white/10 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    disabled={!pdfPreviewUrl}
+                    onClick={() => setPdfPreviewMode("pdf")}
+                    className={`px-2.5 py-1 rounded-md cursor-pointer disabled:opacity-40 ${
+                      pdfPreviewMode === "pdf" ? "bg-[#C5A059] text-[#002147]" : "text-white"
+                    }`}
+                  >
+                    Stored PDF
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPdfPreviewMode("sheet")}
+                    className={`px-2.5 py-1 rounded-md cursor-pointer ${
+                      pdfPreviewMode === "sheet" ? "bg-[#C5A059] text-[#002147]" : "text-white"
+                    }`}
+                  >
+                    Sheet View
+                  </button>
+                </div>
                 <button
                   type="button"
+                  disabled={viewingIssued.status !== "Issued" || downloadingCertId === viewingIssued.certificateId}
                   onClick={() => void handleDownloadIssuedPdf(viewingIssued)}
-                  className="px-3.5 py-1.5 rounded-lg bg-[#C5A059] text-[#002147] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-lg bg-[#C5A059] text-[#002147] text-xs font-extrabold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
                 >
                   <Download size={14} />
                   <span>Download PDF</span>
@@ -906,6 +993,8 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
                         modalPreviewRef.current,
                         viewingIssued.serialNumber
                       );
+                    } else {
+                      void handlePrintIssued(viewingIssued);
                     }
                   }}
                   className="px-3.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
@@ -915,7 +1004,7 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setViewingIssued(null)}
+                  onClick={closeViewingModal}
                   className="p-1.5 rounded-lg hover:bg-white/15 text-slate-300 hover:text-white cursor-pointer"
                 >
                   <XCircle size={18} />
@@ -923,17 +1012,36 @@ export const CadetCertificatePortal: React.FC<CadetCertificatePortalProps> = ({
               </div>
             </div>
 
-            <div className="flex-1 overflow-auto p-4 sm:p-6 bg-slate-200 flex items-center justify-center">
-              <div className="shadow-2xl overflow-x-auto max-w-full">
-                <CertificateRenderer
-                  ref={modalPreviewRef}
-                  draft={viewingIssued.certificateDataSnapshot}
-                  template={template}
-                  certificateId={viewingIssued.certificateId}
-                  isRevoked={viewingIssued.status === "Revoked"}
-                  scale={0.78}
-                />
+            {pdfPreviewError && (
+              <div className="px-5 py-2 bg-amber-50 border-b border-amber-200 text-amber-900 text-xs font-semibold">
+                {pdfPreviewError}
               </div>
+            )}
+
+            <div className="flex-1 overflow-auto p-4 sm:p-6 bg-slate-200 flex items-center justify-center min-h-[65vh]">
+              {pdfPreviewLoading ? (
+                <div className="flex items-center gap-2.5 text-slate-700 text-xs font-bold">
+                  <Loader2 size={18} className="animate-spin text-[#002147]" />
+                  <span>Loading stored official PDF...</span>
+                </div>
+              ) : pdfPreviewMode === "pdf" && pdfPreviewUrl ? (
+                <iframe
+                  src={pdfPreviewUrl}
+                  title={`Stored PDF ${viewingIssued.serialNumber}`}
+                  className="w-full h-[74vh] rounded-xl border border-slate-300 bg-white shadow-xl"
+                />
+              ) : (
+                <div className="shadow-2xl overflow-x-auto max-w-full">
+                  <CertificateRenderer
+                    ref={modalPreviewRef}
+                    draft={viewingIssued.certificateDataSnapshot}
+                    template={template}
+                    certificateId={viewingIssued.certificateId}
+                    isRevoked={viewingIssued.status === "Revoked"}
+                    scale={0.78}
+                  />
+                </div>
+              )}
             </div>
           </div>
         </div>

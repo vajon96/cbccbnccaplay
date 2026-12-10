@@ -358,6 +358,82 @@ export async function linkCadetAccountToHistoricalRecord(params: {
   return data;
 }
 
+export async function syncCadetProfileWithCentralDatabase(params: {
+  userId: string;
+  recordId: string;
+  confirmSync: boolean;
+  allowReassign?: boolean;
+  adminRemarks?: string;
+}) {
+  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
+  const res = await apiFetch("/api/admin/cadet-linking/sync", {
+    method: "POST",
+    headers,
+    credentials: "include",
+    body: JSON.stringify(params),
+  });
+  const data = await parseApiJson<{
+    success: boolean;
+    user: any;
+    userProfile: any;
+    cadetProfile: any;
+    historicalRecord: CentralCadetRecord;
+    publicVerification: any;
+    profileLink: any;
+  }>(res, "Failed to synchronize cadet profile with Central Cadet Database.");
+
+  if (hasLiveFirebaseUser()) {
+    try {
+      const batch = writeBatch(db);
+      if (data.user?.uid) {
+        batch.set(doc(db, "users", data.user.uid), cleanFirestoreData(data.user), { merge: true });
+      }
+      if (data.userProfile?.uid) {
+        batch.set(doc(db, "user_profiles", data.userProfile.uid), cleanFirestoreData(data.userProfile), { merge: true });
+      }
+      if (data.cadetProfile?.userId) {
+        batch.set(doc(db, "cadet_profiles", data.cadetProfile.userId), cleanFirestoreData(data.cadetProfile), { merge: true });
+      }
+      if (data.historicalRecord?.internalRecordId) {
+        batch.set(
+          doc(db, "central_cadet_records", data.historicalRecord.internalRecordId),
+          cleanFirestoreData(data.historicalRecord),
+          { merge: true }
+        );
+      }
+      if (data.profileLink?.id) {
+        batch.set(
+          doc(db, "cadet_profile_links", data.profileLink.id),
+          cleanFirestoreData(data.profileLink),
+          { merge: true }
+        );
+      }
+      if (data.publicVerification?.cadetNumber) {
+        batch.set(
+          doc(db, "public_cadet_verifications", sanitizeDocKey(data.publicVerification.cadetNumber)),
+          cleanFirestoreData(data.publicVerification),
+          { merge: true }
+        );
+      }
+      const notifId = makeId("ntf");
+      batch.set(doc(db, "notifications", notifId), {
+        id: notifId,
+        ownerUid: params.userId,
+        targetId: params.userId,
+        title: "Cadet Profile Synchronized",
+        message: `Your profile has been synchronized with Central BNCC Cadet Record ${data.historicalRecord.cadetNumber}.`,
+        type: "Announcement",
+        timestamp: Timestamp.now(),
+      });
+      await batch.commit();
+    } catch {
+      // Non-blocking Firestore mirror
+    }
+  }
+
+  return data;
+}
+
 export async function unlinkCadetAccount(params: {
   userId: string;
   recordId?: string;

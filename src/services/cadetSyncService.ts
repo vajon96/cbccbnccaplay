@@ -7,6 +7,7 @@ import {
   getDocFromServer,
   getDocs,
   reportFirestoreListenerError,
+  verifyFirestoreConfigReachable,
 } from "../firebase";
 import { apiFetch, isJsonResponse } from "../lib/api";
 import { getServerAuthHeaders, getSession } from "../lib/auth";
@@ -51,6 +52,17 @@ export async function checkFirestoreConnection(): Promise<{
     };
   }
   const started = Date.now();
+  const probe = await verifyFirestoreConfigReachable();
+  if (probe !== "valid") {
+    return {
+      connected: false,
+      latencyMs: Date.now() - started,
+      message:
+        probe === "invalid_config"
+          ? "Invalid Firebase configuration — check firebase-applet-config.json."
+          : "Firestore unreachable / offline — local JSON store remains active.",
+    };
+  }
   try {
     await getDocFromServer(doc(db, "test", "connection"));
     return {

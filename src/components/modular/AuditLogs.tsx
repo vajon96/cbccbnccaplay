@@ -18,6 +18,10 @@ import {
 } from "../../services/cadetLocalStore";
 import { fetchSectorLogsFromBackend } from "../../services/cadetSyncService";
 import { CadetSectorLogEntry, SectorLogCategory } from "../../types/cadetSync";
+import { apiFetch, isJsonResponse } from "../../lib/api";
+import { getServerAuthHeaders } from "../../lib/auth";
+
+export type ExtendedLogCategory = SectorLogCategory | "CERT_QR_PDF" | "CADET_DB_SYNC";
 
 export interface AuditLogInput {
   id: string;
@@ -25,17 +29,36 @@ export interface AuditLogInput {
   details: string;
   timestamp: string;
   actorName: string;
+  adminId?: string;
   severity: "info" | "warning" | "error";
-  source?: "local_store" | "firestore" | "express_sync";
-  category?: SectorLogCategory;
+  source?: "local_store" | "firestore" | "express_sync" | "activity_api";
+  category?: ExtendedLogCategory;
   cadetId?: string;
+  candidateId?: string;
   cadetNumber?: string;
   cadetName?: string;
 }
 
-function inferCategory(log: AuditLogInput): SectorLogCategory {
+function inferCategory(log: AuditLogInput): ExtendedLogCategory {
   if (log.category) return log.category;
   const t = String(log.type || "").toUpperCase();
+  if (
+    t.includes("CERTIFICATE") ||
+    t.includes("PDF") ||
+    t.includes("QR_CODE") ||
+    t.includes("PHOTO_LOADING")
+  ) {
+    return "CERT_QR_PDF";
+  }
+  if (
+    t.includes("CADET_PROFILE_SYNCHRONIZED") ||
+    t.includes("CADET_ACCOUNT_LINKED") ||
+    t.includes("CADET_ACCOUNT_UNLINKED") ||
+    t.includes("CADET_DATABASE") ||
+    t.includes("ADMIN_DATA_UPDATED")
+  ) {
+    return "CADET_DB_SYNC";
+  }
   if (t.includes("SYNC")) return "SYNC_EVENT";
   if (t.includes("EXPORT") || t.includes("IMPORT")) return "EXPORT_IMPORT";
   if (t.includes("VERIFY") || t.includes("VERIFICATION")) return "VERIFICATION_CHECK";
@@ -47,9 +70,10 @@ function inferCategory(log: AuditLogInput): SectorLogCategory {
 
 export function AuditLogs({ logs }: { logs: AuditLogInput[] }) {
   const [sectorLogs, setSectorLogs] = useState<CadetSectorLogEntry[]>([]);
+  const [activityApiLogs, setActivityApiLogs] = useState<AuditLogInput[]>([]);
   const [loadingSector, setLoadingSector] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
-  const [categoryFilter, setCategoryFilter] = useState<"ALL" | SectorLogCategory>("ALL");
+  const [categoryFilter, setCategoryFilter] = useState<"ALL" | ExtendedLogCategory>("ALL");
   const [localSnapshotCount, setLocalSnapshotCount] = useState<number>(0);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [resolvedCadetHint, setResolvedCadetHint] = useState<string | null>(null);
@@ -57,9 +81,13 @@ export function AuditLogs({ logs }: { logs: AuditLogInput[] }) {
   const loadIndependentLogs = async () => {
     setLoadingSector(true);
     try {
-      const [backendLogs, store] = await Promise.all([
+      const headers = await getServerAuthHeaders().catch(() => ({}));
+      const [backendLogs, store, actData] = await Promise.all([
         fetchSectorLogsFromBackend(),
         loadLocalCadetStore(false),
+        apiFetch("/api/admin/activity-logs", { headers, credentials: "include" })
+          .then(async (r) => (r.ok && isJsonResponse(r) ? await r.json() : null))
+          .catch(() => null),
       ]);
       const clientLogs = getLocalClientSectorLogs();
       const map = new Map<string, CadetSectorLogEntry>();
@@ -71,6 +99,29 @@ export function AuditLogs({ logs }: { logs: AuditLogInput[] }) {
           String(b.timestamp || "").localeCompare(String(a.timestamp || ""))
         )
       );
+      const mappedAct: AuditLogInput[] = Array.isArray(actData?.logs)
+        ? actData.logs.map((entry: any) => {
+            const actionStr = String(entry.action || "ADMIN_ACTION");
+            const isErr =
+              actionStr.includes("FAILURE") ||
+              actionStr.includes("ERROR") ||
+              actionStr.includes("REVOKED");
+            const isWarn = actionStr.includes("UNLINK");
+            return {
+              id: `${entry.id}_${actionStr}`,
+              type: actionStr,
+              details: String(entry.details || ""),
+              timestamp: String(entry.timestamp || ""),
+              actorName: String(entry.actorName || "Administrator"),
+              adminId: String(entry.adminId || "system"),
+              severity: isErr ? "error" : isWarn ? "warning" : "info",
+              source: "activity_api",
+              candidateId: String(entry.candidateId || entry.cadetNumber || "—"),
+              cadetNumber: String(entry.cadetNumber || ""),
+            };
+          })
+        : [];
+      setActivityApiLogs(mappedAct);
       setLocalSnapshotCount(store.records.length);
       setLastSyncedAt(store.metadata.lastSyncedAt);
     } finally {
@@ -101,20 +152,30 @@ export function AuditLogs({ logs }: { logs: AuditLogInput[] }) {
 
   const mergedLogs = useMemo(() => {
     const byId = new Map<string, AuditLogInput>();
-    for (const s of sectorLogs) {
-      byId.set(s.id, {
-        id: s.id,
-        type: s.type,
-        details: s.details,
-        timestamp: s.timestamp,
-        actorName: s.actorName || s.actorUid || "System",
-        severity: s.severity,
-        source: s.source,
-        category: s.category,
-        cadetId: s.cadetId,
-        cadetNumber: s.cadetNumber,
-        cadetName: s.cadetName,
+    for (const act of activityApiLogs) {
+      byId.set(act.id, {
+        ...act,
+        category: inferCategory(act),
       });
+    }
+    for (const s of sectorLogs) {
+      if (!byId.has(s.id)) {
+        byId.set(s.id, {
+          id: s.id,
+          type: s.type,
+          details: s.details,
+          timestamp: s.timestamp,
+          actorName: s.actorName || s.actorUid || "System",
+          adminId: s.actorUid,
+          severity: s.severity,
+          source: s.source,
+          category: s.category,
+          cadetId: s.cadetId,
+          candidateId: s.cadetId || s.cadetNumber,
+          cadetNumber: s.cadetNumber,
+          cadetName: s.cadetName,
+        });
+      }
     }
     for (const f of logs) {
       if (!f?.id) continue;
@@ -129,7 +190,7 @@ export function AuditLogs({ logs }: { logs: AuditLogInput[] }) {
     return Array.from(byId.values()).sort((a, b) =>
       String(b.timestamp || "").localeCompare(String(a.timestamp || ""))
     );
-  }, [logs, sectorLogs]);
+  }, [activityApiLogs, logs, sectorLogs]);
 
   const filteredLogs = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -137,7 +198,7 @@ export function AuditLogs({ logs }: { logs: AuditLogInput[] }) {
       const cat = inferCategory(log);
       if (categoryFilter !== "ALL" && cat !== categoryFilter) return false;
       if (!q) return true;
-      const blob = `${log.type} ${log.details} ${log.actorName} ${log.cadetNumber || ""} ${log.cadetName || ""} ${log.cadetId || ""}`.toLowerCase();
+      const blob = `${log.type} ${log.details} ${log.actorName} ${log.adminId || ""} ${log.cadetNumber || ""} ${log.cadetName || ""} ${log.cadetId || ""} ${log.candidateId || ""}`.toLowerCase();
       return blob.includes(q);
     });
   }, [mergedLogs, categoryFilter, searchQuery]);
@@ -234,6 +295,8 @@ export function AuditLogs({ logs }: { logs: AuditLogInput[] }) {
             className="px-3 py-2 rounded-xl bg-[#061830] border border-white/15 text-xs text-slate-200 outline-none focus:border-[#C5A059]"
           >
             <option value="ALL">All Categories ({mergedLogs.length})</option>
+            <option value="CERT_QR_PDF">Certificates, QR &amp; PDF Events</option>
+            <option value="CADET_DB_SYNC">Cadet DB Link, Unlink &amp; Sync Events</option>
             <option value="CADET_IDENTIFY">Cadet Identify Lookups</option>
             <option value="VERIFICATION_CHECK">Verification Checks</option>
             <option value="SYNC_EVENT">Synchronization Events</option>
@@ -274,7 +337,9 @@ export function AuditLogs({ logs }: { logs: AuditLogInput[] }) {
                         {log.type}
                       </span>
                       <span className="px-2 py-0.5 rounded bg-black/30 text-[9px] font-mono text-slate-300 border border-white/10">
-                        {log.source === "firestore"
+                        {log.source === "activity_api"
+                          ? "Admin Activity"
+                          : log.source === "firestore"
                           ? "Firestore"
                           : log.source === "express_sync"
                           ? "Local Sync Audit"
@@ -291,10 +356,16 @@ export function AuditLogs({ logs }: { logs: AuditLogInput[] }) {
                   <p className="text-xs font-bold text-white leading-relaxed break-words">
                     {log.details}
                   </p>
-                  <div className="flex flex-wrap items-center gap-3 pt-1 opacity-75 text-[10px] font-bold">
+                  <div className="flex flex-wrap items-center gap-3 pt-1 opacity-85 text-[10px] font-bold">
                     <span className="inline-flex items-center gap-1">
-                      <User size={10} /> Performed by: {log.actorName}
+                      <User size={10} /> Admin: {log.actorName}
+                      {log.adminId ? ` (${log.adminId})` : ""}
                     </span>
+                    {(log.candidateId || log.cadetId) && (
+                      <span className="font-mono text-sky-300">
+                        Candidate ID: {log.candidateId || log.cadetId}
+                      </span>
+                    )}
                     {log.cadetNumber && (
                       <span className="font-mono text-[#C5A059]">
                         Cadet No: {log.cadetNumber}

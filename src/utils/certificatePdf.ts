@@ -6,80 +6,193 @@ import { handleHtml2CanvasClone } from "../lib/pdfUtils";
 const TRANSPARENT_PIXEL =
   "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 
-const PHOTO_FALLBACK_SVG =
-  "data:image/svg+xml;charset=utf-8," +
-  encodeURIComponent(
-    `<svg xmlns="http://www.w3.org/2000/svg" width="138" height="168" viewBox="0 0 138 168"><rect width="138" height="168" fill="#E2E8F0"/><text x="69" y="84" text-anchor="middle" font-family="sans-serif" font-size="10" font-weight="700" fill="#475569">CADET PHOTO</text></svg>`
-  );
+export class CandidatePhotoLoadError extends Error {
+  public readonly sourceUrl: string;
+  constructor(message: string, sourceUrl: string) {
+    super(message);
+    this.name = "CandidatePhotoLoadError";
+    this.sourceUrl = sourceUrl;
+  }
+}
 
 interface InlineResult {
   img: HTMLImageElement;
   originalSrc: string;
   inlined: boolean;
+  role: string;
+  error?: string;
   restore: () => void;
 }
 
-async function waitForImageReady(img: HTMLImageElement, timeoutMs = 1800) {
-  if (img.complete) return;
-  await new Promise<void>((resolve) => {
-    const t = setTimeout(() => resolve(), timeoutMs);
+async function waitForImageReady(img: HTMLImageElement, timeoutMs = 4500): Promise<boolean> {
+  if (img.complete && img.naturalWidth > 0) return true;
+  if (img.complete && img.naturalWidth === 0) return false;
+  return new Promise<boolean>((resolve) => {
+    const t = setTimeout(() => resolve(img.complete && img.naturalWidth > 0), timeoutMs);
     img.onload = () => {
       clearTimeout(t);
-      resolve();
+      resolve(img.naturalWidth > 0);
     };
     img.onerror = () => {
       clearTimeout(t);
-      resolve();
+      resolve(false);
     };
   });
 }
 
-async function inlineImageElementAsDataUrl(img: HTMLImageElement): Promise<InlineResult> {
-  const originalSrc = img.getAttribute("src") || "";
-  if (!originalSrc || originalSrc.startsWith("data:")) {
-    return { img, originalSrc, inlined: true, restore: () => {} };
+async function normalizeBlobToPngDataUrl(blob: Blob): Promise<string> {
+  if (!blob || blob.size === 0) {
+    throw new Error("EMPTY_IMAGE_BLOB");
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    const loaded = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => resolve(false), 6000);
+      img.onload = () => {
+        clearTimeout(timer);
+        resolve(img.naturalWidth > 0 && img.naturalHeight > 0);
+      };
+      img.onerror = () => {
+        clearTimeout(timer);
+        resolve(false);
+      };
+      img.src = objectUrl;
+    });
+
+    if (!loaded) {
+      throw new Error("IMAGE_DECODE_FAILED");
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, img.naturalWidth || 400);
+    canvas.height = Math.max(1, img.naturalHeight || 480);
+    const ctx = canvas.getContext("2d");
+    if (!ctx) {
+      throw new Error("CANVAS_CONTEXT_UNAVAILABLE");
+    }
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const pngDataUrl = canvas.toDataURL("image/png");
+    if (!pngDataUrl || !pngDataUrl.startsWith("data:image/png")) {
+      throw new Error("PNG_SERIALIZATION_FAILED");
+    }
+    return pngDataUrl;
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export async function resolveImageToSafePngDataUrl(rawUrl: string): Promise<string> {
+  const src = String(rawUrl || "").trim();
+  if (!src) {
+    throw new CandidatePhotoLoadError("Candidate photo URL is empty.", src);
+  }
+
+  if (src.startsWith("data:image/")) {
+    const resp = await fetch(src);
+    if (!resp.ok) {
+      throw new CandidatePhotoLoadError("Unable to decode embedded candidate photo data URL.", src);
+    }
+    const blob = await resp.blob();
+    return normalizeBlobToPngDataUrl(blob);
   }
 
   const isSameOrigin = (() => {
     try {
-      const resolved = new URL(originalSrc, window.location.href);
+      const resolved = new URL(src, window.location.href);
       return resolved.origin === window.location.origin;
     } catch {
       return false;
     }
   })();
 
+  // Attempt 1: Direct fetch (same-origin with credentials or CORS for public storage URLs)
   try {
-    const response = await fetch(originalSrc, {
+    const response = await fetch(src, {
       mode: isSameOrigin ? "same-origin" : "cors",
       credentials: isSameOrigin ? "include" : "omit",
+      cache: "no-store",
     });
-    if (!response.ok) {
-      return { img, originalSrc, inlined: false, restore: () => {} };
+    if (response.ok) {
+      const blob = await response.blob();
+      if (blob.type.startsWith("image/") || blob.size > 0) {
+        return await normalizeBlobToPngDataUrl(blob);
+      }
     }
-    const blob = await response.blob();
-    const dataUrl = await new Promise<string>((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () =>
-        resolve(typeof reader.result === "string" ? reader.result : "");
-      reader.onerror = () => resolve("");
-      reader.readAsDataURL(blob);
+  } catch {
+    // Fall through to authenticated server image proxy for cross-origin URLs
+  }
+
+  // Attempt 2: Server-side authenticated SSRF-protected image proxy
+  if (!isSameOrigin && /^https?:\/\//i.test(src)) {
+    const proxyUrl = `/api/media/image-proxy?url=${encodeURIComponent(src)}`;
+    const proxyResp = await fetch(proxyUrl, {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store",
     });
-    if (!dataUrl) {
-      return { img, originalSrc, inlined: false, restore: () => {} };
+    if (!proxyResp.ok) {
+      const errJson = (await proxyResp.json().catch(() => null)) as { error?: string } | null;
+      throw new CandidatePhotoLoadError(
+        errJson?.error || `Failed to load candidate photo via secure proxy (HTTP ${proxyResp.status}).`,
+        src
+      );
     }
-    img.setAttribute("src", dataUrl);
-    await waitForImageReady(img, 1500);
+    const proxyBlob = await proxyResp.blob();
+    return normalizeBlobToPngDataUrl(proxyBlob);
+  }
+
+  throw new CandidatePhotoLoadError(
+    "Candidate photo could not be fetched cleanly due to network, permissions, or CORS restrictions.",
+    src
+  );
+}
+
+async function inlineImageElementAsDataUrl(img: HTMLImageElement): Promise<InlineResult> {
+  const originalSrc = img.getAttribute("src") || "";
+  const role = img.getAttribute("data-cert-role") || "";
+
+  if (!originalSrc) {
+    return { img, originalSrc, inlined: true, role, restore: () => {} };
+  }
+
+  try {
+    const cleanPngDataUrl = await resolveImageToSafePngDataUrl(originalSrc);
+    img.setAttribute("src", cleanPngDataUrl);
+    const decoded = await waitForImageReady(img, 3000);
+    if (!decoded) {
+      return {
+        img,
+        originalSrc,
+        inlined: false,
+        role,
+        error: "Image failed to decode after conversion.",
+        restore: () => {
+          img.setAttribute("src", originalSrc);
+        },
+      };
+    }
     return {
       img,
       originalSrc,
       inlined: true,
+      role,
       restore: () => {
         img.setAttribute("src", originalSrc);
       },
     };
-  } catch {
-    return { img, originalSrc, inlined: false, restore: () => {} };
+  } catch (err: any) {
+    return {
+      img,
+      originalSrc,
+      inlined: false,
+      role,
+      error: err?.message || "Failed to load image for PDF rendering.",
+      restore: () => {
+        img.setAttribute("src", originalSrc);
+      },
+    };
   }
 }
 
@@ -94,8 +207,26 @@ async function captureElementAsPngDataUrl(element: HTMLElement): Promise<string>
 
   const images = Array.from(element.querySelectorAll("img"));
   const inlineResults = await Promise.all(images.map((img) => inlineImageElementAsDataUrl(img)));
-  await Promise.all(images.map((img) => waitForImageReady(img, 2000)));
+  await Promise.all(images.map((img) => waitForImageReady(img, 3000)));
   await new Promise((r) => setTimeout(r, 140));
+
+  const failedCandidatePhoto = inlineResults.find(
+    (r) =>
+      !r.inlined &&
+      r.originalSrc &&
+      (r.role === "cadet-photo" ||
+        (r.img.getAttribute("alt") || "").toLowerCase().includes("cadet"))
+  );
+  if (failedCandidatePhoto) {
+    for (const res of inlineResults) {
+      res.restore();
+    }
+    throw new CandidatePhotoLoadError(
+      failedCandidatePhoto.error ||
+        "Candidate photo failed to load cleanly for PDF generation. Retry loading the photo before finalizing.",
+      failedCandidatePhoto.originalSrc
+    );
+  }
 
   const allInlined = inlineResults.every((r) => r.inlined);
 
@@ -113,7 +244,7 @@ async function captureElementAsPngDataUrl(element: HTMLElement): Promise<string>
         });
         if (png && png.length > 1000) return png;
       } catch {
-        // Fall through to html2canvas
+        // Fall through to html2canvas with fully inlined clean PNGs
       }
     }
 
@@ -128,19 +259,12 @@ async function captureElementAsPngDataUrl(element: HTMLElement): Promise<string>
       const dataUrl = canvas.toDataURL("image/png");
       if (dataUrl && dataUrl.length > 1000) return dataUrl;
     } catch {
-      // Strip any untrusted/CORS-blocked external images so canvas is never tainted
+      // Fall through to strip only non-candidate decorative images if any failed
     }
 
-    // Safe fallback pass: neutralize non-inlined external images and re-render
     for (const res of inlineResults) {
       if (!res.inlined) {
-        const alt = (res.img.getAttribute("alt") || "").toLowerCase();
-        res.img.setAttribute(
-          "src",
-          alt.includes("photo") || alt.includes("cadet")
-            ? PHOTO_FALLBACK_SVG
-            : TRANSPARENT_PIXEL
-        );
+        res.img.setAttribute("src", TRANSPARENT_PIXEL);
       }
     }
     await new Promise((r) => setTimeout(r, 80));
@@ -165,7 +289,7 @@ async function captureElementAsPngDataUrl(element: HTMLElement): Promise<string>
 export async function renderCertificateElementToPdf(
   element: HTMLElement,
   fileName: string
-): Promise<{ pdf: jsPDF; pdfDataUri: string; safeFileName: string }> {
+): Promise<{ pdf: jsPDF; pdfDataUri: string; pdfBlob: Blob; safeFileName: string }> {
   if (!element) {
     throw new Error("Certificate element is not ready for PDF generation.");
   }
@@ -183,7 +307,8 @@ export async function renderCertificateElementToPdf(
 
   const safeFileName = fileName.endsWith(".pdf") ? fileName : `${fileName}.pdf`;
   const pdfDataUri = pdf.output("datauristring");
-  return { pdf, pdfDataUri, safeFileName };
+  const pdfBlob = pdf.output("blob");
+  return { pdf, pdfDataUri, pdfBlob, safeFileName };
 }
 
 export function triggerBlobDownload(blob: Blob, fileName: string) {

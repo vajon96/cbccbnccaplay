@@ -4895,6 +4895,416 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
     });
   });
 
+  // 4b-ii. Admin: Synchronize an existing Cadet Profile with Central Cadet Database (explicit confirmation required)
+  app.post("/api/admin/cadet-linking/sync", requireAuth(fullAdminRoles), (req, res) => {
+    if (!verifySameOriginMutation(req)) {
+      return res.status(403).json({ error: "Cross-origin request rejected" });
+    }
+    const actor = (req as any).serverUser;
+    const actorUid = actor.uid || actor.id;
+    const actorName = actor.name || actor.email || "Administrator";
+    const userId = safeCleanText(req.body?.userId || "", 128);
+    const recordId = safeCleanText(req.body?.recordId || "", 128);
+    const adminRemarks = safeCleanText(req.body?.adminRemarks || "", 1000);
+    const allowReassign = Boolean(req.body?.allowReassign);
+    const confirmSync = Boolean(req.body?.confirmSync);
+
+    if (!userId || !recordId) {
+      return res.status(400).json({ error: "Both userId and recordId are required for synchronization." });
+    }
+    if (!confirmSync) {
+      return res.status(400).json({ error: "Explicit Admin confirmation (confirmSync: true) is required before synchronizing Central Database data." });
+    }
+
+    const centralStore = readCentralStore();
+    const sysStore = readCadetSystemStore();
+    const uIdx = sysStore.users.findIndex((u: any) => u.uid === userId);
+    if (uIdx < 0) {
+      return res.status(404).json({ error: "Target user account not found." });
+    }
+    const recIdx = centralStore.records.findIndex(
+      (r) => r.internalRecordId === recordId || r.cadetNumber === recordId
+    );
+    if (recIdx < 0) {
+      return res.status(404).json({ error: "Central cadet record not found." });
+    }
+
+    const targetUser = sysStore.users[uIdx];
+    const record = centralStore.records[recIdx];
+    const nowIso = new Date().toISOString();
+
+    if (
+      record.claimStatus === "CLAIMED" &&
+      record.claimedByUserId &&
+      record.claimedByUserId !== userId
+    ) {
+      if (!allowReassign) {
+        return res.status(409).json({
+          error: `Cadet No. ${record.cadetNumber} is currently linked to another user (${record.claimedByPermanentUserId || record.claimedByUserId}). Confirm reassignment to synchronize this record.`,
+          requiresReassign: true,
+        });
+      }
+      const prevOwnerUid = record.claimedByUserId;
+      const prevOwnerIdx = sysStore.users.findIndex((u: any) => u.uid === prevOwnerUid);
+      if (prevOwnerIdx >= 0) {
+        sysStore.users[prevOwnerIdx] = {
+          ...sysStore.users[prevOwnerIdx],
+          linkingStatus: "Unlinked",
+          linkedHistoricalCadetId: null,
+          linkedCadetNumber: null,
+          cadetProfileId: "",
+          cadetNumber: "",
+          officialCadetNumber: "",
+          currentProfileCadetNumber: "",
+          cadetStatus: "Standard User",
+          role: ["super_admin", "admin", "moderator", "sub_admin"].includes(
+            String(sysStore.users[prevOwnerIdx].role)
+          )
+            ? sysStore.users[prevOwnerIdx].role
+            : "user",
+          linkingRemarks: `Reassigned Central record ${record.cadetNumber} during admin sync by ${actorName}.`,
+          updatedAt: nowIso,
+        };
+      }
+      sysStore.cadetProfiles = (sysStore.cadetProfiles || []).filter(
+        (cp: any) => cp.userId !== prevOwnerUid
+      );
+      centralStore.profileLinks = (centralStore.profileLinks || []).map((l) =>
+        l.userId === prevOwnerUid && l.cadetRecordId === record.internalRecordId && l.status === "ACTIVE"
+          ? {
+              ...l,
+              status: "REVOKED",
+              unlinkedAt: nowIso,
+              unlinkedBy: actorUid,
+              unlinkReason: `Reassigned during sync to ${targetUser.permanentUserId || userId}`,
+            }
+          : l
+      );
+    }
+
+    const userPreviousRecordIdx = centralStore.records.findIndex(
+      (r) => r.claimStatus === "CLAIMED" && r.claimedByUserId === userId && r.internalRecordId !== record.internalRecordId
+    );
+    if (userPreviousRecordIdx >= 0) {
+      if (!allowReassign) {
+        return res.status(409).json({
+          error: `User is already linked to Cadet No. ${centralStore.records[userPreviousRecordIdx].cadetNumber}. Confirm reassignment to switch Central records.`,
+          requiresReassign: true,
+        });
+      }
+      const prevRec = centralStore.records[userPreviousRecordIdx];
+      centralStore.records[userPreviousRecordIdx] = {
+        ...prevRec,
+        claimStatus: "UNCLAIMED",
+        claimedByUserId: null,
+        claimedByPermanentUserId: null,
+        linkedCadetProfileId: null,
+        claimedAt: null,
+        updatedAt: nowIso,
+      };
+      centralStore.profileLinks = (centralStore.profileLinks || []).map((l) =>
+        l.userId === userId && l.cadetRecordId === prevRec.internalRecordId && l.status === "ACTIVE"
+          ? {
+              ...l,
+              status: "REVOKED",
+              unlinkedAt: nowIso,
+              unlinkedBy: actorUid,
+              unlinkReason: `Replaced during Central DB sync with ${record.cadetNumber}`,
+            }
+          : l
+      );
+    }
+
+    const existingProfileIdx = (sysStore.cadetProfiles || []).findIndex((cp: any) => cp.userId === userId);
+    const prevProfile = existingProfileIdx >= 0 ? sysStore.cadetProfiles[existingProfileIdx] : null;
+    const pIdx = (sysStore.userProfiles || []).findIndex((p: any) => p.uid === userId);
+    const existingPersonal = pIdx >= 0 ? sysStore.userProfiles[pIdx] : null;
+
+    const permanentUserId = targetUser.permanentUserId || makePermanentUserId(userId);
+    const officialCadetNumber = String(record.officialCadetNumber || record.cadetNumber).trim();
+    const activeProfileNumber = String(record.linkedProfileCadetNumber || officialCadetNumber).trim();
+    const centralPhotoUrl = getOriginalPhotoUrl(record);
+    const originalPhotoRef = record.originalPhotoRef || (centralPhotoUrl ? "historical_import_url" : "");
+    ensureOriginalPhotoHistoryEntry(centralStore, record, userId);
+
+    // Strictly preserve personal profile photo separately from Central Database Photo
+    const userPersonalPhotoUrl = String(
+      existingPersonal?.personalPhotoUrl ||
+        prevProfile?.personalPhotoUrl ||
+        targetUser.personalPhotoUrl ||
+        ""
+    ).trim();
+    const activeDisplayPhotoUrl = userPersonalPhotoUrl || centralPhotoUrl || "";
+    const activePhotoRef = userPersonalPhotoUrl
+      ? prevProfile?.currentPhotoRef || "user_uploaded_photo"
+      : originalPhotoRef || "";
+
+    const wasAlreadyLinkedToThisRecord =
+      targetUser.linkedHistoricalCadetId === record.internalRecordId ||
+      prevProfile?.centralRecordId === record.internalRecordId;
+
+    centralStore.records[recIdx] = {
+      ...record,
+      officialCadetNumber,
+      linkedProfileCadetNumber: activeProfileNumber,
+      claimStatus: "CLAIMED",
+      claimedByUserId: userId,
+      claimedByPermanentUserId: permanentUserId,
+      linkedCadetProfileId: userId,
+      claimedAt: record.claimedAt || nowIso,
+      claimApprovedBy: record.claimApprovedBy || actorUid,
+      claimApprovedByName: record.claimApprovedByName || actorName,
+      originalPhotoUrl: centralPhotoUrl || undefined,
+      originalPhotoRef: originalPhotoRef || undefined,
+      profilePhotoUrl: record.profilePhotoUrl || centralPhotoUrl || undefined,
+      currentPhotoUrl: centralPhotoUrl || record.currentPhotoUrl || undefined,
+      currentPhotoRef: originalPhotoRef || record.currentPhotoRef || undefined,
+      photoApprovalStatus: centralPhotoUrl ? "APPROVED" : record.photoApprovalStatus,
+      updatedAt: nowIso,
+    };
+
+    const profileLink: CadetProfileLink = {
+      id: `lnk_${userId}_${officialCadetNumber.replace(/[^A-Za-z0-9_-]/g, "")}`,
+      userId,
+      permanentUserId,
+      cadetRecordId: record.internalRecordId,
+      cadetProfileId: userId,
+      cadetNumber: activeProfileNumber,
+      officialCadetNumber,
+      linkedAt: nowIso,
+      linkedBy: actorUid,
+      linkedByName: actorName,
+      status: "ACTIVE",
+    };
+    const existingLinkIdx = (centralStore.profileLinks || []).findIndex(
+      (l) => l.userId === userId && l.cadetRecordId === record.internalRecordId
+    );
+    if (existingLinkIdx >= 0) centralStore.profileLinks[existingLinkIdx] = profileLink;
+    else centralStore.profileLinks.unshift(profileLink);
+
+    const mappedCadetStatus = record.isFormerCadet ? "Ex-Cadet" : "Active Cadet";
+    const cleanWing = /navy/i.test(record.wing)
+      ? "Navy"
+      : /air/i.test(record.wing)
+      ? "Air"
+      : "Army";
+    const publicVerificationId = `BNCC-VRF-${activeProfileNumber.replace(/[^A-Z0-9-]/g, "")}`;
+
+    const syncedCadetProfile = {
+      ...(prevProfile || {}),
+      id: userId,
+      userId,
+      permanentUserId,
+      centralRecordId: record.internalRecordId,
+      cadetNumber: activeProfileNumber,
+      officialCadetNumber,
+      currentProfileCadetNumber: activeProfileNumber,
+      publicVerificationId,
+      fullNameEnglish: record.fullName || targetUser.displayName,
+      fullNameBangla: record.banglaName || "",
+      fatherName: record.fatherName || targetUser.fatherName || "",
+      motherName: record.motherName || targetUser.motherName || "",
+      dob: record.dateOfBirth || targetUser.dob || "",
+      gender: record.gender || "",
+      bloodGroup: record.bloodGroup || "",
+      mobileNumber: targetUser.phone || record.mobileNumber || "",
+      emailAddress: targetUser.email || record.emailAddress || "",
+      batch: record.batch || "",
+      servicePeriod: record.servicePeriod || "",
+      presentAddress: record.fullAddress || "",
+      personalPhotoUrl: userPersonalPhotoUrl,
+      originalPhotoUrl: centralPhotoUrl || "",
+      originalPhotoRef: originalPhotoRef || "",
+      photoUrl: activeDisplayPhotoUrl,
+      importSource: record.dataSource || "legacy_import_2026",
+      importedAt: record.importedAt || record.createdAt || nowIso,
+      currentPhotoUrl: activeDisplayPhotoUrl,
+      currentPhotoRef: activePhotoRef,
+      photoUploadedAt: nowIso,
+      photoVersion: record.photoVersion || (activeDisplayPhotoUrl ? 1 : 0),
+      photoApprovalStatus: activeDisplayPhotoUrl ? "APPROVED" : undefined,
+      publicPhotoApproved: true,
+      wing: cleanWing,
+      regiment: record.regiment || prevProfile?.regiment || "Karnaphuli Regiment",
+      battalion: record.battalion || prevProfile?.battalion || "15 BNCC Battalion",
+      company: record.company || prevProfile?.company || "E Company",
+      institution: record.institution || targetUser.institution || "Cox's Bazar City College",
+      platoon: prevProfile?.platoon || "Cox's Bazar City College Mixed Platoon",
+      joiningDate: record.batch || nowIso.slice(0, 10),
+      currentRank: record.rank || (record.isFormerCadet ? "Ex-Cadet" : "Cadet"),
+      currentAppointment: record.platoonResponsibility || record.previousDesignation || "General Cadet",
+      cadetStatus: mappedCadetStatus,
+      verificationStatus: "Verified",
+      linkingStatus: "Linked",
+      linkedBy: actorUid,
+      linkedByName: actorName,
+      linkedAt: nowIso,
+      previousUnitInfo: [
+        record.batch ? `Batch: ${record.batch}` : "",
+        record.exCadetNumber ? `Ex-Cadet No.: ${record.exCadetNumber}` : "",
+        record.servicePeriod ? `Service Term: ${record.servicePeriod}` : "",
+      ]
+        .filter(Boolean)
+        .join(" | "),
+      approvedByUid: actorUid,
+      approvedByName: actorName,
+      approvedAt: nowIso,
+      createdAt: prevProfile?.createdAt || nowIso,
+      updatedAt: nowIso,
+    };
+    if (existingProfileIdx >= 0) sysStore.cadetProfiles[existingProfileIdx] = syncedCadetProfile;
+    else sysStore.cadetProfiles.unshift(syncedCadetProfile);
+
+    const preservedRole = ["super_admin", "admin", "moderator", "sub_admin"].includes(
+      String(targetUser.role)
+    )
+      ? targetUser.role
+      : "cadet";
+    // Login credentials (email, passwordHash, provider) remain untouched
+    sysStore.users[uIdx] = {
+      ...targetUser,
+      uid: userId,
+      permanentUserId,
+      displayName: record.fullName || targetUser.displayName,
+      personalPhotoUrl: userPersonalPhotoUrl,
+      photoURL: activeDisplayPhotoUrl || targetUser.photoURL || "",
+      phone: targetUser.phone || record.mobileNumber || "",
+      fatherName: record.fatherName || targetUser.fatherName || "",
+      motherName: record.motherName || targetUser.motherName || "",
+      dob: record.dateOfBirth || targetUser.dob || "",
+      institution: record.institution || targetUser.institution || "Cox's Bazar City College",
+      accountType: "Cadet",
+      linkingStatus: "Linked",
+      linkedHistoricalCadetId: record.internalRecordId,
+      linkedCadetNumber: activeProfileNumber,
+      linkedBy: actorUid,
+      linkedByName: actorName,
+      linkedAt: nowIso,
+      linkingRemarks: adminRemarks || targetUser.linkingRemarks || "",
+      role: preservedRole,
+      accountStatus: targetUser.accountStatus || "Active",
+      isActive: true,
+      cadetStatus: mappedCadetStatus,
+      cadetProfileId: userId,
+      cadetNumber: activeProfileNumber,
+      officialCadetNumber,
+      currentProfileCadetNumber: activeProfileNumber,
+      profileUrl: `/profile/${userId}`,
+      updatedAt: nowIso,
+    };
+
+    const syncedPersonal = {
+      ...(existingPersonal || {}),
+      uid: userId,
+      permanentUserId,
+      fullNameEnglish: record.fullName || existingPersonal?.fullNameEnglish || targetUser.displayName,
+      fullNameBangla: record.banglaName || existingPersonal?.fullNameBangla || "",
+      fatherName: record.fatherName || existingPersonal?.fatherName || targetUser.fatherName || "",
+      motherName: record.motherName || existingPersonal?.motherName || targetUser.motherName || "",
+      dob: record.dateOfBirth || existingPersonal?.dob || targetUser.dob || "",
+      gender: record.gender || existingPersonal?.gender || "",
+      bloodGroup: record.bloodGroup || existingPersonal?.bloodGroup || "",
+      phone: targetUser.phone || record.mobileNumber || existingPersonal?.phone || "",
+      email: targetUser.email || existingPersonal?.email || "",
+      emergencyContactPhone: record.guardianContact || existingPersonal?.emergencyContactPhone || "",
+      presentAddress: record.fullAddress || existingPersonal?.presentAddress || "",
+      institution: record.institution || existingPersonal?.institution || "Cox's Bazar City College",
+      department: record.departmentOrGroup || existingPersonal?.department || "",
+      personalPhotoUrl: userPersonalPhotoUrl,
+      photoURL: activeDisplayPhotoUrl || existingPersonal?.photoURL || "",
+      updatedAt: nowIso,
+    };
+    if (pIdx >= 0) sysStore.userProfiles[pIdx] = syncedPersonal;
+    else sysStore.userProfiles.unshift(syncedPersonal);
+
+    const publicVerification = buildPublicCadetProjection(syncedCadetProfile);
+    if (!Array.isArray(sysStore.publicCadetVerifications)) {
+      sysStore.publicCadetVerifications = [];
+    }
+    const pubIdx = sysStore.publicCadetVerifications.findIndex(
+      (pv: any) => pv.cadetProfileId === userId || pv.cadetNumber === activeProfileNumber
+    );
+    if (pubIdx >= 0) sysStore.publicCadetVerifications[pubIdx] = publicVerification;
+    else sysStore.publicCadetVerifications.unshift(publicVerification);
+
+    centralStore.history.unshift({
+      id: `hist_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,
+      cadetRecordId: record.internalRecordId,
+      cadetNumber: officialCadetNumber,
+      action: "CADET_PROFILE_SYNCHRONIZED",
+      actorUid,
+      actorName,
+      source: "admin_cadet_sync",
+      details: `Synchronized Central Database record ${officialCadetNumber} (${record.fullName}) to profile ${permanentUserId}. Login credentials and user personal photo preserved.${adminRemarks ? ` Remarks: ${adminRemarks}` : ""}`,
+      timestamp: nowIso,
+    });
+
+    pushProfileAuditLog(sysStore, {
+      userId,
+      historicalCadetId: record.internalRecordId,
+      cadetNumber: officialCadetNumber,
+      action: "CADET_PROFILE_SYNCHRONIZED",
+      fieldName: "centralRecordSync",
+      previousValue: prevProfile?.cadetNumber || targetUser.linkedCadetNumber || "Unlinked",
+      updatedValue: `${officialCadetNumber} (${record.fullName})`,
+      changedBy: actorUid,
+      changedByName: actorName,
+      notes: adminRemarks || "Admin confirmed synchronization with Central Cadet Database",
+    });
+
+    if (!wasAlreadyLinkedToThisRecord) {
+      sysStore.auditLogs.unshift(
+        makeCadetSystemAuditEntry({
+          actor,
+          action: "CADET_ACCOUNT_LINKED",
+          targetUserId: userId,
+          targetCadetNumber: officialCadetNumber,
+          details: `Cadet Database Linked: ${userId} linked & synchronized with Central Record ${officialCadetNumber} (${record.fullName}).`,
+        })
+      );
+    }
+
+    sysStore.auditLogs.unshift(
+      makeCadetSystemAuditEntry({
+        actor,
+        action: "CADET_PROFILE_SYNCHRONIZED",
+        targetUserId: userId,
+        targetCadetNumber: officialCadetNumber,
+        details: `Cadet Profile Synchronized: synced Central DB record ${officialCadetNumber} (${record.fullName}) onto user ${userId}.`,
+      })
+    );
+
+    sysStore.auditLogs.unshift(
+      makeCadetSystemAuditEntry({
+        actor,
+        action: "ADMIN_DATA_UPDATED",
+        targetUserId: userId,
+        targetCadetNumber: officialCadetNumber,
+        details: `Admin Data Updated: synchronized Cadet Profile & User Profile metadata from Central Database (${officialCadetNumber}).`,
+      })
+    );
+
+    pushUserNotification(sysStore, {
+      ownerUid: userId,
+      title: "Cadet Profile Synchronized",
+      message: `An administrator synchronized your profile with Central BNCC Cadet Record ${officialCadetNumber}.`,
+      type: "cadet_linking",
+    });
+
+    writeCentralStore(centralStore);
+    writeCadetSystemStore(sysStore);
+
+    return res.json({
+      success: true,
+      user: sysStore.users[uIdx],
+      userProfile: syncedPersonal,
+      cadetProfile: syncedCadetProfile,
+      historicalRecord: centralStore.records[recIdx],
+      publicVerification,
+      profileLink,
+    });
+  });
+
   // 4c. Admin: Fetch merged Linking / Unlinking / Reassignment History
   app.get("/api/admin/cadet-linking/history", requireAuth(fullAdminRoles), (req, res) => {
     const q = safeCleanText(req.query?.q || "", 120).trim().toLowerCase();
@@ -4916,9 +5326,13 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
 
     (sysStore.profileAuditLogs || []).forEach((log: any) => {
       if (
-        ["ACCOUNT_LINKED", "ACCOUNT_UNLINKED", "ACCOUNT_REASSIGNED", "LINKING_STATUS_UPDATED"].includes(
-          String(log.action || "")
-        )
+        [
+          "ACCOUNT_LINKED",
+          "ACCOUNT_UNLINKED",
+          "ACCOUNT_REASSIGNED",
+          "CADET_PROFILE_SYNCHRONIZED",
+          "LINKING_STATUS_UPDATED",
+        ].includes(String(log.action || ""))
       ) {
         merged.push({
           id: log.id,
@@ -4940,6 +5354,7 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
           "ACCOUNT_LINKED",
           "ACCOUNT_UNLINKED",
           "ACCOUNT_REASSIGNED",
+          "CADET_PROFILE_SYNCHRONIZED",
           "CLAIM_APPROVED",
           "DISCONNECTED_CLAIM",
         ].includes(String(h.action || ""))

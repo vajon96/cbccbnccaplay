@@ -17,7 +17,7 @@ import {
   CMSBackupData 
 } from "../types/cms";
 import { CMSService } from "../services/cmsService";
-import { db, doc, onSnapshot } from "../firebase";
+import { auth, db, doc, onAuthStateChanged, onSnapshot } from "../firebase";
 import { 
   DEFAULT_CMS_SETTINGS, 
   DEFAULT_UNIVERSAL_TEXT_ITEMS, 
@@ -136,8 +136,13 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let active = true;
     let unsubSettings = () => {};
     void refreshAll();
-    const timer = setTimeout(() => {
-      if (!active) return;
+
+    const unsubAuth = onAuthStateChanged(auth, (fbUser) => {
+      unsubSettings();
+      unsubSettings = () => {};
+      if (!active || !fbUser || fbUser.isAnonymous) {
+        return;
+      }
       unsubSettings = onSnapshot(
         doc(db, "system_settings", "portal_config"),
         (snap) => {
@@ -154,10 +159,11 @@ export const CMSProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           // Fallback to cached/defaults if offline
         }
       );
-    }, 50);
+    });
+
     return () => {
       active = false;
-      clearTimeout(timer);
+      unsubAuth();
       unsubSettings();
     };
   }, [refreshAll]);

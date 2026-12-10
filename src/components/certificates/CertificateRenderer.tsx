@@ -5,6 +5,7 @@ import {
   DEFAULT_BNCC_LOGO_PATH,
   DEFAULT_COLLEGE_LOGO_PATH,
   formatSignatoryHeading,
+  resolveCertificateQrUrl,
 } from "../../lib/certificateTemplates";
 import { resolveMediaUrl } from "../../lib/api";
 import type { CertificateDraftData, CertificateTemplate } from "../../types/certificate";
@@ -80,10 +81,11 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
       typeof window !== "undefined" && window.location?.origin
         ? window.location.origin
         : "https://cbcc-bncc.portal";
-    const qrTarget =
-      certificateId && certificateId !== "PREVIEW"
-        ? `${origin}/verify-certificate/${encodeURIComponent(certificateId)}`
-        : `${origin}/verify-certificate`;
+    const qrTarget = resolveCertificateQrUrl({
+      draft,
+      certificateId: certificateId && certificateId !== "PREVIEW" ? certificateId : "PREVIEW",
+      origin,
+    });
 
     const formattedIssueDate = (() => {
       const raw = String(draft.issueDate || "").trim();
@@ -169,6 +171,7 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
                 <img
                   src={bnccLogo}
                   alt=""
+                  data-cert-role="watermark"
                   style={{ width: "330px", height: "330px", objectFit: "contain" }}
                 />
               </div>
@@ -228,6 +231,7 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
                     <img
                       src={collegeLogo}
                       alt="Cox's Bazar City College Official Logo"
+                      data-cert-role="logo"
                       style={{
                         maxWidth: "88px",
                         maxHeight: "88px",
@@ -290,6 +294,7 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
                     <img
                       src={bnccLogo}
                       alt="Bangladesh National Cadet Corps Official Logo"
+                      data-cert-role="logo"
                       style={{
                         maxWidth: "88px",
                         maxHeight: "88px",
@@ -402,6 +407,7 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
                       <img
                         src={cadetPhotoSrc}
                         alt={draft.cadetNameEnglish || "Cadet Photograph"}
+                        data-cert-role="cadet-photo"
                         style={{
                           width: "100%",
                           height: "100%",
@@ -586,6 +592,7 @@ export const CertificateRenderer = React.forwardRef<HTMLDivElement, CertificateR
                       <img
                         src={signatureSrc}
                         alt="Authorized Signature"
+                        data-cert-role="signature"
                         style={{
                           maxHeight: "40px",
                           maxWidth: "180px",

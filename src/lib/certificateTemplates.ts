@@ -133,6 +133,8 @@ export function buildDefaultCertificateDraft(
     additionalNotes?: string;
     issueDate?: string;
     serialNumber?: string;
+    qrMode?: "auto" | "custom";
+    customQrUrl?: string;
   }
 ): CertificateDraftData {
   const todayIso = new Date().toISOString().slice(0, 10);
@@ -190,7 +192,42 @@ export function buildDefaultCertificateDraft(
       template.headerInstitutionName || DEFAULT_CERTIFICATE_TEMPLATE.headerInstitutionName,
     headerUnitInfo: template.headerUnitInfo || DEFAULT_CERTIFICATE_TEMPLATE.headerUnitInfo,
     certificateTitle: template.certificateTitle || DEFAULT_CERTIFICATE_TEMPLATE.certificateTitle,
+    qrMode: overrides?.qrMode === "custom" ? "custom" : "auto",
+    customQrUrl: overrides?.customQrUrl || "",
   };
+}
+
+export function isValidCustomQrUrl(rawUrl: string): { valid: boolean; normalizedUrl: string; error?: string } {
+  const trimmed = String(rawUrl || "").trim();
+  if (!trimmed) {
+    return { valid: false, normalizedUrl: "", error: "Custom QR URL is required when Custom URL mode is enabled." };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return { valid: false, normalizedUrl: "", error: "URL must use https:// or http:// protocol." };
+    }
+    return { valid: true, normalizedUrl: parsed.toString() };
+  } catch {
+    return { valid: false, normalizedUrl: "", error: "Please enter a valid URL starting with https:// or http://." };
+  }
+}
+
+export function resolveCertificateQrUrl(params: {
+  draft?: Partial<CertificateDraftData> | null;
+  certificateId?: string;
+  origin?: string;
+}): string {
+  const origin =
+    params.origin ||
+    (typeof window !== "undefined" ? window.location.origin : "https://cbcc-bncc-platoon.app");
+  const mode = params.draft?.qrMode === "custom" ? "custom" : "auto";
+  if (mode === "custom") {
+    const check = isValidCustomQrUrl(params.draft?.customQrUrl || "");
+    if (check.valid) return check.normalizedUrl;
+  }
+  const certId = String(params.certificateId || "PREVIEW").trim() || "PREVIEW";
+  return `${origin.replace(/\/$/, "")}/verify-certificate/${encodeURIComponent(certId)}`;
 }
 
 export function computeMissingCertificateFields(draft: Partial<CertificateDraftData>): string[] {

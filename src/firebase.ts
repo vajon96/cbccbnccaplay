@@ -17,6 +17,7 @@ import {
   initializeFirestore,
   memoryLocalCache,
   type Firestore,
+  type Unsubscribe,
   collection,
   doc,
   setDoc,
@@ -27,7 +28,7 @@ import {
   query,
   orderBy,
   where,
-  onSnapshot,
+  onSnapshot as rawOnSnapshot,
   getDocFromServer,
   enableNetwork,
   Timestamp,
@@ -76,10 +77,17 @@ export const auth = getAuth(app);
 
 function initFirestoreDb(): Firestore {
   try {
+    const transportSettings =
+      typeof window !== "undefined"
+        ? {
+            experimentalForceLongPolling: true,
+            experimentalLongPollingOptions: { timeoutSeconds: 20 },
+          }
+        : {};
     return initializeFirestore(
       app,
       {
-        experimentalForceLongPolling: true,
+        ...transportSettings,
         localCache: memoryLocalCache(),
         ignoreUndefinedProperties: true,
       },
@@ -92,6 +100,72 @@ function initFirestoreDb(): Firestore {
 
 export const db = initFirestoreDb();
 export const storage = getStorage(app);
+
+/**
+ * React StrictMode-safe wrapper around Firestore's `onSnapshot`.
+ * Defers listener attachment briefly so synchronous mount->unmount->mount cycles
+ * do not rapidly attach/detach WatchStream targets (preventing SDK 13.x `ca9`/`b815` `ve: -1`).
+ */
+export const onSnapshot = ((...args: any[]): Unsubscribe => {
+  let disposed = false;
+  let innerUnsub: Unsubscribe | null = null;
+
+  const target = args[0];
+  const rest = args.slice(1).map((arg) => {
+    if (typeof arg === "function") {
+      return (...cbArgs: any[]) => {
+        if (!disposed) {
+          return arg(...cbArgs);
+        }
+      };
+    }
+    if (arg && typeof arg === "object" && ("next" in arg || "error" in arg || "complete" in arg)) {
+      const obs: Record<string, any> = {};
+      if (typeof arg.next === "function") {
+        obs.next = (v: any) => {
+          if (!disposed) arg.next(v);
+        };
+      }
+      if (typeof arg.error === "function") {
+        obs.error = (e: any) => {
+          if (!disposed) arg.error(e);
+        };
+      }
+      if (typeof arg.complete === "function") {
+        obs.complete = () => {
+          if (!disposed) arg.complete();
+        };
+      }
+      return obs;
+    }
+    return arg;
+  });
+
+  const timer = setTimeout(() => {
+    if (disposed) return;
+    try {
+      innerUnsub = (rawOnSnapshot as (...a: any[]) => Unsubscribe)(target, ...rest);
+    } catch (err) {
+      const maybeOnError = rest.find((a, idx) => idx > 0 && typeof a === "function");
+      if (typeof maybeOnError === "function") {
+        maybeOnError(err);
+      }
+    }
+  }, 30);
+
+  return () => {
+    disposed = true;
+    clearTimeout(timer);
+    if (innerUnsub) {
+      try {
+        innerUnsub();
+      } catch {
+        // Ignore teardown errors if stream already closed
+      }
+      innerUnsub = null;
+    }
+  };
+}) as typeof rawOnSnapshot;
 
 export { 
   createUserWithEmailAndPassword,
@@ -114,7 +188,6 @@ export {
   query, 
   orderBy, 
   where,
-  onSnapshot, 
   getDocFromServer,
   Timestamp,
   serverTimestamp,
@@ -199,7 +272,14 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
-async function verifyFirestoreConfigReachable(): Promise<"valid" | "invalid_config" | "network_error"> {
+export async function verifyFirestoreConfigReachable(): Promise<
+  "valid" | "invalid_config" | "network_error"
+> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return "network_error";
+  }
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 4000) : null;
   try {
     const databaseId = resolvedFirebaseConfig.firestoreDatabaseId || "(default)";
     const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
@@ -207,7 +287,11 @@ async function verifyFirestoreConfigReachable(): Promise<"valid" | "invalid_conf
     )}/databases/${encodeURIComponent(databaseId)}/documents/test/connection?key=${encodeURIComponent(
       resolvedFirebaseConfig.apiKey
     )}`;
-    const res = await fetch(url, { method: "GET", cache: "no-store" });
+    const res = await fetch(url, {
+      method: "GET",
+      cache: "no-store",
+      ...(controller ? { signal: controller.signal } : {}),
+    });
     if (res.ok || res.status === 403) return "valid";
     const bodyText = await res.text().catch(() => "");
     if (res.status === 404) {
@@ -222,6 +306,8 @@ async function verifyFirestoreConfigReachable(): Promise<"valid" | "invalid_conf
     return "network_error";
   } catch {
     return "network_error";
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -230,13 +316,21 @@ async function testConnection() {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     return;
   }
+  const probe = await verifyFirestoreConfigReachable();
+  if (probe === "invalid_config") {
+    console.error("Please check your Firebase configuration.");
+    return;
+  }
+  if (probe !== "valid") {
+    return;
+  }
   const ref = doc(db, 'test', 'connection');
   try {
     await getDocFromServer(ref);
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      const probe = await verifyFirestoreConfigReachable();
-      if (probe === "invalid_config") {
+      const recheck = await verifyFirestoreConfigReachable();
+      if (recheck === "invalid_config") {
         console.error("Please check your Firebase configuration.");
       }
     }
@@ -245,11 +339,11 @@ async function testConnection() {
 
 if (typeof window !== "undefined") {
   window.addEventListener("online", () => {
-    void enableNetwork(db).catch(() => {});
+    void enableNetwork(db)
+      .then(() => testConnection())
+      .catch(() => {});
   });
   setTimeout(() => {
     void testConnection();
-  }, 150);
-} else {
-  void testConnection();
+  }, 300);
 }

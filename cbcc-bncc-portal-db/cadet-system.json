@@ -1,0 +1,78 @@
+{
+  "users": [],
+  "userProfiles": [],
+  "cadetProfiles": [],
+  "serviceRecords": [],
+  "rankHistory": [],
+  "trainingRecords": [],
+  "attendance": [],
+  "certificates": [],
+  "achievements": [],
+  "documents": [],
+  "activities": [],
+  "numberHistory": [],
+  "identityCorrectionRequests": [],
+  "profileCorrectionRequests": [],
+  "profileAuditLogs": [],
+  "userNotifications": [],
+  "deletionAuditLogs": [],
+  "orgConfig": {
+    "id": "global",
+    "wings": [
+      "Army",
+      "Navy",
+      "Air"
+    ],
+    "regiments": [
+      "Karnaphuli Regiment",
+      "Ramna Regiment",
+      "Sundarban Regiment",
+      "Mainamati Regiment",
+      "Mahasthangarh Regiment"
+    ],
+    "battalions": [
+      "15 BNCC Battalion",
+      "14 BNCC Battalion",
+      "16 BNCC Battalion",
+      "17 BNCC Battalion"
+    ],
+    "companies": [
+      "A Company",
+      "B Company",
+      "C Company",
+      "D Company",
+      "E Company"
+    ],
+    "institutions": [
+      "Cox's Bazar City College",
+      "Cox's Bazar Government College",
+      "Cox's Bazar Government Mohila College"
+    ],
+    "platoons": [
+      "Cox's Bazar City College Mixed Platoon",
+      "Cox's Bazar City College Male Platoon",
+      "Cox's Bazar City College Female Platoon"
+    ],
+    "ranks": [
+      "Cadet",
+      "Lance Corporal",
+      "Corporal",
+      "Sergeant",
+      "Cadet Under Officer (CUO)",
+      "Cadet Adjutant",
+      "Cadet Senior Under Officer"
+    ],
+    "appointments": [
+      "General Cadet",
+      "Squad Leader",
+      "Section Commander",
+      "Platoon Quartermaster",
+      "Platoon Sergeant",
+      "Platoon Senior Cadet",
+      "Drill Coordinator",
+      "Flag Bearer"
+    ],
+    "updatedAt": "2026-12-10T13:31:59.607Z"
+  },
+  "auditLogs": []
+}

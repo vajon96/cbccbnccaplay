@@ -9,7 +9,9 @@ import {
   buildDefaultCertificateDraft,
   computeMissingCertificateFields,
   formatSignatoryHeading,
+  isValidCustomQrUrl,
   renderCertificateBodyTemplate,
+  resolveCertificateQrUrl,
 } from "../lib/certificateTemplates";
 import type {
   CadetAutoFillBundle,
@@ -191,6 +193,13 @@ function normalizeDraftData(
     certificateTitle:
       safeCleanText(src.certificateTitle ?? fallbackDraft.certificateTitle, 160) ||
       DEFAULT_CERTIFICATE_TEMPLATE.certificateTitle,
+    qrMode: src.qrMode === "custom" ? "custom" : fallbackDraft.qrMode === "custom" ? "custom" : "auto",
+    customQrUrl: (() => {
+      const candidate = safeCleanText(src.customQrUrl ?? fallbackDraft.customQrUrl ?? "", 600);
+      if (!candidate) return "";
+      const check = isValidCustomQrUrl(candidate);
+      return check.valid ? check.normalizedUrl : candidate;
+    })(),
   };
 }
 
@@ -224,6 +233,8 @@ function computeDraftDiffs(
     "issueDate",
     "serialNumber",
     "additionalNotes",
+    "qrMode",
+    "customQrUrl",
   ];
   const diffs: CertificateAuditDiff[] = [];
   for (const k of keys) {
@@ -526,10 +537,43 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
     return bundle;
   }
 
+  function resolveQrFieldsForCertificate(paramsIn: {
+    draft: CertificateDraftData;
+    certificateId: string;
+    req: express.Request;
+  }): { qrMode: "auto" | "custom"; customQrUrl?: string; resolvedQrUrl: string } {
+    const mode = paramsIn.draft.qrMode === "custom" ? "custom" : "auto";
+    const proto = String(paramsIn.req.headers["x-forwarded-proto"] || paramsIn.req.protocol || "https").split(",")[0].trim();
+    const host = String(paramsIn.req.headers["x-forwarded-host"] || paramsIn.req.get("host") || "").split(",")[0].trim();
+    const origin = host ? `${proto}://${host}` : "https://cbcc-bncc-platoon.app";
+    if (mode === "custom") {
+      const check = isValidCustomQrUrl(paramsIn.draft.customQrUrl || "");
+      if (check.valid) {
+        return {
+          qrMode: "custom",
+          customQrUrl: check.normalizedUrl,
+          resolvedQrUrl: check.normalizedUrl,
+        };
+      }
+    }
+    return {
+      qrMode: "auto",
+      customQrUrl: mode === "custom" ? paramsIn.draft.customQrUrl || "" : undefined,
+      resolvedQrUrl: resolveCertificateQrUrl({
+        draft: { ...paramsIn.draft, qrMode: "auto" },
+        certificateId: paramsIn.certificateId,
+        origin,
+      }),
+    };
+  }
+
   function buildPublicVerificationRecord(
     cert: IssuedCertificate
   ): PublicCertificateVerification {
     const snap = cert.certificateDataSnapshot;
+    const qrMode = cert.qrMode || snap.qrMode || "auto";
+    const customQrUrl = cert.customQrUrl ?? snap.customQrUrl;
+    const resolvedQrUrl = cert.resolvedQrUrl || (qrMode === "custom" && customQrUrl ? customQrUrl : cert.verificationUrl);
     return {
       id: cert.certificateId,
       certificateId: cert.certificateId,
@@ -548,6 +592,9 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       revisionNumber: cert.revisionNumber,
       revokedAt: cert.revokedAt,
       revocationReason: cert.revocationReason,
+      qrMode,
+      customQrUrl,
+      resolvedQrUrl,
       verificationUrl: cert.verificationUrl,
       updatedAt: new Date().toISOString(),
     };
@@ -955,11 +1002,12 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
     }
   );
 
-  // Authenticated Cadet / Admin: Download canonical stored PDF for an issued certificate
+  // Authenticated Cadet / Admin: Serve canonical stored PDF for an issued certificate (no regeneration)
   app.get("/api/certificates/issued/:certificateId/pdf", requireAuth(), (req, res) => {
     const session = (req as any).serverUser;
     const uid = session.uid || session.id;
     const certificateId = safeCleanText(req.params.certificateId, 128);
+    const disposition = String(req.query?.disposition || "attachment").toLowerCase() === "inline" ? "inline" : "attachment";
     const store = readCertificateStore();
     const cert = store.issuedCertificates.find(
       (c) => c.certificateId === certificateId || c.id === certificateId
@@ -971,12 +1019,16 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
     if (!isAdminUser && cert.ownerUid !== uid && cert.userId !== uid) {
       return res.status(403).json({ error: "Access denied to another cadet's certificate" });
     }
+    if (!isAdminUser && cert.status !== "Issued") {
+      return res.status(403).json({ error: "Certificate PDF download is only permitted for officially Issued certificates." });
+    }
     const pdfPath = resolveConfinedCertPdfPath(cert.pdfFileName);
     if (!pdfPath || !fs.existsSync(pdfPath)) {
-      return res.status(404).json({ error: "Stored certificate PDF file is not available on disk" });
+      return res.status(404).json({ error: "Stored canonical certificate PDF file is not available" });
     }
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${cert.pdfFileName}"`);
+    res.setHeader("Content-Disposition", `${disposition}; filename="${cert.pdfFileName}"`);
+    res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "private, no-store");
     return fs.createReadStream(pdfPath).pipe(res);
   });
@@ -1361,11 +1413,28 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         }
       }
 
-      // Store official PDF file on server if provided
+      if (finalDraft.qrMode === "custom") {
+        const qrCheck = isValidCustomQrUrl(finalDraft.customQrUrl || "");
+        if (!qrCheck.valid) {
+          return res.status(400).json({ error: qrCheck.error || "Invalid custom QR URL." });
+        }
+        finalDraft.customQrUrl = qrCheck.normalizedUrl;
+      }
+
+      // Store official canonical PDF file on server before finalizing approval
       const pdfFileName = `${certificateId}.pdf`;
       let pdfSizeBytes: number | undefined;
       let pdfStorageUrl: string | undefined;
+      let pdfDownloadUrl = safeCleanText(req.body?.pdfDownloadUrl || "", 1200) || undefined;
+      const pdfStoragePath = safeCleanText(req.body?.pdfStoragePath || "", 400) || undefined;
+      const pdfStorageProviderRaw = safeCleanText(req.body?.pdfStorageProvider || "", 40);
+      let pdfStorageProvider: IssuedCertificate["pdfStorageProvider"] =
+        pdfStorageProviderRaw === "firebase_storage" || pdfStorageProviderRaw === "hybrid"
+          ? (pdfStorageProviderRaw as IssuedCertificate["pdfStorageProvider"])
+          : undefined;
+
       const pdfBuffer = decodePdfPayloadToBuffer(req.body?.pdfDataUri || req.body?.pdfBase64);
+      const requireStoredPdf = Boolean(req.body?.requireStoredPdf);
       if (pdfBuffer) {
         const targetPath = resolveConfinedCertPdfPath(pdfFileName);
         if (targetPath) {
@@ -1373,8 +1442,31 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
           fs.writeFileSync(targetPath, pdfBuffer);
           pdfSizeBytes = pdfBuffer.length;
           pdfStorageUrl = `/api/certificates/issued/${encodeURIComponent(certificateId)}/pdf`;
+          if (!pdfDownloadUrl) pdfDownloadUrl = pdfStorageUrl;
+          pdfStorageProvider = pdfStorageProvider === "firebase_storage" ? "hybrid" : "server_vault";
         }
       }
+      if (requireStoredPdf && !pdfStorageUrl && !pdfDownloadUrl) {
+        store.auditLogs.unshift(
+          makeAuditEntry({
+            action: "PDF_STORAGE_FAILURE",
+            actorUid: actor.uid || actor.id,
+            actorName: actor.name || actor.email || "Administrator",
+            actorRole: actor.role || "admin",
+            targetType: "application",
+            targetId: existing.id,
+            userId: existing.userId,
+            cadetNumber: finalDraft.cadetNumber,
+            summary: `Blocked approval of ${serialNumber}: PDF generation/permanent storage failed or payload was missing.`,
+          })
+        );
+        writeCertificateStore(store);
+        return res.status(400).json({
+          error: "Official PDF generation and permanent storage must succeed before certificate approval can be finalized.",
+        });
+      }
+
+      const qrFields = resolveQrFieldsForCertificate({ draft: finalDraft, certificateId, req });
 
       const issuedCert: IssuedCertificate = {
         id: certificateId,
@@ -1394,8 +1486,14 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         issuedByUid: actor.uid || actor.id,
         issuedByName: actor.name || actor.email || "Administrator",
         pdfStorageUrl,
+        pdfDownloadUrl: pdfDownloadUrl || pdfStorageUrl,
+        pdfStoragePath: pdfStoragePath || (pdfStorageUrl ? `server_vault/certificates/${pdfFileName}` : undefined),
+        pdfStorageProvider,
         pdfFileName,
         pdfSizeBytes,
+        qrMode: qrFields.qrMode,
+        customQrUrl: qrFields.customQrUrl,
+        resolvedQrUrl: qrFields.resolvedQrUrl,
         verificationUrl: `/verify-certificate/${certificateId}`,
         certificateDataSnapshot: finalDraft,
         createdAt: nowIso,
@@ -1429,6 +1527,54 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       appendIssuedCertificateToProfile(issuedCert);
 
       store.auditLogs.unshift(
+        makeAuditEntry({
+          action: "CERTIFICATE_APPROVED",
+          actorUid: actor.uid || actor.id,
+          actorName: actor.name || actor.email || "Administrator",
+          actorRole: actor.role || "admin",
+          targetType: "certificate",
+          targetId: certificateId,
+          userId: existing.userId,
+          cadetNumber: finalDraft.cadetNumber,
+          summary: `Certificate Approved: ${serialNumber} for ${finalDraft.cadetNameEnglish}.`,
+        }),
+        makeAuditEntry({
+          action: "QR_CODE_CREATED",
+          actorUid: actor.uid || actor.id,
+          actorName: actor.name || actor.email || "Administrator",
+          actorRole: actor.role || "admin",
+          targetType: "certificate",
+          targetId: certificateId,
+          userId: existing.userId,
+          cadetNumber: finalDraft.cadetNumber,
+          summary: `QR Code Created (${qrFields.qrMode === "custom" ? "Custom URL" : "Automatic Verification URL"}): ${qrFields.resolvedQrUrl}`,
+        }),
+        ...(pdfStorageUrl || pdfDownloadUrl
+          ? [
+              makeAuditEntry({
+                action: "CERTIFICATE_PDF_GENERATED",
+                actorUid: actor.uid || actor.id,
+                actorName: actor.name || actor.email || "Administrator",
+                actorRole: actor.role || "admin",
+                targetType: "certificate",
+                targetId: certificateId,
+                userId: existing.userId,
+                cadetNumber: finalDraft.cadetNumber,
+                summary: `Certificate PDF Generated (${pdfFileName}, ${pdfSizeBytes || 0} bytes).`,
+              }),
+              makeAuditEntry({
+                action: "PDF_STORAGE_SUCCESS",
+                actorUid: actor.uid || actor.id,
+                actorName: actor.name || actor.email || "Administrator",
+                actorRole: actor.role || "admin",
+                targetType: "certificate",
+                targetId: certificateId,
+                userId: existing.userId,
+                cadetNumber: finalDraft.cadetNumber,
+                summary: `PDF Storage Success (${pdfStorageProvider || "server_vault"}): ${issuedCert.pdfStoragePath || pdfFileName}`,
+              }),
+            ]
+          : []),
         makeAuditEntry({
           action: "CERTIFICATE_APPROVED_AND_ISSUED",
           actorUid: actor.uid || actor.id,
@@ -1539,10 +1685,26 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         permanentRankApplied = resRank.updated;
       }
 
+      if (finalDraft.qrMode === "custom") {
+        const qrCheck = isValidCustomQrUrl(finalDraft.customQrUrl || "");
+        if (!qrCheck.valid) {
+          return res.status(400).json({ error: qrCheck.error || "Invalid custom QR URL." });
+        }
+        finalDraft.customQrUrl = qrCheck.normalizedUrl;
+      }
+
       const pdfFileName = `${certificateId}.pdf`;
       let pdfSizeBytes: number | undefined;
       let pdfStorageUrl: string | undefined;
+      let pdfDownloadUrl = safeCleanText(req.body?.pdfDownloadUrl || "", 1200) || undefined;
+      const pdfStoragePath = safeCleanText(req.body?.pdfStoragePath || "", 400) || undefined;
+      const pdfStorageProviderRaw = safeCleanText(req.body?.pdfStorageProvider || "", 40);
+      let pdfStorageProvider: IssuedCertificate["pdfStorageProvider"] =
+        pdfStorageProviderRaw === "firebase_storage" || pdfStorageProviderRaw === "hybrid"
+          ? (pdfStorageProviderRaw as IssuedCertificate["pdfStorageProvider"])
+          : undefined;
       const pdfBuffer = decodePdfPayloadToBuffer(req.body?.pdfDataUri || req.body?.pdfBase64);
+      const requireStoredPdf = Boolean(req.body?.requireStoredPdf);
       if (pdfBuffer) {
         const targetPath = resolveConfinedCertPdfPath(pdfFileName);
         if (targetPath) {
@@ -1550,8 +1712,31 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
           fs.writeFileSync(targetPath, pdfBuffer);
           pdfSizeBytes = pdfBuffer.length;
           pdfStorageUrl = `/api/certificates/issued/${encodeURIComponent(certificateId)}/pdf`;
+          if (!pdfDownloadUrl) pdfDownloadUrl = pdfStorageUrl;
+          pdfStorageProvider = pdfStorageProvider === "firebase_storage" ? "hybrid" : "server_vault";
         }
       }
+      if (requireStoredPdf && !pdfStorageUrl && !pdfDownloadUrl) {
+        store.auditLogs.unshift(
+          makeAuditEntry({
+            action: "PDF_STORAGE_FAILURE",
+            actorUid: actor.uid || actor.id,
+            actorName: actor.name || actor.email || "Administrator",
+            actorRole: actor.role || "admin",
+            targetType: "certificate",
+            targetId: certificateId,
+            userId: targetUserId,
+            cadetNumber: finalDraft.cadetNumber,
+            summary: `Blocked direct issuance of ${serialNumber}: PDF generation/permanent storage failed or payload was missing.`,
+          })
+        );
+        writeCertificateStore(store);
+        return res.status(400).json({
+          error: "Official PDF generation and permanent storage must succeed before direct issuance can be completed.",
+        });
+      }
+
+      const qrFields = resolveQrFieldsForCertificate({ draft: finalDraft, certificateId, req });
 
       const appId = `capp_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`;
       const directApp: CertificateApplication = {
@@ -1602,8 +1787,14 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         issuedByUid: actor.uid || actor.id,
         issuedByName: actor.name || actor.email || "Administrator",
         pdfStorageUrl,
+        pdfDownloadUrl: pdfDownloadUrl || pdfStorageUrl,
+        pdfStoragePath: pdfStoragePath || (pdfStorageUrl ? `server_vault/certificates/${pdfFileName}` : undefined),
+        pdfStorageProvider,
         pdfFileName,
         pdfSizeBytes,
+        qrMode: qrFields.qrMode,
+        customQrUrl: qrFields.customQrUrl,
+        resolvedQrUrl: qrFields.resolvedQrUrl,
         verificationUrl: `/verify-certificate/${certificateId}`,
         certificateDataSnapshot: finalDraft,
         createdAt: nowIso,
@@ -1618,6 +1809,54 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       }
 
       store.auditLogs.unshift(
+        makeAuditEntry({
+          action: "CERTIFICATE_APPROVED",
+          actorUid: actor.uid || actor.id,
+          actorName: actor.name || actor.email || "Administrator",
+          actorRole: actor.role || "admin",
+          targetType: "certificate",
+          targetId: certificateId,
+          userId: targetUserId,
+          cadetNumber: finalDraft.cadetNumber,
+          summary: `Direct Certificate Approved: ${serialNumber} for ${finalDraft.cadetNameEnglish}.`,
+        }),
+        makeAuditEntry({
+          action: "QR_CODE_CREATED",
+          actorUid: actor.uid || actor.id,
+          actorName: actor.name || actor.email || "Administrator",
+          actorRole: actor.role || "admin",
+          targetType: "certificate",
+          targetId: certificateId,
+          userId: targetUserId,
+          cadetNumber: finalDraft.cadetNumber,
+          summary: `QR Code Created (${qrFields.qrMode === "custom" ? "Custom URL" : "Automatic Verification URL"}): ${qrFields.resolvedQrUrl}`,
+        }),
+        ...(pdfStorageUrl || pdfDownloadUrl
+          ? [
+              makeAuditEntry({
+                action: "CERTIFICATE_PDF_GENERATED",
+                actorUid: actor.uid || actor.id,
+                actorName: actor.name || actor.email || "Administrator",
+                actorRole: actor.role || "admin",
+                targetType: "certificate",
+                targetId: certificateId,
+                userId: targetUserId,
+                cadetNumber: finalDraft.cadetNumber,
+                summary: `Certificate PDF Generated (${pdfFileName}, ${pdfSizeBytes || 0} bytes).`,
+              }),
+              makeAuditEntry({
+                action: "PDF_STORAGE_SUCCESS",
+                actorUid: actor.uid || actor.id,
+                actorName: actor.name || actor.email || "Administrator",
+                actorRole: actor.role || "admin",
+                targetType: "certificate",
+                targetId: certificateId,
+                userId: targetUserId,
+                cadetNumber: finalDraft.cadetNumber,
+                summary: `PDF Storage Success (${pdfStorageProvider || "server_vault"}): ${issuedCert.pdfStoragePath || pdfFileName}`,
+              }),
+            ]
+          : []),
         makeAuditEntry({
           action: "CERTIFICATE_APPROVED_AND_ISSUED",
           actorUid: actor.uid || actor.id,
@@ -1743,10 +1982,26 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         });
       }
 
+      if (nextSnapshot.qrMode === "custom") {
+        const qrCheck = isValidCustomQrUrl(nextSnapshot.customQrUrl || "");
+        if (!qrCheck.valid) {
+          return res.status(400).json({ error: qrCheck.error || "Invalid custom QR URL." });
+        }
+        nextSnapshot.customQrUrl = qrCheck.normalizedUrl;
+      }
+
       const pdfFileName = `${nextCertId}.pdf`;
       let pdfSizeBytes: number | undefined;
       let pdfStorageUrl: string | undefined;
+      let pdfDownloadUrl = safeCleanText(req.body?.pdfDownloadUrl || "", 1200) || undefined;
+      const pdfStoragePath = safeCleanText(req.body?.pdfStoragePath || "", 400) || undefined;
+      const pdfStorageProviderRaw = safeCleanText(req.body?.pdfStorageProvider || "", 40);
+      let pdfStorageProvider: IssuedCertificate["pdfStorageProvider"] =
+        pdfStorageProviderRaw === "firebase_storage" || pdfStorageProviderRaw === "hybrid"
+          ? (pdfStorageProviderRaw as IssuedCertificate["pdfStorageProvider"])
+          : undefined;
       const pdfBuffer = decodePdfPayloadToBuffer(req.body?.pdfDataUri || req.body?.pdfBase64);
+      const requireStoredPdf = Boolean(req.body?.requireStoredPdf);
       if (pdfBuffer) {
         const targetPath = resolveConfinedCertPdfPath(pdfFileName);
         if (targetPath) {
@@ -1754,8 +2009,31 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
           fs.writeFileSync(targetPath, pdfBuffer);
           pdfSizeBytes = pdfBuffer.length;
           pdfStorageUrl = `/api/certificates/issued/${encodeURIComponent(nextCertId)}/pdf`;
+          if (!pdfDownloadUrl) pdfDownloadUrl = pdfStorageUrl;
+          pdfStorageProvider = pdfStorageProvider === "firebase_storage" ? "hybrid" : "server_vault";
         }
       }
+      if (requireStoredPdf && !pdfStorageUrl && !pdfDownloadUrl) {
+        store.auditLogs.unshift(
+          makeAuditEntry({
+            action: "PDF_STORAGE_FAILURE",
+            actorUid: actor.uid || actor.id,
+            actorName: actor.name || actor.email || "Administrator",
+            actorRole: actor.role || "admin",
+            targetType: "certificate",
+            targetId: nextCertId,
+            userId: prevCert.userId,
+            cadetNumber: nextSnapshot.cadetNumber,
+            summary: `Blocked reissue ${nextSerial}: PDF generation/permanent storage failed or payload was missing.`,
+          })
+        );
+        writeCertificateStore(store);
+        return res.status(400).json({
+          error: "Official PDF generation and permanent storage must succeed before certificate reissue can be finalized.",
+        });
+      }
+
+      const qrFields = resolveQrFieldsForCertificate({ draft: nextSnapshot, certificateId: nextCertId, req });
 
       const reissuedCert: IssuedCertificate = {
         ...prevCert,
@@ -1773,8 +2051,14 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         issuedByUid: actor.uid || actor.id,
         issuedByName: actor.name || actor.email || "Administrator",
         pdfStorageUrl,
+        pdfDownloadUrl: pdfDownloadUrl || pdfStorageUrl,
+        pdfStoragePath: pdfStoragePath || (pdfStorageUrl ? `server_vault/certificates/${pdfFileName}` : undefined),
+        pdfStorageProvider,
         pdfFileName,
         pdfSizeBytes,
+        qrMode: qrFields.qrMode,
+        customQrUrl: qrFields.customQrUrl,
+        resolvedQrUrl: qrFields.resolvedQrUrl,
         verificationUrl: `/verify-certificate/${nextCertId}`,
         certificateDataSnapshot: nextSnapshot,
         revokedAt: undefined,
@@ -1799,6 +2083,43 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       const diffs = computeDraftDiffs(prevCert.certificateDataSnapshot, nextSnapshot);
       store.auditLogs.unshift(
         makeAuditEntry({
+          action: "QR_CODE_CREATED",
+          actorUid: actor.uid || actor.id,
+          actorName: actor.name || actor.email || "Administrator",
+          actorRole: actor.role || "admin",
+          targetType: "certificate",
+          targetId: nextCertId,
+          userId: prevCert.userId,
+          cadetNumber: nextSnapshot.cadetNumber,
+          summary: `QR Code Created for Rev ${nextRevision} (${qrFields.qrMode}): ${qrFields.resolvedQrUrl}`,
+        }),
+        ...(pdfStorageUrl || pdfDownloadUrl
+          ? [
+              makeAuditEntry({
+                action: "CERTIFICATE_PDF_GENERATED",
+                actorUid: actor.uid || actor.id,
+                actorName: actor.name || actor.email || "Administrator",
+                actorRole: actor.role || "admin",
+                targetType: "certificate",
+                targetId: nextCertId,
+                userId: prevCert.userId,
+                cadetNumber: nextSnapshot.cadetNumber,
+                summary: `Certificate PDF Generated for Rev ${nextRevision} (${pdfFileName}).`,
+              }),
+              makeAuditEntry({
+                action: "PDF_STORAGE_SUCCESS",
+                actorUid: actor.uid || actor.id,
+                actorName: actor.name || actor.email || "Administrator",
+                actorRole: actor.role || "admin",
+                targetType: "certificate",
+                targetId: nextCertId,
+                userId: prevCert.userId,
+                cadetNumber: nextSnapshot.cadetNumber,
+                summary: `PDF Storage Success (${pdfStorageProvider || "server_vault"}): ${reissuedCert.pdfStoragePath || pdfFileName}`,
+              }),
+            ]
+          : []),
+        makeAuditEntry({
           action: "CERTIFICATE_REISSUED",
           actorUid: actor.uid || actor.id,
           actorName: actor.name || actor.email || "Administrator",
@@ -1818,6 +2139,185 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         issuedCertificate: reissuedCert,
         previousCertificate: store.issuedCertificates[prevIdx],
       });
+    }
+  );
+
+  // Admin: Update QR Code settings (Auto or Custom URL) for an issued certificate and optionally refresh stored canonical PDF
+  app.patch(
+    "/api/admin/certificates/issued/:certificateId/qr",
+    rateLimit(5 * 60 * 1000, 60),
+    requireAuth(certificateAdminRoles),
+    (req, res) => {
+      if (!verifySameOriginMutation(req)) {
+        return res.status(403).json({ error: "Cross-origin request rejected" });
+      }
+      const actor = (req as any).serverUser;
+      const certificateId = safeCleanText(req.params.certificateId, 128);
+      const store = readCertificateStore();
+      let idx = store.issuedCertificates.findIndex((c) => c.certificateId === certificateId);
+      if (idx < 0 && req.body?.certificateFallback && typeof req.body.certificateFallback === "object") {
+        const fb = req.body.certificateFallback as IssuedCertificate;
+        if (fb.certificateId === certificateId && fb.certificateDataSnapshot) {
+          store.issuedCertificates.unshift({
+            ...fb,
+            id: fb.id || certificateId,
+            certificateId,
+            cadetNumber: safeCleanText(fb.cadetNumber, 64) || "N/A",
+          });
+          idx = 0;
+        }
+      }
+      if (idx < 0) {
+        return res.status(404).json({ error: "Issued certificate not found" });
+      }
+      const existingCert = store.issuedCertificates[idx];
+      const qrMode = req.body?.qrMode === "custom" ? "custom" : "auto";
+      let customQrUrl = "";
+      if (qrMode === "custom") {
+        const check = isValidCustomQrUrl(req.body?.customQrUrl || "");
+        if (!check.valid) {
+          return res.status(400).json({ error: check.error || "Invalid custom QR URL." });
+        }
+        customQrUrl = check.normalizedUrl;
+      }
+
+      const nextSnapshot: CertificateDraftData = {
+        ...existingCert.certificateDataSnapshot,
+        qrMode,
+        customQrUrl,
+      };
+      const qrFields = resolveQrFieldsForCertificate({
+        draft: nextSnapshot,
+        certificateId: existingCert.certificateId,
+        req,
+      });
+
+      let pdfSizeBytes = existingCert.pdfSizeBytes;
+      let pdfStorageUrl = existingCert.pdfStorageUrl;
+      let pdfDownloadUrl = safeCleanText(req.body?.pdfDownloadUrl || "", 1200) || existingCert.pdfDownloadUrl;
+      const pdfStoragePath = safeCleanText(req.body?.pdfStoragePath || "", 400) || existingCert.pdfStoragePath;
+      const pdfStorageProviderRaw = safeCleanText(req.body?.pdfStorageProvider || "", 40);
+      let pdfStorageProvider = existingCert.pdfStorageProvider;
+
+      const pdfBuffer = decodePdfPayloadToBuffer(req.body?.pdfDataUri || req.body?.pdfBase64);
+      if (pdfBuffer) {
+        const targetPath = resolveConfinedCertPdfPath(existingCert.pdfFileName);
+        if (targetPath) {
+          ensureCertPdfDir();
+          fs.writeFileSync(targetPath, pdfBuffer);
+          pdfSizeBytes = pdfBuffer.length;
+          pdfStorageUrl = `/api/certificates/issued/${encodeURIComponent(existingCert.certificateId)}/pdf`;
+          if (!pdfDownloadUrl) pdfDownloadUrl = pdfStorageUrl;
+          pdfStorageProvider = pdfStorageProviderRaw === "firebase_storage" ? "hybrid" : "server_vault";
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const updatedCert: IssuedCertificate = {
+        ...existingCert,
+        qrMode: qrFields.qrMode,
+        customQrUrl: qrFields.customQrUrl,
+        resolvedQrUrl: qrFields.resolvedQrUrl,
+        pdfSizeBytes,
+        pdfStorageUrl,
+        pdfDownloadUrl: pdfDownloadUrl || pdfStorageUrl,
+        pdfStoragePath: pdfStoragePath || (pdfStorageUrl ? `server_vault/certificates/${existingCert.pdfFileName}` : undefined),
+        pdfStorageProvider,
+        certificateDataSnapshot: nextSnapshot,
+        updatedAt: nowIso,
+      };
+
+      store.issuedCertificates[idx] = updatedCert;
+      upsertPublicVerification(store, updatedCert);
+
+      store.auditLogs.unshift(
+        makeAuditEntry({
+          action: "QR_CODE_UPDATED",
+          actorUid: actor.uid || actor.id,
+          actorName: actor.name || actor.email || "Administrator",
+          actorRole: actor.role || "admin",
+          targetType: "certificate",
+          targetId: existingCert.certificateId,
+          userId: existingCert.userId,
+          cadetNumber: existingCert.cadetNumber,
+          summary: `QR Code Updated (${qrFields.qrMode === "custom" ? "Custom URL" : "Automatic Verification URL"}): ${qrFields.resolvedQrUrl}`,
+        }),
+        ...(pdfBuffer
+          ? [
+              makeAuditEntry({
+                action: "CERTIFICATE_PDF_GENERATED",
+                actorUid: actor.uid || actor.id,
+                actorName: actor.name || actor.email || "Administrator",
+                actorRole: actor.role || "admin",
+                targetType: "certificate",
+                targetId: existingCert.certificateId,
+                userId: existingCert.userId,
+                cadetNumber: existingCert.cadetNumber,
+                summary: `Regenerated & replaced stored canonical PDF after QR Code update (${existingCert.pdfFileName}).`,
+              }),
+              makeAuditEntry({
+                action: "PDF_STORAGE_SUCCESS",
+                actorUid: actor.uid || actor.id,
+                actorName: actor.name || actor.email || "Administrator",
+                actorRole: actor.role || "admin",
+                targetType: "certificate",
+                targetId: existingCert.certificateId,
+                userId: existingCert.userId,
+                cadetNumber: existingCert.cadetNumber,
+                summary: `Updated canonical PDF stored (${pdfStorageProvider || "server_vault"}).`,
+              }),
+            ]
+          : [])
+      );
+
+      writeCertificateStore(store);
+      return res.json({
+        success: true,
+        issuedCertificate: updatedCert,
+        publicVerification: buildPublicVerificationRecord(updatedCert),
+      });
+    }
+  );
+
+  // Admin: Record explicit certificate workflow / photo-loading / PDF audit events
+  app.post(
+    "/api/admin/certificates/audit-event",
+    rateLimit(5 * 60 * 1000, 120),
+    requireAuth(certificateAdminRoles),
+    (req, res) => {
+      if (!verifySameOriginMutation(req)) {
+        return res.status(403).json({ error: "Cross-origin request rejected" });
+      }
+      const actor = (req as any).serverUser;
+      const action = safeCleanText(req.body?.action || "", 80) as CertificateAuditEntry["action"];
+      const targetType =
+        req.body?.targetType === "application" ||
+        req.body?.targetType === "template" ||
+        req.body?.targetType === "profile"
+          ? req.body.targetType
+          : "certificate";
+      const targetId = safeCleanText(req.body?.targetId || "system", 128);
+      const userId = safeCleanText(req.body?.userId || "", 128) || undefined;
+      const cadetNumber = safeCleanText(req.body?.cadetNumber || "", 64) || undefined;
+      const summary = cleanMultilineText(req.body?.summary || "", 1000);
+      if (!action || !summary) {
+        return res.status(400).json({ error: "Audit action and summary are required" });
+      }
+      const store = readCertificateStore();
+      const entry = makeAuditEntry({
+        action,
+        actorUid: actor.uid || actor.id,
+        actorName: actor.name || actor.email || "Administrator",
+        actorRole: actor.role || "admin",
+        targetType,
+        targetId,
+        userId,
+        cadetNumber,
+        summary,
+      });
+      store.auditLogs.unshift(entry);
+      writeCertificateStore(store);
+      return res.status(201).json({ success: true, entry });
     }
   );
 

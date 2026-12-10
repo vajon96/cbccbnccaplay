@@ -27,6 +27,9 @@ import {
   UserX,
   Edit3,
   X,
+  Database,
+  Link2,
+  Unlink,
 } from "lucide-react";
 import {
   AdminAuditLogRecord,
@@ -38,7 +41,7 @@ import {
   DynamicProfileBundle,
   UserAccountRecord,
 } from "../../types/cadetProfile";
-import type { DeletionOperationMode } from "../../types/centralCadet";
+import type { CentralCadetRecord, DeletionOperationMode } from "../../types/centralCadet";
 import {
   addCadetAchievement,
   addCadetCertificate,
@@ -60,8 +63,16 @@ import {
   uploadCadetDocument,
   verifyCadetCertificate,
 } from "../../services/cadetSystemService";
-import { resolveMediaUrl } from "../../lib/api";
-import { getSession } from "../../lib/auth";
+import {
+  type CadetLinkingCompareResult,
+  compareCadetAccountWithHistorical,
+  searchHistoricalCadetsForLinking,
+  syncCadetProfileWithCentralDatabase,
+  unlinkCadetAccount,
+} from "../../services/cadetLinkingService";
+import { logAdminActivityEvent } from "../../services/certificateService";
+import { apiFetch, isJsonResponse, resolveMediaUrl } from "../../lib/api";
+import { getServerAuthHeaders, getSession } from "../../lib/auth";
 import { RecordDeletionModal } from "./RecordDeletionModal";
 import { IdentityCorrectionTab } from "./IdentityCorrectionTab";
 
@@ -133,11 +144,52 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
   const [cadets, setCadets] = useState<CadetProfileRecord[]>([]);
   const [orgConfig, setOrgConfig] = useState<CadetOrgConfig>(DEFAULT_CADET_ORG_CONFIG);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLogRecord[]>([]);
+  const [activityLogs, setActivityLogs] = useState<
+    Array<{
+      id: string;
+      adminId: string;
+      actorName: string;
+      actorRole: string;
+      action: string;
+      candidateId: string;
+      cadetNumber: string;
+      details: string;
+      timestamp: string;
+    }>
+  >([]);
+  const [auditSearch, setAuditSearch] = useState("");
   const [deletionTarget, setDeletionTarget] = useState<{
     userId: string;
     initialMode: DeletionOperationMode;
     label: string;
   } | null>(null);
+
+  // Central DB Sync & Unlink Modal State
+  const [syncTarget, setSyncTarget] = useState<{
+    userId: string;
+    displayName: string;
+    cadetNumber: string;
+    linkedRecordId: string;
+  } | null>(null);
+  const [syncSearchQuery, setSyncSearchQuery] = useState("");
+  const [syncSearchResults, setSyncSearchResults] = useState<CentralCadetRecord[]>([]);
+  const [syncSearching, setSyncSearching] = useState(false);
+  const [syncSelectedRecord, setSyncSelectedRecord] = useState<CentralCadetRecord | null>(null);
+  const [syncComparison, setSyncComparison] = useState<CadetLinkingCompareResult | null>(null);
+  const [syncCompareLoading, setSyncCompareLoading] = useState(false);
+  const [syncAllowReassign, setSyncAllowReassign] = useState(false);
+  const [syncConfirmChecked, setSyncConfirmChecked] = useState(false);
+  const [syncRemarks, setSyncRemarks] = useState("");
+  const [syncBusy, setSyncBusy] = useState(false);
+
+  const [unlinkTarget, setUnlinkTarget] = useState<{
+    userId: string;
+    displayName: string;
+    cadetNumber: string;
+    recordId: string;
+  } | null>(null);
+  const [unlinkReason, setUnlinkReason] = useState("");
+  const [unlinkBusy, setUnlinkBusy] = useState(false);
 
   // Sub-tab 1: Manage Cadet Designation state
   const [userSearch, setUserSearch] = useState("");
@@ -269,15 +321,23 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
   const loadAllData = async () => {
     setLoading(true);
     try {
-      const [directory, config, logs] = await Promise.all([
+      const headers = await getServerAuthHeaders().catch(() => ({}));
+      const [directory, config, logs, actRes] = await Promise.all([
         listRegisteredUsersAndCadets(),
         getCadetOrgConfig(),
         getCadetAdminAuditLogs().catch(() => []),
+        apiFetch("/api/admin/activity-logs", {
+          headers,
+          credentials: "include",
+        })
+          .then(async (r) => (r.ok && isJsonResponse(r) ? await r.json() : null))
+          .catch(() => null),
       ]);
       setUsers(directory.users);
       setCadets(directory.cadetProfiles);
       setOrgConfig(config);
       setAuditLogs(logs);
+      setActivityLogs(Array.isArray(actRes?.logs) ? actRes.logs : []);
       setOrgDraft({
         wings: config.wings.join("\n"),
         regiments: config.regiments.join("\n"),
@@ -501,6 +561,156 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
     await Promise.all([openCadetDetail(activeBundle.user.uid), loadAllData()]);
   };
 
+  const openSyncWithCentralModal = async (params: {
+    userId: string;
+    displayName: string;
+    cadetNumber: string;
+    linkedRecordId?: string;
+  }) => {
+    const initialSearch = params.cadetNumber || params.displayName || "";
+    setSyncTarget({
+      userId: params.userId,
+      displayName: params.displayName,
+      cadetNumber: params.cadetNumber,
+      linkedRecordId: params.linkedRecordId || "",
+    });
+    setSyncSearchQuery(initialSearch);
+    setSyncSearchResults([]);
+    setSyncSelectedRecord(null);
+    setSyncComparison(null);
+    setSyncAllowReassign(false);
+    setSyncConfirmChecked(false);
+    setSyncRemarks("");
+    setSyncSearching(true);
+
+    try {
+      const searchRes = await searchHistoricalCadetsForLinking(initialSearch, "ALL");
+      const recs = searchRes.records || [];
+      setSyncSearchResults(recs);
+      const exactMatch =
+        recs.find(
+          (r) =>
+            (params.linkedRecordId && r.internalRecordId === params.linkedRecordId) ||
+            (params.cadetNumber &&
+              r.cadetNumber.trim().toLowerCase() === params.cadetNumber.trim().toLowerCase())
+        ) || recs[0];
+      if (exactMatch) {
+        await handleSelectSyncRecord(params.userId, exactMatch);
+      }
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to search Central Cadet Database.");
+    } finally {
+      setSyncSearching(false);
+    }
+  };
+
+  const handleSearchSyncRecords = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSyncSearching(true);
+    try {
+      const res = await searchHistoricalCadetsForLinking(syncSearchQuery, "ALL");
+      setSyncSearchResults(res.records || []);
+    } catch (err: any) {
+      notify("error", err?.message || "Central Cadet Database search failed.");
+    } finally {
+      setSyncSearching(false);
+    }
+  };
+
+  const handleSelectSyncRecord = async (userId: string, record: CentralCadetRecord) => {
+    setSyncSelectedRecord(record);
+    setSyncConfirmChecked(false);
+    setSyncAllowReassign(false);
+    setSyncCompareLoading(true);
+    try {
+      const cmp = await compareCadetAccountWithHistorical(userId, record.internalRecordId);
+      setSyncComparison(cmp);
+    } catch (err: any) {
+      setSyncComparison(null);
+      notify("error", err?.message || "Could not load comparison preview.");
+    } finally {
+      setSyncCompareLoading(false);
+    }
+  };
+
+  const handleConfirmSyncWithCentral = async () => {
+    if (!syncTarget || !syncSelectedRecord) return;
+    if (!syncConfirmChecked) {
+      notify("error", "Please confirm synchronization before applying Central Database data.");
+      return;
+    }
+    const hasConflict = Boolean(
+      syncComparison?.conflicts.recordLinkedToOtherUser ||
+        syncComparison?.conflicts.userLinkedToOtherRecord
+    );
+    if (hasConflict && !syncAllowReassign) {
+      notify(
+        "error",
+        "1-to-1 link conflict detected. Confirm reassignment to overwrite existing link."
+      );
+      return;
+    }
+    setSyncBusy(true);
+    try {
+      const res = await syncCadetProfileWithCentralDatabase({
+        userId: syncTarget.userId,
+        recordId: syncSelectedRecord.internalRecordId,
+        confirmSync: true,
+        allowReassign: syncAllowReassign,
+        adminRemarks:
+          syncRemarks.trim() || "Synchronized with Central Cadet Database by Administrator.",
+      });
+      notify(
+        "success",
+        `Synchronized ${res.cadetProfile?.fullNameEnglish || syncTarget.displayName} with Central Record ${res.historicalRecord.cadetNumber}. Login credentials preserved.`
+      );
+      const syncedUid = syncTarget.userId;
+      setSyncTarget(null);
+      setSyncComparison(null);
+      setSyncSelectedRecord(null);
+      if (activeBundle?.user.uid === syncedUid) {
+        await openCadetDetail(syncedUid);
+      }
+      await loadAllData();
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to synchronize with Central Cadet Database.");
+    } finally {
+      setSyncBusy(false);
+    }
+  };
+
+  const handleConfirmUnlinkCentral = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!unlinkTarget) return;
+    if (!unlinkReason.trim()) {
+      notify("error", "Please provide an official reason for unlinking the Central record.");
+      return;
+    }
+    setUnlinkBusy(true);
+    try {
+      const res = await unlinkCadetAccount({
+        userId: unlinkTarget.userId,
+        recordId: unlinkTarget.recordId || undefined,
+        reason: unlinkReason.trim(),
+      });
+      notify(
+        "success",
+        `Unlinked ${unlinkTarget.displayName} from Central Cadet Record ${res.removedCadetNumber || unlinkTarget.cadetNumber}.`
+      );
+      const uid = unlinkTarget.userId;
+      setUnlinkTarget(null);
+      setUnlinkReason("");
+      if (activeBundle?.user.uid === uid) {
+        await openCadetDetail(uid);
+      }
+      await loadAllData();
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to unlink Central Cadet record.");
+    } finally {
+      setUnlinkBusy(false);
+    }
+  };
+
   const handleUpdateLifecycleStatus = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeBundle?.cadetProfile) return;
@@ -512,6 +722,12 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
         statusForm.reason,
         statusForm.endDate
       );
+      void logAdminActivityEvent({
+        action: "ADMIN_DATA_UPDATED",
+        candidateId: activeBundle.user.uid,
+        cadetNumber: activeBundle.cadetProfile.cadetNumber,
+        details: `Updated Cadet Lifecycle Status to ${statusForm.cadetStatus}. ${statusForm.reason || ""}`.trim(),
+      });
       notify("success", `Cadet status updated to ${statusForm.cadetStatus}. Historical records preserved.`);
       await refreshActiveBundle();
     } catch (err: any) {
@@ -533,6 +749,12 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
         previousProfileCadetNumber: numberForm.previousProfileCadetNumber.trim(),
         changeReason: numberForm.changeReason.trim(),
       });
+      void logAdminActivityEvent({
+        action: "ADMIN_DATA_UPDATED",
+        candidateId: activeBundle.user.uid,
+        cadetNumber: res.cadetProfile.currentProfileCadetNumber,
+        details: `Updated Cadet Numbers (Official: ${res.cadetProfile.officialCadetNumber}, Profile: ${res.cadetProfile.currentProfileCadetNumber}). Reason: ${numberForm.changeReason.trim()}`,
+      });
       notify(
         "success",
         `Cadet Numbers updated: Official (${res.cadetProfile.officialCadetNumber}) · Current Profile (${res.cadetProfile.currentProfileCadetNumber}) · Previous (${res.cadetProfile.previousProfileCadetNumber || "None"}).`
@@ -552,6 +774,12 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
     setActionBusy(true);
     try {
       await promoteOrAppointCadet(activeBundle.user.uid, promoteForm);
+      void logAdminActivityEvent({
+        action: "ADMIN_DATA_UPDATED",
+        candidateId: activeBundle.user.uid,
+        cadetNumber: activeBundle.cadetProfile.cadetNumber,
+        details: `Updated Cadet Rank/Appointment to ${promoteForm.rank} (${promoteForm.appointmentTitle || "General"}).`,
+      });
       notify("success", `Updated rank to ${promoteForm.rank}. Previous rank history preserved.`);
       setPromoteForm((p) => ({ ...p, approvalNotes: "" }));
       await refreshActiveBundle();
@@ -571,6 +799,12 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
         ...trainingForm,
         verificationStatus: "Verified",
       });
+      void logAdminActivityEvent({
+        action: "ADMIN_DATA_UPDATED",
+        candidateId: activeBundle.user.uid,
+        cadetNumber: activeBundle.cadetProfile.cadetNumber,
+        details: `Added verified training record: ${trainingForm.title.trim()}.`,
+      });
       notify("success", "Verified training record added.");
       setTrainingForm((p) => ({ ...p, title: "", location: "", remarks: "" }));
       await refreshActiveBundle();
@@ -587,6 +821,12 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
     setActionBusy(true);
     try {
       await addCadetCertificate(activeBundle.user.uid, certForm);
+      void logAdminActivityEvent({
+        action: "ADMIN_DATA_UPDATED",
+        candidateId: activeBundle.user.uid,
+        cadetNumber: activeBundle.cadetProfile.cadetNumber,
+        details: `Added verified cadet certificate record: ${certForm.certificateName.trim()}.`,
+      });
       notify("success", "Certificate added.");
       setCertForm((p) => ({ ...p, certificateName: "", certificateNumber: "" }));
       await refreshActiveBundle();
@@ -603,6 +843,12 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
     setActionBusy(true);
     try {
       await recordCadetAttendance(activeBundle.user.uid, attendanceForm);
+      void logAdminActivityEvent({
+        action: "ADMIN_DATA_UPDATED",
+        candidateId: activeBundle.user.uid,
+        cadetNumber: activeBundle.cadetProfile.cadetNumber,
+        details: `Recorded attendance (${attendanceForm.status}) for ${attendanceForm.eventTitle}.`,
+      });
       notify("success", `Attendance (${attendanceForm.status}) recorded.`);
       setAttendanceForm((p) => ({ ...p, remarks: "" }));
       await refreshActiveBundle();
@@ -621,6 +867,12 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
       await addCadetAchievement(activeBundle.user.uid, {
         ...achievementForm,
         verified: true,
+      });
+      void logAdminActivityEvent({
+        action: "ADMIN_DATA_UPDATED",
+        candidateId: activeBundle.user.uid,
+        cadetNumber: activeBundle.cadetProfile.cadetNumber,
+        details: `Added verified achievement: ${achievementForm.title.trim()}.`,
       });
       notify("success", "Achievement added to cadet record.");
       setAchievementForm((p) => ({ ...p, title: "", description: "" }));
@@ -667,6 +919,12 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
       await uploadCadetDocument(activeBundle.user.uid, {
         ...docForm,
         approvalStatus: "Approved",
+      });
+      void logAdminActivityEvent({
+        action: "ADMIN_DATA_UPDATED",
+        candidateId: activeBundle.user.uid,
+        cadetNumber: activeBundle.cadetProfile.cadetNumber,
+        details: `Uploaded institutional vault document: ${docForm.title.trim()}.`,
       });
       notify("success", "Approved institutional document stored in Cadet Vault.");
       setDocForm({
@@ -1558,6 +1816,22 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                           <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
                             <button
                               type="button"
+                              onClick={() =>
+                                void openSyncWithCentralModal({
+                                  userId: c.userId,
+                                  displayName: c.fullNameEnglish,
+                                  cadetNumber: c.currentProfileCadetNumber || c.cadetNumber || "",
+                                  linkedRecordId: c.centralRecordId || "",
+                                })
+                              }
+                              title="Sync with Central Cadet Database"
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 font-bold text-[11px] cursor-pointer"
+                            >
+                              <Database size={11} />
+                              <span>Sync DB</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => void openCadetDetail(c.userId)}
                               className="px-3 py-1.5 rounded-lg bg-[#C5A059] text-[#002147] font-extrabold text-[11px] cursor-pointer"
                             >
@@ -1629,6 +1903,51 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
                   </h3>
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void openSyncWithCentralModal({
+                        userId: activeBundle.user.uid,
+                        displayName: activeBundle.cadetProfile!.fullNameEnglish,
+                        cadetNumber:
+                          activeBundle.cadetProfile!.currentProfileCadetNumber ||
+                          activeBundle.cadetProfile!.cadetNumber ||
+                          "",
+                        linkedRecordId:
+                          activeBundle.cadetProfile!.centralRecordId ||
+                          activeBundle.historicalRecord?.internalRecordId ||
+                          "",
+                      })
+                    }
+                    className="px-3 py-2 rounded-xl bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-xs font-extrabold text-sky-100 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Database size={14} /> Sync / Relink Central DB
+                  </button>
+                  {(activeBundle.cadetProfile.centralRecordId ||
+                    activeBundle.user.linkedHistoricalCadetId ||
+                    activeBundle.cadetProfile.cadetNumber) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setUnlinkTarget({
+                          userId: activeBundle.user.uid,
+                          displayName: activeBundle.cadetProfile!.fullNameEnglish,
+                          cadetNumber:
+                            activeBundle.cadetProfile!.officialCadetNumber ||
+                            activeBundle.cadetProfile!.cadetNumber ||
+                            "",
+                          recordId:
+                            activeBundle.cadetProfile!.centralRecordId ||
+                            activeBundle.user.linkedHistoricalCadetId ||
+                            "",
+                        });
+                        setUnlinkReason("");
+                      }}
+                      className="px-3 py-2 rounded-xl bg-orange-500/20 hover:bg-orange-500/30 border border-orange-400/40 text-xs font-bold text-orange-200 flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Unlink size={13} /> Unlink Central Record
+                    </button>
+                  )}
                   <Link
                     to={`/verify-cadet/${encodeURIComponent(activeBundle.cadetProfile.publicVerificationId)}`}
                     target="_blank"
@@ -2651,44 +2970,111 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
       )}
 
       {/* TAB 4: ADMIN AUDIT LOGS */}
-      {subTab === "audit" && (
-        <div className="bg-[#061830] border border-white/10 rounded-2xl overflow-hidden">
-          {auditLogs.length === 0 ? (
-            <div className="p-10 text-center text-xs text-slate-400">
-              No administrative Cadet audit records logged yet.
+      {subTab === "audit" && (() => {
+        const mergedRows = [
+          ...activityLogs.map((l) => ({
+            id: `${l.id}_${l.action}`,
+            timestamp: l.timestamp,
+            adminId: l.adminId,
+            actorName: l.actorName,
+            action: l.action,
+            candidateId: l.candidateId || l.cadetNumber || "—",
+            details: l.details,
+          })),
+          ...auditLogs
+            .filter(
+              (a) =>
+                !activityLogs.some(
+                  (act) => act.id === a.id || (act.timestamp === a.timestamp && act.action === a.action)
+                )
+            )
+            .map((a) => ({
+              id: a.id,
+              timestamp: a.timestamp,
+              adminId: a.actorUid,
+              actorName: a.actorName,
+              action: a.action,
+              candidateId: a.targetCadetNumber || a.targetUserId || "—",
+              details: a.details,
+            })),
+        ]
+          .filter((row) => {
+            const q = auditSearch.trim().toLowerCase();
+            if (!q) return true;
+            return (
+              row.adminId.toLowerCase().includes(q) ||
+              row.actorName.toLowerCase().includes(q) ||
+              row.action.toLowerCase().includes(q) ||
+              row.candidateId.toLowerCase().includes(q) ||
+              row.details.toLowerCase().includes(q)
+            );
+          })
+          .sort((a, b) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")));
+
+        return (
+          <div className="bg-[#061830] border border-white/10 rounded-2xl overflow-hidden">
+            <div className="p-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-white">
+                  Unified Admin Activity &amp; Audit Log ({mergedRows.length})
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Tracks Admin ID, Action, Candidate ID, and Date &amp; Time across Cadet Linking, Sync, Unlink, Certificate Approvals, QR Updates, PDF Storage, and Photo Errors.
+                </p>
+              </div>
+              <div className="relative w-full sm:w-72">
+                <Search size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={auditSearch}
+                  onChange={(e) => setAuditSearch(e.target.value)}
+                  placeholder="Filter Admin ID, Action, Candidate ID..."
+                  className="w-full pl-8 pr-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-xs text-white"
+                />
+              </div>
             </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-[#020B18] text-[10px] uppercase tracking-wider text-slate-400">
-                  <tr>
-                    <th className="px-4 py-3">Timestamp</th>
-                    <th className="px-4 py-3">Administrator</th>
-                    <th className="px-4 py-3">Action</th>
-                    <th className="px-4 py-3">Target</th>
-                    <th className="px-4 py-3">Details</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/10">
-                  {auditLogs.map((log) => (
-                    <tr key={log.id} className="hover:bg-white/[0.03]">
-                      <td className="px-4 py-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
-                        {log.timestamp ? new Date(log.timestamp).toLocaleString() : "—"}
-                      </td>
-                      <td className="px-4 py-3 font-bold text-white">{log.actorName}</td>
-                      <td className="px-4 py-3 font-mono text-[#C5A059]">{log.action}</td>
-                      <td className="px-4 py-3 font-mono text-slate-300">
-                        {log.targetCadetNumber || log.targetUserId}
-                      </td>
-                      <td className="px-4 py-3 text-slate-300">{log.details}</td>
+            {mergedRows.length === 0 ? (
+              <div className="p-10 text-center text-xs text-slate-400">
+                No administrative Cadet or Certificate audit records logged yet.
+              </div>
+            ) : (
+              <div className="overflow-x-auto max-h-[640px] overflow-y-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#020B18] text-[10px] uppercase tracking-wider text-slate-400 sticky top-0">
+                    <tr>
+                      <th className="px-4 py-3">Date &amp; Time</th>
+                      <th className="px-4 py-3">Admin ID / Actor</th>
+                      <th className="px-4 py-3">Action</th>
+                      <th className="px-4 py-3">Candidate / Target ID</th>
+                      <th className="px-4 py-3">Details</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
+                  </thead>
+                  <tbody className="divide-y divide-white/10">
+                    {mergedRows.map((log) => (
+                      <tr key={log.id} className="hover:bg-white/[0.03]">
+                        <td className="px-4 py-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                          {log.timestamp ? new Date(log.timestamp).toLocaleString() : "—"}
+                        </td>
+                        <td className="px-4 py-3">
+                          <p className="font-bold text-white">{log.actorName}</p>
+                          <p className="font-mono text-[10px] text-slate-400">{log.adminId}</p>
+                        </td>
+                        <td className="px-4 py-3 font-mono text-[#C5A059] font-bold">
+                          {log.action}
+                        </td>
+                        <td className="px-4 py-3 font-mono text-slate-200">
+                          {log.candidateId}
+                        </td>
+                        <td className="px-4 py-3 text-slate-300">{log.details}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* TAB 5: ID & NUMBER CORRECTION */}
       {subTab === "id-correction" && (
@@ -2697,6 +3083,315 @@ export const CadetManagementWorkspace: React.FC<CadetManagementWorkspaceProps> =
           onNotify={onNotify}
           onChanged={loadAllData}
         />
+      )}
+
+      {/* CENTRAL CADET DATABASE SYNC / RELINK MODAL */}
+      {syncTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-[#061830] border border-[#C5A059]/40 text-white rounded-2xl max-w-5xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-3.5 bg-[#002147] border-b border-white/10 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-extrabold flex items-center gap-2">
+                  <Database size={16} className="text-[#C5A059]" />
+                  <span>Sync with Central Cadet Database — {syncTarget.displayName}</span>
+                </h3>
+                <p className="text-[11px] text-slate-300">
+                  Search a Central Cadet record, compare existing vs. Central data side by side, and confirm synchronization. Login credentials &amp; personal photos remain strictly preserved.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSyncTarget(null)}
+                className="p-1.5 rounded-lg hover:bg-white/15 text-slate-300 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+              {/* Central DB Search Bar */}
+              <form onSubmit={handleSearchSyncRecords} className="flex flex-wrap gap-2">
+                <div className="relative flex-1 min-w-[220px]">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    value={syncSearchQuery}
+                    onChange={(e) => setSyncSearchQuery(e.target.value)}
+                    placeholder="Search Central Cadet Database by Cadet Number or Name..."
+                    className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={syncSearching}
+                  className="px-4 py-2 rounded-xl bg-[#C5A059] text-[#002147] font-extrabold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {syncSearching ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />}
+                  <span>Search Central Records</span>
+                </button>
+              </form>
+
+              {/* Matching Central Records */}
+              <div className="space-y-2 max-h-44 overflow-y-auto">
+                {syncSearchResults.length === 0 ? (
+                  <p className="text-slate-400 text-center py-4">
+                    {syncSearching ? "Searching Central Cadet Database..." : "No Central Cadet records match this query."}
+                  </p>
+                ) : (
+                  syncSearchResults.map((rec) => {
+                    const selected = syncSelectedRecord?.internalRecordId === rec.internalRecordId;
+                    const claimedElsewhere =
+                      rec.claimStatus === "CLAIMED" &&
+                      rec.claimedByUserId &&
+                      rec.claimedByUserId !== syncTarget.userId;
+                    return (
+                      <button
+                        key={rec.internalRecordId}
+                        type="button"
+                        onClick={() => void handleSelectSyncRecord(syncTarget.userId, rec)}
+                        className={`w-full text-left p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 cursor-pointer ${
+                          selected
+                            ? "bg-[#C5A059]/15 border-[#C5A059]"
+                            : "bg-[#020B18] border-white/10 hover:border-white/25"
+                        }`}
+                      >
+                        <div>
+                          <p className="font-extrabold text-white">
+                            {rec.fullName} ·{" "}
+                            <span className="font-mono text-[#C5A059]">{rec.cadetNumber}</span>
+                          </p>
+                          <p className="text-[11px] text-slate-400">
+                            {rec.rank || "Cadet"} · Batch {rec.batch || "—"} · {rec.wing} Wing · {rec.institution || "CBCC"}
+                          </p>
+                        </div>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                            claimedElsewhere
+                              ? "bg-amber-500/20 text-amber-200 border-amber-400/40"
+                              : rec.claimStatus === "CLAIMED"
+                                ? "bg-emerald-500/20 text-emerald-200 border-emerald-400/40"
+                                : "bg-white/10 text-slate-200 border-white/20"
+                          }`}
+                        >
+                          {claimedElsewhere
+                            ? `Linked to ${rec.claimedByPermanentUserId || rec.claimedByUserId}`
+                            : rec.claimStatus === "CLAIMED"
+                              ? "Currently Linked"
+                              : "Available"}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Side-by-Side Comparison */}
+              {syncCompareLoading && (
+                <div className="py-6 flex items-center justify-center gap-2 text-slate-300">
+                  <Loader2 size={16} className="animate-spin text-[#C5A059]" />
+                  <span>Comparing existing user profile with Central Database record...</span>
+                </div>
+              )}
+
+              {syncComparison && syncSelectedRecord && (
+                <div className="space-y-4">
+                  {(syncComparison.conflicts.recordLinkedToOtherUser ||
+                    syncComparison.conflicts.userLinkedToOtherRecord) && (
+                    <div className="p-3.5 rounded-xl bg-amber-500/15 border border-amber-400/40 text-amber-100 space-y-2">
+                      <p className="font-extrabold flex items-center gap-1.5">
+                        <AlertTriangle size={15} className="text-amber-300" />
+                        <span>1-to-1 Central Link Conflict Detected</span>
+                      </p>
+                      {syncComparison.conflicts.recordLinkedToOtherUser && (
+                        <p>
+                          Central Record <strong>{syncSelectedRecord.cadetNumber}</strong> is currently linked to{" "}
+                          <strong>{syncComparison.conflicts.existingOwnerName || syncComparison.conflicts.existingOwnerUserId}</strong>.
+                        </p>
+                      )}
+                      {syncComparison.conflicts.userLinkedToOtherRecord && (
+                        <p>
+                          This user is already linked to Central Cadet No.{" "}
+                          <strong>{syncComparison.conflicts.userExistingCadetNumber}</strong>.
+                        </p>
+                      )}
+                      <label className="flex items-center gap-2 font-bold cursor-pointer pt-1">
+                        <input
+                          type="checkbox"
+                          checked={syncAllowReassign}
+                          onChange={(e) => setSyncAllowReassign(e.target.checked)}
+                        />
+                        <span>Confirm 1-to-1 reassignment (safely unlinks previous binding)</span>
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div className="p-4 rounded-xl bg-[#020B18] border border-white/10 space-y-2">
+                      <p className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
+                        Existing Profile Info
+                      </p>
+                      <div className="flex items-center gap-3 pb-2 border-b border-white/10">
+                        <div className="w-14 h-16 rounded-lg bg-[#061830] border border-white/15 overflow-hidden flex items-center justify-center shrink-0">
+                          {syncComparison.account.userProfilePhotoUrl ? (
+                            <img
+                              src={resolveMediaUrl(syncComparison.account.userProfilePhotoUrl)}
+                              alt="Existing personal"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="text-[9px] text-slate-500 px-1 text-center">No Personal Photo</span>
+                          )}
+                        </div>
+                        <div>
+                          <p className="font-bold text-white">{syncComparison.account.displayName}</p>
+                          <p className="font-mono text-[11px] text-slate-400">
+                            {syncComparison.account.email}
+                          </p>
+                          <p className="text-[10px] text-emerald-300 mt-0.5">
+                            Personal Photo &amp; Login Credentials Preserved
+                          </p>
+                        </div>
+                      </div>
+                      <p><strong>Father:</strong> {syncComparison.account.fatherName || "—"}</p>
+                      <p><strong>Mother:</strong> {syncComparison.account.motherName || "—"}</p>
+                      <p><strong>DOB:</strong> {syncComparison.account.dob || "—"}</p>
+                      <p><strong>Institution:</strong> {syncComparison.account.institution || "—"}</p>
+                    </div>
+
+                    <div className="p-4 rounded-xl bg-[#020B18] border border-[#C5A059]/40 space-y-2">
+                      <p className="text-[11px] font-extrabold uppercase tracking-wider text-[#C5A059]">
+                        New Central Database Info
+                      </p>
+                      <div className="flex items-center gap-3 pb-2 border-b border-white/10">
+                        <div className="w-14 h-16 rounded-lg bg-[#061830] border border-[#C5A059]/40 overflow-hidden flex items-center justify-center shrink-0">
+                          {syncComparison.historicalRecord.originalPhotoUrl ||
+                          syncComparison.historicalRecord.profilePhotoUrl ? (
+                            <img
+                              src={resolveMediaUrl(
+                                syncComparison.historicalRecord.originalPhotoUrl ||
+                                  syncComparison.historicalRecord.profilePhotoUrl ||
+                                  ""
+                              )}
+                              alt="Central official"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : (
+                            <span className="text-[9px] text-slate-500 px-1 text-center">No Central Photo</span>
+                          )}
+                        </div>
+                        <div>
+                          <p className="font-bold text-white">{syncComparison.historicalRecord.fullName}</p>
+                          <p className="font-mono text-[11px] text-[#C5A059]">
+                            Cadet No: {syncComparison.historicalRecord.cadetNumber}
+                          </p>
+                          <p className="text-[10px] text-sky-300 mt-0.5">
+                            Stored separately as Official Historical Photo
+                          </p>
+                        </div>
+                      </div>
+                      <p><strong>Rank / Wing:</strong> {syncComparison.historicalRecord.rank || "Cadet"} · {syncComparison.historicalRecord.wing}</p>
+                      <p><strong>Batch:</strong> {syncComparison.historicalRecord.batch || "—"}</p>
+                      <p><strong>Father:</strong> {syncComparison.historicalRecord.fatherName || "—"}</p>
+                      <p><strong>Mother:</strong> {syncComparison.historicalRecord.motherName || "—"}</p>
+                      <p><strong>Institution:</strong> {syncComparison.historicalRecord.institution || "—"}</p>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                      Synchronization Audit Remarks (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={syncRemarks}
+                      onChange={(e) => setSyncRemarks(e.target.value)}
+                      placeholder="e.g., Synced official Central archive record after verification"
+                      className="w-full px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-white"
+                    />
+                  </div>
+
+                  <label className="flex items-center gap-2 p-3 rounded-xl bg-emerald-500/10 border border-emerald-400/30 font-bold text-emerald-100 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={syncConfirmChecked}
+                      onChange={(e) => setSyncConfirmChecked(e.target.checked)}
+                    />
+                    <span>
+                      I confirm updating this cadet profile with verified Central Cadet Database data (explicit Admin confirmation required)
+                    </span>
+                  </label>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 bg-[#002147] border-t border-white/10 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSyncTarget(null)}
+                className="px-4 py-2 rounded-xl bg-white/10 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={syncBusy || !syncSelectedRecord || !syncConfirmChecked}
+                onClick={() => void handleConfirmSyncWithCentral()}
+                className="px-5 py-2 rounded-xl bg-[#C5A059] text-[#002147] text-xs font-black flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+              >
+                {syncBusy ? <Loader2 size={14} className="animate-spin" /> : <Link2 size={14} />}
+                <span>Confirm &amp; Synchronize Profile</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* UNLINK CENTRAL CADET RECORD MODAL */}
+      {unlinkTarget && (
+        <div className="fixed inset-0 z-50 bg-slate-950/85 backdrop-blur-xs flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmUnlinkCentral}
+            className="bg-[#061830] border border-orange-400/40 text-white rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl text-xs"
+          >
+            <div className="flex items-center gap-2 text-orange-300">
+              <Unlink size={18} />
+              <h3 className="text-base font-extrabold">Unlink Central Cadet Record</h3>
+            </div>
+            <p className="text-slate-300">
+              Unlinking <strong>{unlinkTarget.displayName}</strong> from Central Record{" "}
+              <strong className="font-mono text-[#C5A059]">{unlinkTarget.cadetNumber || "—"}</strong>{" "}
+              preserves both the user login account and the Central historical record for future relinking.
+            </p>
+            <div>
+              <label className="block font-bold text-slate-300 mb-1">Official Unlink Reason *</label>
+              <textarea
+                rows={3}
+                required
+                value={unlinkReason}
+                onChange={(e) => setUnlinkReason(e.target.value)}
+                placeholder="Enter reason for unlinking..."
+                className="w-full px-3 py-2 rounded-xl bg-[#020B18] border border-white/15 text-white"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setUnlinkTarget(null)}
+                className="px-4 py-2 rounded-xl bg-white/10 font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={unlinkBusy}
+                className="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-400 text-[#002147] font-black flex items-center gap-1.5 cursor-pointer"
+              >
+                {unlinkBusy && <Loader2 size={14} className="animate-spin" />}
+                <span>Confirm Unlink</span>
+              </button>
+            </div>
+          </form>
+        </div>
       )}
 
       <RecordDeletionModal

@@ -11,9 +11,11 @@ import {
   FileCheck2,
   FileText,
   History,
+  Link2,
   Loader2,
   Plus,
   Printer,
+  QrCode,
   RefreshCw,
   RotateCcw,
   Save,
@@ -26,6 +28,7 @@ import {
   X,
   XCircle,
 } from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
 import {
   CERTIFICATE_PURPOSES,
   CERTIFICATE_RANK_OPTIONS,
@@ -34,7 +37,9 @@ import {
   DEFAULT_COLLEGE_LOGO_PATH,
   buildDefaultCertificateDraft,
   computeMissingCertificateFields,
+  isValidCustomQrUrl,
   renderCertificateBodyTemplate,
+  resolveCertificateQrUrl,
 } from "../../lib/certificateTemplates";
 import { listRegisteredUsersAndCadets } from "../../services/cadetSystemService";
 import type { CadetProfileRecord, UserAccountRecord } from "../../types/cadetProfile";
@@ -46,10 +51,13 @@ import {
   adminSaveCertificateApplication,
   adminSetDuplicateAllowance,
   adminUpdateCertificateTemplate,
+  adminUpdateIssuedCertificateQr,
   DuplicateOverrideEntry,
   fetchStoredCertificatePdfBlob,
   getAdminCadetAutoFillBundle,
   getAdminCertificatesOverview,
+  logCertificateAuditEvent,
+  storeCertificatePdfPermanent,
 } from "../../services/certificateService";
 import type {
   CertificateApplication,
@@ -62,8 +70,10 @@ import type {
   RankUpdateScope,
 } from "../../types/certificate";
 import {
+  CandidatePhotoLoadError,
   printCertificateElement,
   renderCertificateElementToPdf,
+  resolveImageToSafePngDataUrl,
   triggerBlobDownload,
 } from "../../utils/certificatePdf";
 import { CertificateRenderer } from "../certificates/CertificateRenderer";
@@ -145,7 +155,14 @@ export const CertificateManagementWorkspace: React.FC<
   const [editRankScope, setEditRankScope] = useState<RankUpdateScope>("certificate_only");
   const [editReviewNotes, setEditReviewNotes] = useState("");
   const [revisionReason, setRevisionReason] = useState("");
-  const [allowMissingPhotoOverride, setAllowMissingPhotoOverride] = useState(true);
+  const [allowMissingPhotoOverride, setAllowMissingPhotoOverride] = useState(false);
+  const [directAllowMissingPhoto, setDirectAllowMissingPhoto] = useState(false);
+  const [photoErrorState, setPhotoErrorState] = useState<{
+    context: "approve" | "direct" | "reissue" | "qr_update";
+    message: string;
+    sourceUrl: string;
+  } | null>(null);
+  const [retryingPhoto, setRetryingPhoto] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
 
   // Direct Generate Certificate Modal State
@@ -166,8 +183,10 @@ export const CertificateManagementWorkspace: React.FC<
     DEFAULT_CERTIFICATE_TEMPLATE
   );
 
-  // Issued View / Reissue / Revoke Modals
+  // Issued View / QR Editor / Reissue / Revoke Modals
   const [viewingIssued, setViewingIssued] = useState<IssuedCertificate | null>(null);
+  const [qrEditMode, setQrEditMode] = useState<"auto" | "custom">("auto");
+  const [qrEditCustomUrl, setQrEditCustomUrl] = useState("");
   const [reissuingCert, setReissuingCert] = useState<IssuedCertificate | null>(null);
   const [reissueDraft, setReissueDraft] = useState<CertificateDraftData | null>(null);
   const [reissueReason, setReissueReason] = useState("");
@@ -183,7 +202,6 @@ export const CertificateManagementWorkspace: React.FC<
     certificateId: string;
     isRevoked?: boolean;
   } | null>(null);
-  const reissueExportRef = useRef<HTMLDivElement>(null);
   const modalPreviewRef = useRef<HTMLDivElement>(null);
   const appPreviewRef = useRef<HTMLDivElement>(null);
 
@@ -212,7 +230,8 @@ export const CertificateManagementWorkspace: React.FC<
           setEditRankScope(firstPending.rankScope || "certificate_only");
           setEditReviewNotes(firstPending.adminReviewNotes || "");
           setRevisionReason(firstPending.rejectionOrRevisionReason || "");
-          setAllowMissingPhotoOverride(true);
+          setAllowMissingPhotoOverride(false);
+          setPhotoErrorState(null);
         }
       }
     } catch (err: any) {
@@ -237,7 +256,8 @@ export const CertificateManagementWorkspace: React.FC<
     setEditRankScope(appItem.rankScope || "certificate_only");
     setEditReviewNotes(appItem.adminReviewNotes || "");
     setRevisionReason(appItem.rejectionOrRevisionReason || "");
-    setAllowMissingPhotoOverride(true);
+    setAllowMissingPhotoOverride(false);
+    setPhotoErrorState(null);
   };
 
   const filteredApplications = useMemo(() => {
@@ -359,13 +379,171 @@ export const CertificateManagementWorkspace: React.FC<
     }
   };
 
+  const validateQrSettings = (draft: CertificateDraftData): string | null => {
+    if ((draft.qrMode || "auto") === "custom") {
+      const check = isValidCustomQrUrl(draft.customQrUrl || "");
+      if (!check.valid) {
+        return check.error || "Please enter a valid Custom QR URL starting with https:// or http://.";
+      }
+    }
+    return null;
+  };
+
+  const renderAndStoreCanonicalPdf = async (params: {
+    draft: CertificateDraftData;
+    certificateId: string;
+    ownerUid: string;
+    serialNumber: string;
+    isRevoked?: boolean;
+    context: "approve" | "direct" | "reissue" | "qr_update";
+  }) => {
+    const rawPhotoUrl = String(params.draft.cadetPhotoUrl || "").trim();
+    if (rawPhotoUrl) {
+      try {
+        await resolveImageToSafePngDataUrl(rawPhotoUrl);
+      } catch (photoErr: any) {
+        const msg =
+          photoErr?.message ||
+          "Candidate photograph failed to load cleanly. Please retry loading or upload a new photo.";
+        setPhotoErrorState({
+          context: params.context,
+          message: msg,
+          sourceUrl: rawPhotoUrl,
+        });
+        void logCertificateAuditEvent({
+          action: "CANDIDATE_PHOTO_LOADING_ERROR",
+          targetType: "certificate",
+          targetId: params.certificateId,
+          userId: params.ownerUid,
+          cadetNumber: params.draft.cadetNumber,
+          summary: `Candidate photo failed to load for ${params.serialNumber}: ${msg}`,
+        });
+        throw new CandidatePhotoLoadError(msg, rawPhotoUrl);
+      }
+    }
+
+    setPdfRenderState({
+      draft: params.draft,
+      certificateId: params.certificateId,
+      isRevoked: params.isRevoked,
+    });
+    await new Promise((r) => setTimeout(r, 360));
+    if (!fullPdfExportRef.current) {
+      throw new Error("Certificate PDF renderer element failed to mount.");
+    }
+
+    try {
+      const rendered = await renderCertificateElementToPdf(
+        fullPdfExportRef.current,
+        `${params.serialNumber}.pdf`
+      );
+      const stored = await storeCertificatePdfPermanent({
+        certificateId: params.certificateId,
+        ownerUid: params.ownerUid,
+        pdfBlob: rendered.pdfBlob,
+        pdfDataUri: rendered.pdfDataUri,
+      });
+      return stored;
+    } catch (err: any) {
+      if (err instanceof CandidatePhotoLoadError || err?.name === "CandidatePhotoLoadError") {
+        setPhotoErrorState({
+          context: params.context,
+          message: err.message,
+          sourceUrl: rawPhotoUrl || err.sourceUrl || "",
+        });
+        void logCertificateAuditEvent({
+          action: "CANDIDATE_PHOTO_LOADING_ERROR",
+          targetType: "certificate",
+          targetId: params.certificateId,
+          userId: params.ownerUid,
+          cadetNumber: params.draft.cadetNumber,
+          summary: `Candidate photo capture failed for ${params.serialNumber}: ${err.message}`,
+        });
+        throw err;
+      }
+      const errMsg = err?.message || "Canonical PDF generation or storage failed.";
+      void logCertificateAuditEvent({
+        action: "PDF_STORAGE_FAILURE",
+        targetType: "certificate",
+        targetId: params.certificateId,
+        userId: params.ownerUid,
+        cadetNumber: params.draft.cadetNumber,
+        summary: `PDF storage failure for ${params.serialNumber}: ${errMsg}`,
+      });
+      throw new Error(`Approval blocked: ${errMsg}`);
+    }
+  };
+
+  const handleRetryCandidatePhoto = async (
+    context: "approve" | "direct" | "reissue" | "qr_update"
+  ) => {
+    const sourceUrl =
+      photoErrorState?.sourceUrl ||
+      (context === "approve"
+        ? editDraft?.cadetPhotoUrl
+        : context === "direct"
+          ? directDraft?.cadetPhotoUrl
+          : context === "reissue"
+            ? reissueDraft?.cadetPhotoUrl
+            : viewingIssued?.certificateDataSnapshot.cadetPhotoUrl) ||
+      "";
+    if (!sourceUrl.trim()) {
+      notify("No candidate photo URL is set to retry.", "error");
+      return;
+    }
+    setRetryingPhoto(true);
+    try {
+      const safePngDataUrl = await resolveImageToSafePngDataUrl(sourceUrl.trim());
+      if (context === "approve") {
+        setEditDraft((prev) => (prev ? { ...prev, cadetPhotoUrl: safePngDataUrl } : prev));
+      } else if (context === "direct") {
+        setDirectDraft((prev) => (prev ? { ...prev, cadetPhotoUrl: safePngDataUrl } : prev));
+      } else if (context === "reissue") {
+        setReissueDraft((prev) => (prev ? { ...prev, cadetPhotoUrl: safePngDataUrl } : prev));
+      } else if (context === "qr_update" && viewingIssued) {
+        setViewingIssued((prev) =>
+          prev
+            ? {
+                ...prev,
+                certificateDataSnapshot: {
+                  ...prev.certificateDataSnapshot,
+                  cadetPhotoUrl: safePngDataUrl,
+                },
+              }
+            : prev
+        );
+      }
+      setPhotoErrorState(null);
+      notify("Candidate photo loaded cleanly and converted for safe PDF rendering.");
+    } catch (err: any) {
+      const msg = err?.message || "Retry failed: candidate photo still could not be loaded.";
+      setPhotoErrorState({ context, message: msg, sourceUrl });
+      notify(msg, "error");
+    } finally {
+      setRetryingPhoto(false);
+    }
+  };
+
   const handleApproveAndIssue = async () => {
     if (!selectedApp || !editDraft) return;
     if (!editDraft.cadetNameEnglish.trim()) {
       notify("Candidate / Cadet Full Name (English) is required before issuing.", "error");
       return;
     }
+    const qrError = validateQrSettings(editDraft);
+    if (qrError) {
+      notify(qrError, "error");
+      return;
+    }
+    if (!editDraft.cadetPhotoUrl.trim() && !allowMissingPhotoOverride) {
+      notify(
+        "Candidate photograph is missing. Upload a photo or explicitly confirm missing photo issuance below before approving.",
+        "error"
+      );
+      return;
+    }
 
+    setPhotoErrorState(null);
     setBusyAction("issue");
     try {
       const year = new Date().getFullYear();
@@ -381,6 +559,8 @@ export const CertificateManagementWorkspace: React.FC<
         cadetRank: editDraft.cadetRank.trim() || "Cadet",
         serialNumber: preSerial,
         issueDate: editDraft.issueDate || new Date().toISOString().slice(0, 10),
+        qrMode: editDraft.qrMode === "custom" ? "custom" : "auto",
+        customQrUrl: editDraft.qrMode === "custom" ? (editDraft.customQrUrl || "").trim() : "",
       };
       if (!preparedDraft.certificateBody.trim()) {
         preparedDraft.certificateBody = renderCertificateBodyTemplate(
@@ -389,22 +569,13 @@ export const CertificateManagementWorkspace: React.FC<
         );
       }
 
-      // Render high-resolution landscape PDF offscreen (non-blocking fallback if image capture fails)
-      setPdfRenderState({ draft: preparedDraft, certificateId: preCertId });
-      await new Promise((r) => setTimeout(r, 320));
-
-      let pdfDataUri: string | undefined;
-      if (fullPdfExportRef.current) {
-        try {
-          const rendered = await renderCertificateElementToPdf(
-            fullPdfExportRef.current,
-            `${preSerial}.pdf`
-          );
-          pdfDataUri = rendered.pdfDataUri;
-        } catch (renderErr) {
-          console.warn("Non-fatal offscreen PDF capture warning:", renderErr);
-        }
-      }
+      const storedPdf = await renderAndStoreCanonicalPdf({
+        draft: preparedDraft,
+        certificateId: preCertId,
+        ownerUid: selectedApp.ownerUid || selectedApp.userId,
+        serialNumber: preSerial,
+        context: "approve",
+      });
 
       const issuedRes = await adminApproveAndIssueCertificate({
         applicationId: selectedApp.id,
@@ -413,14 +584,18 @@ export const CertificateManagementWorkspace: React.FC<
         draftData: preparedDraft,
         rankScope: editRankScope,
         adminReviewNotes: editReviewNotes,
-        allowMissingPhotoOverride: true,
-        pdfDataUri,
+        allowMissingPhotoOverride,
+        pdfDataUri: storedPdf.pdfDataUri,
+        pdfDownloadUrl: storedPdf.pdfDownloadUrl,
+        pdfStoragePath: storedPdf.pdfStoragePath,
+        pdfStorageProvider: storedPdf.pdfStorageProvider,
+        requireStoredPdf: true,
         applicationFallback: selectedApp,
       });
 
       setEditDraft({ ...issuedRes.issuedCertificate.certificateDataSnapshot });
       notify(
-        `Certificate ${issuedRes.issuedCertificate.serialNumber} approved, stored, and issued!`
+        `Certificate ${issuedRes.issuedCertificate.serialNumber} approved, stored permanently, and issued!`
       );
       await loadOverview(true);
     } catch (err: any) {
@@ -466,6 +641,8 @@ export const CertificateManagementWorkspace: React.FC<
     setSelectedMemberUid("");
     setDirectRankScope("certificate_only");
     setDirectAdminNotes("");
+    setDirectAllowMissingPhoto(false);
+    setPhotoErrorState(null);
     setDirectModalOpen(true);
 
     if (directoryUsers.length === 0) {
@@ -495,6 +672,8 @@ export const CertificateManagementWorkspace: React.FC<
           "Certificate of Endorsement",
         purpose: directDraft?.certificatePurpose || "Bangladesh Army Recruitment Process",
         additionalNotes: directDraft?.additionalNotes || "",
+        qrMode: directDraft?.qrMode,
+        customQrUrl: directDraft?.customQrUrl,
       });
       nextDraft.serialNumber = "AUTO";
       setDirectDraft(nextDraft);
@@ -527,6 +706,20 @@ export const CertificateManagementWorkspace: React.FC<
       notify("Candidate / Cadet Full Name (English) is required.", "error");
       return;
     }
+    const qrError = validateQrSettings(directDraft);
+    if (qrError) {
+      notify(qrError, "error");
+      return;
+    }
+    if (!directDraft.cadetPhotoUrl.trim() && !directAllowMissingPhoto) {
+      notify(
+        "Candidate photograph is missing. Upload a photo or explicitly confirm issuance without a candidate photo.",
+        "error"
+      );
+      return;
+    }
+
+    setPhotoErrorState(null);
     setBusyAction("direct_issue");
     try {
       const year = new Date().getFullYear();
@@ -543,6 +736,8 @@ export const CertificateManagementWorkspace: React.FC<
         cadetRank: directDraft.cadetRank.trim() || "Cadet",
         serialNumber: preSerial,
         issueDate: directDraft.issueDate || new Date().toISOString().slice(0, 10),
+        qrMode: directDraft.qrMode === "custom" ? "custom" : "auto",
+        customQrUrl: directDraft.qrMode === "custom" ? (directDraft.customQrUrl || "").trim() : "",
       };
       if (!preparedDraft.certificateBody.trim()) {
         preparedDraft.certificateBody = renderCertificateBodyTemplate(
@@ -551,21 +746,15 @@ export const CertificateManagementWorkspace: React.FC<
         );
       }
 
-      setPdfRenderState({ draft: preparedDraft, certificateId: preCertId });
-      await new Promise((r) => setTimeout(r, 320));
-
-      let pdfDataUri: string | undefined;
-      if (fullPdfExportRef.current) {
-        try {
-          const rendered = await renderCertificateElementToPdf(
-            fullPdfExportRef.current,
-            `${preSerial}.pdf`
-          );
-          pdfDataUri = rendered.pdfDataUri;
-        } catch (renderErr) {
-          console.warn("Non-fatal offscreen PDF capture warning:", renderErr);
-        }
-      }
+      const targetOwnerUid =
+        directMode === "member" && selectedMemberUid ? selectedMemberUid : "direct-manual";
+      const storedPdf = await renderAndStoreCanonicalPdf({
+        draft: preparedDraft,
+        certificateId: preCertId,
+        ownerUid: targetOwnerUid,
+        serialNumber: preSerial,
+        context: "direct",
+      });
 
       const issuedRes = await adminDirectGenerateCertificate({
         userId: directMode === "member" && selectedMemberUid ? selectedMemberUid : undefined,
@@ -574,14 +763,18 @@ export const CertificateManagementWorkspace: React.FC<
         draftData: preparedDraft,
         rankScope: directMode === "member" && selectedMemberUid ? directRankScope : "certificate_only",
         adminReviewNotes: directAdminNotes || "Directly generated by Administrator.",
-        pdfDataUri,
+        pdfDataUri: storedPdf.pdfDataUri,
+        pdfDownloadUrl: storedPdf.pdfDownloadUrl,
+        pdfStoragePath: storedPdf.pdfStoragePath,
+        pdfStorageProvider: storedPdf.pdfStorageProvider,
+        requireStoredPdf: true,
       });
 
       notify(
-        `Certificate ${issuedRes.issuedCertificate.serialNumber} generated and issued cleanly!`
+        `Certificate ${issuedRes.issuedCertificate.serialNumber} generated, stored, and issued cleanly!`
       );
       setDirectModalOpen(false);
-      setViewingIssued(issuedRes.issuedCertificate);
+      openViewingIssued(issuedRes.issuedCertificate);
       await loadOverview(true);
     } catch (err: any) {
       notify(err?.message || "Failed to generate certificate.", "error");
@@ -591,36 +784,93 @@ export const CertificateManagementWorkspace: React.FC<
     }
   };
 
-  const handleDownloadPdf = async (cert: IssuedCertificate) => {
-    setBusyAction(`dl_${cert.certificateId}`);
-    try {
-      const blob = await fetchStoredCertificatePdfBlob(cert.certificateId);
-      if (blob) {
-        triggerBlobDownload(blob, cert.pdfFileName || `${cert.serialNumber}.pdf`);
+  const openViewingIssued = (cert: IssuedCertificate) => {
+    setViewingIssued(cert);
+    const snap = cert.certificateDataSnapshot;
+    const mode =
+      cert.qrMode === "custom" || snap?.qrMode === "custom" ? "custom" : "auto";
+    setQrEditMode(mode);
+    setQrEditCustomUrl(cert.customQrUrl || snap?.customQrUrl || "");
+    setPhotoErrorState(null);
+  };
+
+  const handleSaveIssuedQrAndRebuildPdf = async () => {
+    if (!viewingIssued) return;
+    if (qrEditMode === "custom") {
+      const check = isValidCustomQrUrl(qrEditCustomUrl);
+      if (!check.valid) {
+        notify(check.error || "Please enter a valid custom QR URL.", "error");
         return;
       }
-      setPdfRenderState({
-        draft: cert.certificateDataSnapshot,
-        certificateId: cert.certificateId,
-        isRevoked: cert.status === "Revoked",
+    }
+    setPhotoErrorState(null);
+    setBusyAction("qr_save");
+    try {
+      const updatedDraft: CertificateDraftData = {
+        ...viewingIssued.certificateDataSnapshot,
+        qrMode: qrEditMode,
+        customQrUrl: qrEditMode === "custom" ? qrEditCustomUrl.trim() : "",
+      };
+      const storedPdf = await renderAndStoreCanonicalPdf({
+        draft: updatedDraft,
+        certificateId: viewingIssued.certificateId,
+        ownerUid: viewingIssued.ownerUid || viewingIssued.userId,
+        serialNumber: viewingIssued.serialNumber,
+        isRevoked: viewingIssued.status === "Revoked",
+        context: "qr_update",
       });
-      await new Promise((r) => setTimeout(r, 280));
-      if (!fullPdfExportRef.current) throw new Error("Renderer not available.");
-      const rendered = await renderCertificateElementToPdf(
-        fullPdfExportRef.current,
-        cert.pdfFileName || `${cert.serialNumber}.pdf`
-      );
-      rendered.pdf.save(rendered.safeFileName);
+      const res = await adminUpdateIssuedCertificateQr({
+        certificateId: viewingIssued.certificateId,
+        qrMode: qrEditMode,
+        customQrUrl: qrEditMode === "custom" ? qrEditCustomUrl.trim() : "",
+        pdfDataUri: storedPdf.pdfDataUri,
+        pdfDownloadUrl: storedPdf.pdfDownloadUrl,
+        pdfStoragePath: storedPdf.pdfStoragePath,
+        pdfStorageProvider: storedPdf.pdfStorageProvider,
+        certificateFallback: viewingIssued,
+      });
+      if (res.issuedCertificate) {
+        openViewingIssued(res.issuedCertificate);
+      }
+      notify("Certificate QR code updated and canonical stored PDF rebuilt.");
+      await loadOverview(true);
     } catch (err: any) {
-      notify(err?.message || "PDF download failed.", "error");
+      notify(err?.message || "Failed to save QR update and rebuild stored PDF.", "error");
     } finally {
       setPdfRenderState(null);
       setBusyAction(null);
     }
   };
 
+  const handleDownloadPdf = async (cert: IssuedCertificate) => {
+    setBusyAction(`dl_${cert.certificateId}`);
+    try {
+      const blob = await fetchStoredCertificatePdfBlob(
+        cert.certificateId,
+        cert.pdfDownloadUrl || cert.pdfStorageUrl,
+        { disposition: "attachment" }
+      );
+      if (!blob) {
+        throw new Error(
+          "Stored canonical PDF is unavailable for this certificate. Open View and click 'Save QR & Rebuild Stored PDF' to generate and store it permanently."
+        );
+      }
+      triggerBlobDownload(blob, cert.pdfFileName || `${cert.serialNumber}.pdf`);
+    } catch (err: any) {
+      notify(err?.message || "PDF download failed.", "error");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleSubmitReissue = async () => {
     if (!reissuingCert || !reissueDraft) return;
+    const qrError = validateQrSettings(reissueDraft);
+    if (qrError) {
+      notify(qrError, "error");
+      return;
+    }
+    setPhotoErrorState(null);
     setBusyAction("reissue");
     try {
       const year = new Date().getFullYear();
@@ -631,22 +881,17 @@ export const CertificateManagementWorkspace: React.FC<
         cadetNumber: reissueDraft.cadetNumber.trim() || "N/A",
         cadetRank: reissueDraft.cadetRank.trim() || "Cadet",
         serialNumber: `${reissuingCert.serialNumber.replace(/-R\d+$/i, "")}-R${nextRev}`,
+        qrMode: reissueDraft.qrMode === "custom" ? "custom" : "auto",
+        customQrUrl: reissueDraft.qrMode === "custom" ? (reissueDraft.customQrUrl || "").trim() : "",
       };
-      setReissueDraft(previewDraft);
-      await new Promise((r) => setTimeout(r, 320));
 
-      let pdfDataUri: string | undefined;
-      if (reissueExportRef.current) {
-        try {
-          const rendered = await renderCertificateElementToPdf(
-            reissueExportRef.current,
-            `${previewDraft.serialNumber}.pdf`
-          );
-          pdfDataUri = rendered.pdfDataUri;
-        } catch (renderErr) {
-          console.warn("Non-fatal reissue PDF capture warning:", renderErr);
-        }
-      }
+      const storedPdf = await renderAndStoreCanonicalPdf({
+        draft: previewDraft,
+        certificateId: nextCertId,
+        ownerUid: reissuingCert.ownerUid || reissuingCert.userId,
+        serialNumber: previewDraft.serialNumber,
+        context: "reissue",
+      });
 
       const res = await adminReissueCertificate({
         previousCertificateId: reissuingCert.certificateId,
@@ -654,7 +899,11 @@ export const CertificateManagementWorkspace: React.FC<
         reissueReason: reissueReason || "Official Administrative Revision",
         draftData: previewDraft,
         rankScope: reissueRankScope,
-        pdfDataUri,
+        pdfDataUri: storedPdf.pdfDataUri,
+        pdfDownloadUrl: storedPdf.pdfDownloadUrl,
+        pdfStoragePath: storedPdf.pdfStoragePath,
+        pdfStorageProvider: storedPdf.pdfStorageProvider,
+        requireStoredPdf: true,
         certificateFallback: reissuingCert,
       });
 
@@ -666,6 +915,7 @@ export const CertificateManagementWorkspace: React.FC<
     } catch (err: any) {
       notify(err?.message || "Failed to reissue certificate.", "error");
     } finally {
+      setPdfRenderState(null);
       setBusyAction(null);
     }
   };
@@ -1032,11 +1282,31 @@ export const CertificateManagementWorkspace: React.FC<
                             className="rounded border-amber-400"
                           />
                           <span>
-                            Issue with &quot;Photo Not Uploaded&quot; placeholder if no photo is
-                            provided
+                            Confirm issuance without candidate photo (explicit override)
                           </span>
                         </label>
                       )}
+                    </div>
+                  )}
+
+                  {photoErrorState?.context === "approve" && selectedApp.status !== "Issued" && (
+                    <div className="p-3.5 rounded-xl bg-rose-500/15 border border-rose-500/40 text-rose-100 text-xs flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-start gap-2">
+                        <ShieldAlert size={16} className="text-rose-400 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-extrabold">Candidate Photo Loading Error (Approval Blocked)</p>
+                          <p className="text-rose-200/90 mt-0.5">{photoErrorState.message}</p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={retryingPhoto}
+                        onClick={() => void handleRetryCandidatePhoto("approve")}
+                        className="px-3.5 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-white font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw size={13} className={retryingPhoto ? "animate-spin" : ""} />
+                        <span>Retry Photo Load</span>
+                      </button>
                     </div>
                   )}
 
@@ -1453,6 +1723,101 @@ export const CertificateManagementWorkspace: React.FC<
                     </div>
                   )}
 
+                  {/* QR CODE MANAGEMENT SYSTEM (Auto Verification URL vs Custom URL) */}
+                  <div className="p-4 rounded-xl bg-[#020B18] border border-white/10 space-y-3 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-extrabold text-white flex items-center gap-2">
+                        <QrCode size={15} className="text-[#C5A059]" />
+                        <span>Certificate QR Code Management</span>
+                      </p>
+                      <span className="text-[11px] font-mono text-slate-400">
+                        Mode: {(editDraft.qrMode || "auto") === "custom" ? "Custom URL" : "Automatic Verification"}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-[1fr_auto] gap-4 items-center">
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          <button
+                            type="button"
+                            disabled={selectedApp.status === "Issued"}
+                            onClick={() => updateDraftField("qrMode", "auto")}
+                            className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-60 ${
+                              (editDraft.qrMode || "auto") === "auto"
+                                ? "bg-[#061830] border-[#C5A059] text-white"
+                                : "bg-white/5 border-white/10 text-slate-300"
+                            }`}
+                          >
+                            <p className="font-bold">Option A: Automatic QR</p>
+                            <p className="text-[10px] text-slate-400 mt-0.5">
+                              Unique verification link for this certificate.
+                            </p>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={selectedApp.status === "Issued"}
+                            onClick={() => updateDraftField("qrMode", "custom")}
+                            className={`p-2.5 rounded-xl border text-left transition-colors cursor-pointer disabled:opacity-60 ${
+                              editDraft.qrMode === "custom"
+                                ? "bg-[#061830] border-[#C5A059] text-white"
+                                : "bg-white/5 border-white/10 text-slate-300"
+                            }`}
+                          >
+                            <p className="font-bold">Option B: Custom URL QR</p>
+                            <p className="text-[10px] text-slate-400 mt-0.5">
+                              Encode a custom verification or document URL.
+                            </p>
+                          </button>
+                        </div>
+
+                        {editDraft.qrMode === "custom" && (
+                          <div>
+                            <label className="block text-[10px] font-bold uppercase text-slate-400 mb-1">
+                              Custom QR Destination URL
+                            </label>
+                            <input
+                              type="url"
+                              disabled={selectedApp.status === "Issued"}
+                              value={editDraft.customQrUrl || ""}
+                              onChange={(e) => updateDraftField("customQrUrl", e.target.value)}
+                              placeholder="https://example.com/verify/..."
+                              className="w-full px-3 py-2 rounded-lg bg-[#061830] border border-white/15 text-white font-mono disabled:opacity-60"
+                            />
+                            {editDraft.customQrUrl && !isValidCustomQrUrl(editDraft.customQrUrl).valid && (
+                              <p className="text-[10px] text-rose-300 mt-1">
+                                {isValidCustomQrUrl(editDraft.customQrUrl).error}
+                              </p>
+                            )}
+                          </div>
+                        )}
+
+                        <p className="text-[10px] font-mono text-slate-400 break-all">
+                          Encoded QR URL:{" "}
+                          <span className="text-[#C5A059]">
+                            {resolveCertificateQrUrl({
+                              draft: editDraft,
+                              certificateId: selectedApp.issuedCertificateId || "PREVIEW",
+                            })}
+                          </span>
+                        </p>
+                      </div>
+
+                      <div className="bg-white p-2.5 rounded-xl border border-slate-300 flex flex-col items-center gap-1 shrink-0">
+                        <QRCodeSVG
+                          value={resolveCertificateQrUrl({
+                            draft: editDraft,
+                            certificateId: selectedApp.issuedCertificateId || "PREVIEW",
+                          })}
+                          size={88}
+                          level="M"
+                        />
+                        <span className="text-[9px] font-bold uppercase tracking-wider text-slate-600">
+                          QR Preview
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
                   {/* Signatory Signature Upload, Seal Toggle, Additional Notes, Full Body Textarea */}
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 text-xs">
                     <div>
@@ -1730,11 +2095,11 @@ export const CertificateManagementWorkspace: React.FC<
                     <div className="flex flex-wrap items-center gap-2 shrink-0">
                       <button
                         type="button"
-                        onClick={() => setViewingIssued(cert)}
+                        onClick={() => openViewingIssued(cert)}
                         className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
                       >
                         <Eye size={13} />
-                        <span>View</span>
+                        <span>View / Edit QR</span>
                       </button>
                       <button
                         type="button"
@@ -1756,6 +2121,7 @@ export const CertificateManagementWorkspace: React.FC<
                           setReissueDraft({ ...cert.certificateDataSnapshot });
                           setReissueRankScope("certificate_only");
                           setReissueReason("");
+                          setPhotoErrorState(null);
                         }}
                         className="px-3 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-200 text-xs font-bold cursor-pointer"
                       >
@@ -2081,7 +2447,7 @@ export const CertificateManagementWorkspace: React.FC<
         </div>
       )}
 
-      {/* VIEW MODAL FOR ISSUED CERTIFICATE */}
+      {/* VIEW MODAL FOR ISSUED CERTIFICATE + QR CODE MANAGEMENT */}
       {viewingIssued && (
         <div className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl border border-slate-300 max-w-6xl w-full max-h-[95vh] flex flex-col overflow-hidden shadow-2xl">
@@ -2091,12 +2457,13 @@ export const CertificateManagementWorkspace: React.FC<
                   {viewingIssued.serialNumber} · {viewingIssued.certificateDataSnapshot.cadetNameEnglish}
                 </p>
                 <p className="text-[11px] text-slate-300">
-                  Revision {viewingIssued.revisionNumber} · {viewingIssued.status}
+                  ID: {viewingIssued.certificateId} · Revision {viewingIssued.revisionNumber} · {viewingIssued.status}
                 </p>
               </div>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
+                  disabled={busyAction === `dl_${viewingIssued.certificateId}`}
                   onClick={() => void handleDownloadPdf(viewingIssued)}
                   className="px-3.5 py-1.5 rounded-lg bg-[#C5A059] text-[#002147] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
                 >
@@ -2127,10 +2494,121 @@ export const CertificateManagementWorkspace: React.FC<
                 </button>
               </div>
             </div>
+
+            {/* QR CODE MANAGEMENT STRIP */}
+            <div className="px-5 py-3 bg-[#061830] text-white border-b border-white/10 grid grid-cols-1 lg:grid-cols-[1fr_auto] gap-4 items-center text-xs">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="font-extrabold flex items-center gap-1.5 text-[#C5A059]">
+                    <QrCode size={14} />
+                    <span>QR Code Management:</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setQrEditMode("auto")}
+                    className={`px-3 py-1 rounded-lg border font-bold cursor-pointer ${
+                      qrEditMode === "auto"
+                        ? "bg-[#C5A059] text-[#002147] border-[#C5A059]"
+                        : "bg-white/5 text-slate-200 border-white/15"
+                    }`}
+                  >
+                    Option A: Automatic Verification URL
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQrEditMode("custom")}
+                    className={`px-3 py-1 rounded-lg border font-bold cursor-pointer ${
+                      qrEditMode === "custom"
+                        ? "bg-[#C5A059] text-[#002147] border-[#C5A059]"
+                        : "bg-white/5 text-slate-200 border-white/15"
+                    }`}
+                  >
+                    Option B: Custom URL
+                  </button>
+                </div>
+
+                {qrEditMode === "custom" && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Link2 size={13} className="text-[#C5A059] shrink-0" />
+                    <input
+                      type="url"
+                      value={qrEditCustomUrl}
+                      onChange={(e) => setQrEditCustomUrl(e.target.value)}
+                      placeholder="https://example.com/custom-verification"
+                      className="flex-1 min-w-[240px] px-3 py-1.5 rounded-lg bg-[#020B18] border border-white/15 text-white font-mono text-xs"
+                    />
+                  </div>
+                )}
+
+                <p className="text-[11px] font-mono text-slate-300 break-all">
+                  Active Target:{" "}
+                  <span className="text-[#C5A059]">
+                    {resolveCertificateQrUrl({
+                      draft: {
+                        ...viewingIssued.certificateDataSnapshot,
+                        qrMode: qrEditMode,
+                        customQrUrl: qrEditCustomUrl,
+                      },
+                      certificateId: viewingIssued.certificateId,
+                    })}
+                  </span>
+                </p>
+
+                {photoErrorState?.context === "qr_update" && (
+                  <div className="p-2.5 rounded-lg bg-rose-500/20 border border-rose-400/50 text-rose-100 flex flex-wrap items-center justify-between gap-2">
+                    <span>{photoErrorState.message}</span>
+                    <button
+                      type="button"
+                      disabled={retryingPhoto}
+                      onClick={() => void handleRetryCandidatePhoto("qr_update")}
+                      className="px-2.5 py-1 rounded bg-rose-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw size={12} className={retryingPhoto ? "animate-spin" : ""} />
+                      <span>Retry Photo Load</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 shrink-0">
+                <div className="bg-white p-1.5 rounded-lg border border-slate-300">
+                  <QRCodeSVG
+                    value={resolveCertificateQrUrl({
+                      draft: {
+                        ...viewingIssued.certificateDataSnapshot,
+                        qrMode: qrEditMode,
+                        customQrUrl: qrEditCustomUrl,
+                      },
+                      certificateId: viewingIssued.certificateId,
+                    })}
+                    size={64}
+                    level="M"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={busyAction === "qr_save"}
+                  onClick={() => void handleSaveIssuedQrAndRebuildPdf()}
+                  className="px-4 py-2 rounded-xl bg-[#C5A059] hover:bg-[#d6b36c] text-[#002147] font-black flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                >
+                  {busyAction === "qr_save" ? (
+                    <Loader2 size={14} className="animate-spin" />
+                  ) : (
+                    <Save size={14} />
+                  )}
+                  <span>Save QR &amp; Rebuild Stored PDF</span>
+                </button>
+              </div>
+            </div>
+
             <div className="flex-1 overflow-auto p-6 bg-slate-200 flex justify-center">
               <CertificateRenderer
                 ref={modalPreviewRef}
-                draft={viewingIssued.certificateDataSnapshot}
+                draft={{
+                  ...viewingIssued.certificateDataSnapshot,
+                  qrMode: qrEditMode,
+                  customQrUrl: qrEditCustomUrl,
+                }}
                 template={activeTemplate}
                 certificateId={viewingIssued.certificateId}
                 isRevoked={viewingIssued.status === "Revoked"}
@@ -2214,6 +2692,67 @@ export const CertificateManagementWorkspace: React.FC<
                 className="w-full px-3 py-2 rounded-lg bg-[#020B18] border border-white/15 text-xs text-white"
               />
             </div>
+            <div className="p-3 rounded-xl bg-[#020B18] border border-white/10 space-y-2.5 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-bold text-white flex items-center gap-1.5">
+                  <QrCode size={14} className="text-[#C5A059]" />
+                  <span>QR Code Mode</span>
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReissueDraft((p) => (p ? { ...p, qrMode: "auto" } : p))
+                    }
+                    className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer ${
+                      (reissueDraft.qrMode || "auto") === "auto"
+                        ? "bg-[#C5A059] text-[#002147] border-[#C5A059]"
+                        : "bg-white/5 text-slate-300 border-white/15"
+                    }`}
+                  >
+                    Auto Verify URL
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReissueDraft((p) => (p ? { ...p, qrMode: "custom" } : p))
+                    }
+                    className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer ${
+                      reissueDraft.qrMode === "custom"
+                        ? "bg-[#C5A059] text-[#002147] border-[#C5A059]"
+                        : "bg-white/5 text-slate-300 border-white/15"
+                    }`}
+                  >
+                    Custom URL
+                  </button>
+                </div>
+              </div>
+              {reissueDraft.qrMode === "custom" && (
+                <input
+                  type="url"
+                  value={reissueDraft.customQrUrl || ""}
+                  onChange={(e) =>
+                    setReissueDraft((p) => (p ? { ...p, customQrUrl: e.target.value } : p))
+                  }
+                  placeholder="https://example.com/verify/..."
+                  className="w-full px-3 py-1.5 rounded-lg bg-[#061830] border border-white/15 text-white font-mono text-xs"
+                />
+              )}
+            </div>
+            {photoErrorState?.context === "reissue" && (
+              <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/40 text-rose-100 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span>{photoErrorState.message}</span>
+                <button
+                  type="button"
+                  disabled={retryingPhoto}
+                  onClick={() => void handleRetryCandidatePhoto("reissue")}
+                  className="px-3 py-1 rounded-lg bg-rose-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw size={12} className={retryingPhoto ? "animate-spin" : ""} />
+                  <span>Retry Photo Load</span>
+                </button>
+              </div>
+            )}
             <label className="flex items-center gap-2 text-xs text-amber-200 cursor-pointer">
               <input
                 type="checkbox"
@@ -2598,6 +3137,108 @@ export const CertificateManagementWorkspace: React.FC<
                   />
                 </div>
 
+                {/* QR CODE CONFIGURATION FOR DIRECT CERTIFICATE */}
+                <div className="p-3.5 rounded-xl bg-[#020B18] border border-white/10 space-y-2.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-white flex items-center gap-1.5">
+                      <QrCode size={14} className="text-[#C5A059]" />
+                      <span>QR Code Configuration</span>
+                    </span>
+                    <div className="flex gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDirectDraft((p) => (p ? { ...p, qrMode: "auto" } : p))
+                        }
+                        className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer ${
+                          (directDraft.qrMode || "auto") === "auto"
+                            ? "bg-[#C5A059] text-[#002147] border-[#C5A059]"
+                            : "bg-white/5 text-slate-300 border-white/15"
+                        }`}
+                      >
+                        Option A: Automatic QR
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setDirectDraft((p) => (p ? { ...p, qrMode: "custom" } : p))
+                        }
+                        className={`px-2.5 py-1 rounded-lg border font-bold cursor-pointer ${
+                          directDraft.qrMode === "custom"
+                            ? "bg-[#C5A059] text-[#002147] border-[#C5A059]"
+                            : "bg-white/5 text-slate-300 border-white/15"
+                        }`}
+                      >
+                        Option B: Custom URL
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <div className="flex-1 space-y-1.5">
+                      {directDraft.qrMode === "custom" ? (
+                        <input
+                          type="url"
+                          value={directDraft.customQrUrl || ""}
+                          onChange={(e) =>
+                            setDirectDraft((p) =>
+                              p ? { ...p, customQrUrl: e.target.value } : p
+                            )
+                          }
+                          placeholder="https://example.com/verify/..."
+                          className="w-full px-3 py-1.5 rounded-lg bg-[#061830] border border-white/15 text-white font-mono text-xs"
+                        />
+                      ) : (
+                        <p className="text-[11px] text-slate-300">
+                          Automatically points QR scan to the certificate verification page.
+                        </p>
+                      )}
+                      <p className="text-[10px] font-mono text-slate-400 break-all">
+                        Preview:{" "}
+                        {resolveCertificateQrUrl({
+                          draft: directDraft,
+                          certificateId: "DIRECT-PREVIEW",
+                        })}
+                      </p>
+                    </div>
+                    <div className="bg-white p-1.5 rounded-lg border border-slate-300 shrink-0">
+                      <QRCodeSVG
+                        value={resolveCertificateQrUrl({
+                          draft: directDraft,
+                          certificateId: "DIRECT-PREVIEW",
+                        })}
+                        size={58}
+                        level="M"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {!directDraft.cadetPhotoUrl.trim() && (
+                  <label className="flex items-center gap-2 text-xs text-amber-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={directAllowMissingPhoto}
+                      onChange={(e) => setDirectAllowMissingPhoto(e.target.checked)}
+                    />
+                    <span>Confirm issuance without candidate photograph</span>
+                  </label>
+                )}
+
+                {photoErrorState?.context === "direct" && (
+                  <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-400/40 text-rose-100 text-xs flex flex-wrap items-center justify-between gap-2">
+                    <span>{photoErrorState.message}</span>
+                    <button
+                      type="button"
+                      disabled={retryingPhoto}
+                      onClick={() => void handleRetryCandidatePhoto("direct")}
+                      className="px-3 py-1 rounded-lg bg-rose-500 text-white font-bold flex items-center gap-1 cursor-pointer"
+                    >
+                      <RefreshCw size={12} className={retryingPhoto ? "animate-spin" : ""} />
+                      <span>Retry Photo Load</span>
+                    </button>
+                  </div>
+                )}
+
                 {directMode === "member" && selectedMemberUid && (
                   <label className="flex items-center gap-2 text-xs text-amber-200 cursor-pointer">
                     <input
@@ -2693,27 +3334,6 @@ export const CertificateManagementWorkspace: React.FC<
             template={activeTemplate}
             certificateId={pdfRenderState.certificateId}
             isRevoked={pdfRenderState.isRevoked}
-            scale={1}
-          />
-        </div>
-      )}
-
-      {reissuingCert && reissueDraft && (
-        <div
-          aria-hidden="true"
-          style={{
-            position: "fixed",
-            left: "-99999px",
-            top: 0,
-            pointerEvents: "none",
-            zIndex: -1,
-          }}
-        >
-          <CertificateRenderer
-            ref={reissueExportRef}
-            draft={reissueDraft}
-            template={activeTemplate}
-            certificateId={reissuingCert.certificateId}
             scale={1}
           />
         </div>

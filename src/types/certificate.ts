@@ -19,6 +19,8 @@ export type CertificatePurpose =
   | "Employment / Character Endorsement"
   | "Other Official Purpose";
 
+export type CertificateQrMode = "auto" | "custom";
+
 export interface CertificateDraftData {
   cadetNameEnglish: string;
   cadetNameBangla: string;
@@ -51,6 +53,8 @@ export interface CertificateDraftData {
   headerInstitutionName: string;
   headerUnitInfo: string;
   certificateTitle: string;
+  qrMode?: CertificateQrMode;
+  customQrUrl?: string;
 }
 
 export interface CadetAutoFillBundle {
@@ -130,8 +134,14 @@ export interface IssuedCertificate {
   issuedByUid: string;
   issuedByName: string;
   pdfStorageUrl?: string;
+  pdfDownloadUrl?: string;
+  pdfStoragePath?: string;
+  pdfStorageProvider?: "firebase_storage" | "server_vault" | "hybrid";
   pdfFileName: string;
   pdfSizeBytes?: number;
+  qrMode?: CertificateQrMode;
+  customQrUrl?: string;
+  resolvedQrUrl?: string;
   verificationUrl: string;
   certificateDataSnapshot: CertificateDraftData;
   revokedAt?: string;
@@ -191,6 +201,9 @@ export interface PublicCertificateVerification {
   revisionNumber: number;
   revokedAt?: string;
   revocationReason?: string;
+  qrMode?: CertificateQrMode;
+  customQrUrl?: string;
+  resolvedQrUrl?: string;
   verificationUrl: string;
   updatedAt: string;
 }
@@ -209,7 +222,14 @@ export interface CertificateAuditEntry {
     | "APPLICATION_EDITED"
     | "STATUS_CHANGED"
     | "PERMANENT_RANK_UPDATED"
+    | "CERTIFICATE_APPROVED"
     | "CERTIFICATE_APPROVED_AND_ISSUED"
+    | "CERTIFICATE_PDF_GENERATED"
+    | "PDF_STORAGE_SUCCESS"
+    | "PDF_STORAGE_FAILURE"
+    | "QR_CODE_CREATED"
+    | "QR_CODE_UPDATED"
+    | "CANDIDATE_PHOTO_LOADING_ERROR"
     | "CERTIFICATE_REISSUED"
     | "CERTIFICATE_REVOKED"
     | "TEMPLATE_UPDATED"

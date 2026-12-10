@@ -896,10 +896,78 @@
       "model_used": "security_policy_guard",
       "status": "blocked_injection",
       "created_at": "2026-12-09T10:46:05.271Z"
+    },
+    {
+      "id": "conv_d790047c1375",
+      "session_id": "sess_public_visitor",
+      "user_id": "public_visitor",
+      "user_role": "public_visitor",
+      "role": "user",
+      "message": "বিএনসিসি ভর্তি যোগ্যতা কী?",
+      "language": "bn",
+      "model_used": "local_knowledge_rag",
+      "status": "ok",
+      "created_at": "2026-12-09T11:03:19.953Z"
+    },
+    {
+      "id": "conv_6f4aab259eb5",
+      "session_id": "sess_public_visitor",
+      "user_id": "public_visitor",
+      "user_role": "public_visitor",
+      "role": "assistant",
+      "message": "যাচাইকৃত সিবিবিসি বিএনসিসি জ্ঞানভান্ডার ও অনুমোদিত তথ্যসূত্র থেকে প্রাপ্ত উত্তর:\n\n1. CBCC BNCC Recruitment Eligibility & Online Enrollment (/enroll) (verified_record):\nCBCC BNCC Recruitment Eligibility & Online Enrollment (/enroll) কক্সবাজার সিটি কলেজের নিয়মিত উচ্চ মাধ্যমিক (HSC) বা স্নাতক/ডিগ্রি পর্যায়ের শিক্ষার্থীরা অনলাইন ভর্তি ফরম (/enroll)-এর মাধ্যমে বিএনসিসি প্লাটুনে ভর্তির জন্য আবেদন করতে পারেন। ভর্তির সাধারণ যোগ্যতা: বাংলাদেশের নাগরিক, শারীরিক ও মানসিকভাবে সুস্থ, উচ্চতা সাধারণত ছেলেদের জন্য ন্যূনতম ৫ ফুট ৪ ইঞ্চি এবং মেয়েদের জন্য ৫ ফুট ১ ইঞ্চি (ব্যাটালিয়ন সার্কুলার সাপেক্ষে), ভালো একাডেমিক ও শৃঙ্খলাগত আচরণ। নতুন আবেদনকারীরা /enroll থেকে স্বয়ংক্রিয়ভাবে Applicant Account পাবেন এবং সিলেকশন পরীক্ষায়\n\n2. Cox's Bazar City College (CBCC) BNCC Platoon Profile (verified_record):\nCox's Bazar City College (CBCC) BNCC Platoon Profile কক্সবাজার সিটি কলেজ বিএনসিসি প্লাটুন (Cox's Bazar City College BNCC Platoon) কর্ণফুলী রেজিমেন্ট (Karnaphuli Regiment)-এর অধীনস্থ ১৫ বিএনসিসি ব্যাটালিয়ন (15 BNCC Battalion)-এর 'ই' কোম্পানি (E Company)-এর অন্তর্ভুক্ত একটি সেনা শাখা (Army Wing) প্লাটুন। প্লাটুনের বর্তমান পিইউও (PUO) ও প্লাটুন কমান্ডার হলেন উজ্জ্বল কান্তি দেব (Ujjal Kanti Deb)। প্লাটুনটি নিয়মিত প্যারেড, ব্যাটালিয়ন ও সেন্ট্রাল ক্যাম্প, জাতীয় দিবস কুচকাওয়াজ, দুর্যোগ ব্যবস্থাপনা এবং স্বেচ্ছাসেবী সামাজিক কার্যক্রমে অংশগ্রহণ করে।\n\n3. Certificate Application, ID Card & Public Verification Guide (verified_record):\nCertificate Application, ID Card & Public Verification Guide লিঙ্কড বর্তমান ও প্রাক্তন ক্যাডেটরা পোর্টালের ড্যাশবোর্ড থেকে সহজেই সার্ভিস বা ট্রেনিং সার্টিফিকেটের জন্য আবেদন করতে পারেন। কোনো ব্যক্তিগত বা প্রশিক্ষণ তথ্য অসম্পূর্ণ থাকলে অ্যাডমিন তা রিভিউ করে সংশোধন বা পূরণ করার পর প্লাটুন কমান্ডারের অনুমোদন সাপেক্ষে ক্রমিক নম্বর ও কিউআর কোডযুক্ত অফিশিয়াল সার্টিফিকেট জেনারেট হয়। যেকোনো ব্যক্তি পাবলিক ভেরিফিকেশন (/verify) পেজে ক্যাডেট নম্বর বা ভেরিফিকেশন আইডি দিয়ে ক্যাডেটের বৈধতা যাচাই করতে পারেন।",
+      "language": "bn",
+      "model_used": "local_knowledge_rag",
+      "status": "ok",
+      "created_at": "2026-12-09T11:03:19.953Z"
+    },
+    {
+      "id": "conv_1092f684cb7b",
+      "session_id": "sess_public_visitor",
+      "user_id": "public_visitor",
+      "user_role": "public_visitor",
+      "role": "user",
+      "message": "CBCC BNCC platoon info",
+      "language": "en",
+      "model_used": "local_knowledge_rag",
+      "status": "ok",
+      "created_at": "2026-12-10T13:03:05.140Z"
+    },
+    {
+      "id": "conv_d1a081ab8468",
+      "session_id": "sess_public_visitor",
+      "user_id": "public_visitor",
+      "user_role": "public_visitor",
+      "role": "assistant",
+      "message": "Grounded answer from verified CBCC BNCC Knowledge Base & authorized sources:\n\n1. Cox's Bazar City College (CBCC) BNCC Platoon Profile (verified_record):\nCox's Bazar City College (CBCC) BNCC Platoon Profile কক্সবাজার সিটি কলেজ বিএনসিসি প্লাটুন (Cox's Bazar City College BNCC Platoon) কর্ণফুলী রেজিমেন্ট (Karnaphuli Regiment)-এর অধীনস্থ ১৫ বিএনসিসি ব্যাটালিয়ন (15 BNCC Battalion)-এর 'ই' কোম্পানি (E Company)-এর অন্তর্ভুক্ত একটি সেনা শাখা (Army Wing) প্লাটুন। প্লাটুনের বর্তমান পিইউও (PUO) ও প্লাটুন কমান্ডার হলেন উজ্জ্বল কান্তি দেব (Ujjal Kanti Deb)। প্লাটুনটি নিয়মিত প্যারেড, ব্যাটালিয়ন ও সেন্ট্রাল ক্যাম্প, জাতীয় দিবস কুচকাওয়াজ, দুর্যোগ ব্যবস্থাপনা এবং স্বেচ্ছাসেবী সামাজিক কার্যক্রমে অংশগ্রহণ করে।\n\n2. BNCC Army Wing Cadet Rank Progression (verified_record):\nBNCC Army Wing Cadet Rank Progression BNCC Army Wing cadet ranks in ascending order: 1. Cadet (ক্যাডেট), 2. Cadet Lance Corporal / L/Cpl (ল্যান্স কর্পোরাল), 3. Cadet Corporal / Cpl (কর্পোরাল), 4. Cadet Sergeant / Sgt (সার্জেন্ট), 5. Cadet Under Officer / CUO (ক্যাডেট আন্ডার অফিসার), and 6. Cadet Senior Under Officer / SUO (সিনিয়র আন্ডার অফিসার). Promotions depend on parade attendance, drill proficiency, leadership camps, written/practical evaluations, and approval by the Platoon Commander and Battalion authorities.\n\n3. CBCC BNCC Recruitment Eligibility & Online Enrollment (/enroll) (verified_record):\nCBCC BNCC Recruitment Eligibility & Online Enrollment (/enroll) কক্সবাজার সিটি কলেজের নিয়মিত উচ্চ মাধ্যমিক (HSC) বা স্নাতক/ডিগ্রি পর্যায়ের শিক্ষার্থীরা অনলাইন ভর্তি ফরম (/enroll)-এর মাধ্যমে বিএনসিসি প্লাটুনে ভর্তির জন্য আবেদন করতে পারেন। ভর্তির সাধারণ যোগ্যতা: বাংলাদেশের নাগরিক, শারীরিক ও মানসিকভাবে সুস্থ, উচ্চতা সাধারণত ছেলেদের জন্য ন্যূনতম ৫ ফুট ৪ ইঞ্চি এবং মেয়েদের জন্য ৫ ফুট ১ ইঞ্চি (ব্যাটালিয়ন সার্কুলার সাপেক্ষে), ভালো একাডেমিক ও শৃঙ্খলাগত আচরণ। নতুন আবেদনকারীরা /enroll থেকে স্বয়ংক্রিয়ভাবে Applicant Account পাবেন এবং সিলেকশন পরীক্ষায়",
+      "language": "en",
+      "model_used": "local_knowledge_rag",
+      "status": "ok",
+      "created_at": "2026-12-10T13:03:05.141Z"
     }
   ],
   "adminTasks": [],
   "auditLogs": [
+    {
+      "id": "aud_23741078031f",
+      "actor_uid": "public_visitor",
+      "actor_role": "public_visitor",
+      "action": "AI_CHAT_QUERY",
+      "resource": "sess_public_visitor",
+      "outcome": "allowed",
+      "details": "model=local_knowledge_rag, citations=5",
+      "created_at": "2026-12-10T13:03:05.141Z"
+    },
+    {
+      "id": "aud_a9346f350b9f",
+      "actor_uid": "public_visitor",
+      "actor_role": "public_visitor",
+      "action": "AI_CHAT_QUERY",
+      "resource": "sess_public_visitor",
+      "outcome": "allowed",
+      "details": "model=local_knowledge_rag, citations=3",
+      "created_at": "2026-12-09T11:03:19.953Z"
+    },
     {
       "id": "aud_9f7b828dbf5e",
       "actor_uid": "public_visitor",

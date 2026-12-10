@@ -4,6 +4,8 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import crypto from "crypto";
+import net from "net";
+import dns from "dns/promises";
 import bcrypt from "bcryptjs";
 import { createServer as createViteServer } from "vite";
 import { GoogleGenAI, Type } from "@google/genai";
@@ -1941,11 +1943,21 @@ app.post("/api/gemini/chat", rateLimit(10 * 60 * 1000, 30), async (req, res) => 
       });
     }
 
-    const safeHistory = Array.isArray(history) ? history.slice(-12) : [];
+    const rawHistory = Array.isArray(history) ? history.slice(-12) : [];
+    const safeHistory = rawHistory.filter(
+      (item: any) =>
+        item &&
+        (item.role === "user" || item.role === "model") &&
+        Array.isArray(item.parts) &&
+        item.parts.some((p: any) => typeof p?.text === "string" && p.text.trim().length > 0)
+    );
+    while (safeHistory.length > 0 && safeHistory[0].role !== "user") {
+      safeHistory.shift();
+    }
     const chat = getAiClient().chats.create({
       model: ACTIVE_GEMINI_MODEL,
       config: { systemInstruction: SYSTEM_INSTRUCTION },
-      history: safeHistory,
+      ...(safeHistory.length > 0 ? { history: safeHistory } : {}),
     });
 
     const result = await chat.sendMessage({ message });
@@ -3448,6 +3460,123 @@ app.get("/api/media/private/:fileName", requireAuth(FULL_ADMIN_ROLES), (req, res
   }
   res.setHeader("Cache-Control", "no-store");
   return res.sendFile(fullPath);
+});
+
+const ALLOWED_PROXY_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "image/svg+xml",
+]);
+
+function isDisallowedIpAddress(ipRaw: string): boolean {
+  const ip = String(ipRaw || "").trim().toLowerCase();
+  if (!ip) return true;
+  if (ip === "::1" || ip === "::" || ip.startsWith("fe80:") || ip.startsWith("fc") || ip.startsWith("fd")) {
+    return true;
+  }
+  const mappedV4 = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+  if (net.isIPv4(mappedV4)) {
+    const parts = mappedV4.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  return net.isIPv6(ip) ? false : true;
+}
+
+async function assertSafeExternalImageUrl(rawUrl: string): Promise<URL> {
+  const parsed = new URL(rawUrl);
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("UNSUPPORTED_PROTOCOL");
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    !host ||
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    throw new Error("DISALLOWED_HOST");
+  }
+  if (net.isIP(host)) {
+    if (isDisallowedIpAddress(host)) {
+      throw new Error("DISALLOWED_IP");
+    }
+    return parsed;
+  }
+  const resolved = await dns.lookup(host, { all: true, verbatim: true });
+  if (!resolved.length || resolved.some((r) => isDisallowedIpAddress(r.address))) {
+    throw new Error("DISALLOWED_RESOLVED_IP");
+  }
+  return parsed;
+}
+
+app.get("/api/media/image-proxy", requireAuth(), async (req, res) => {
+  const rawUrl = String(req.query?.url || "").trim();
+  if (!rawUrl || rawUrl.length > 2048) {
+    return res.status(400).json({ error: "Valid image URL is required" });
+  }
+  try {
+    let currentUrl = await assertSafeExternalImageUrl(rawUrl);
+    let upstream: Response | null = null;
+    for (let redirectCount = 0; redirectCount < 4; redirectCount += 1) {
+      const resp = await fetch(currentUrl.toString(), {
+        method: "GET",
+        redirect: "manual",
+        signal: AbortSignal.timeout(8000),
+        headers: { Accept: "image/png,image/jpeg,image/webp,image/gif,*/*;q=0.5" },
+      });
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers.get("location");
+        if (!loc) {
+          return res.status(502).json({ error: "Upstream redirect without location" });
+        }
+        currentUrl = await assertSafeExternalImageUrl(new URL(loc, currentUrl).toString());
+        continue;
+      }
+      upstream = resp;
+      break;
+    }
+    if (!upstream || !upstream.ok) {
+      return res.status(upstream?.status || 502).json({ error: "Failed to fetch external candidate image" });
+    }
+    const contentType = String(upstream.headers.get("content-type") || "")
+      .split(";")[0]
+      .trim()
+      .toLowerCase();
+    if (!ALLOWED_PROXY_IMAGE_MIMES.has(contentType)) {
+      return res.status(415).json({ error: "Upstream resource is not a supported image type" });
+    }
+    const declaredLen = Number(upstream.headers.get("content-length") || 0);
+    if (declaredLen > 6 * 1024 * 1024) {
+      return res.status(413).json({ error: "Image exceeds 6 MB size limit" });
+    }
+    const arrayBuf = await upstream.arrayBuffer();
+    const buf = Buffer.from(arrayBuf);
+    if (!buf.length || buf.length > 6 * 1024 * 1024) {
+      return res.status(413).json({ error: "Image buffer is empty or exceeds 6 MB" });
+    }
+    res.setHeader("Content-Type", contentType);
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=300");
+    return res.send(buf);
+  } catch (err: any) {
+    const code = String(err?.message || "");
+    if (code.startsWith("DISALLOWED") || code === "UNSUPPORTED_PROTOCOL") {
+      return res.status(403).json({ error: "External image URL is not permitted" });
+    }
+    return res.status(502).json({ error: "Unable to proxy external image safely" });
+  }
 });
 
 // =========================================================================
@@ -7266,6 +7395,132 @@ registerCertificateRoutes({
   makeCadetSystemAuditEntry,
 });
 
+app.get("/api/admin/activity-logs", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  const actionFilter = safeCleanText(req.query?.action || "", 80).trim().toUpperCase();
+  const q = safeCleanText(req.query?.q || "", 120).trim().toLowerCase();
+  const sysStore = readCadetSystemStore();
+  let certAuditLogs: any[] = [];
+  try {
+    const certStoreFile = path.join(DATA_ROOT_DIR, "certificates-store.json");
+    if (fs.existsSync(certStoreFile)) {
+      const parsed = JSON.parse(fs.readFileSync(certStoreFile, "utf8"));
+      if (Array.isArray(parsed?.auditLogs)) certAuditLogs = parsed.auditLogs;
+    }
+  } catch {
+    certAuditLogs = [];
+  }
+
+  const unified: Array<{
+    id: string;
+    adminId: string;
+    actorName: string;
+    actorRole: string;
+    action: string;
+    candidateId: string;
+    cadetNumber: string;
+    details: string;
+    timestamp: string;
+    source: string;
+  }> = [];
+
+  for (const entry of sysStore.auditLogs || []) {
+    unified.push({
+      id: String(entry.id || `sys_${unified.length}`),
+      adminId: String(entry.actorUid || "system"),
+      actorName: String(entry.actorName || "Administrator"),
+      actorRole: String(entry.actorRole || "admin"),
+      action: String(entry.action || "ADMIN_ACTION"),
+      candidateId: String(entry.targetUserId || entry.targetCadetNumber || "—"),
+      cadetNumber: String(entry.targetCadetNumber || ""),
+      details: String(entry.details || ""),
+      timestamp: String(entry.timestamp || ""),
+      source: "cadet_system",
+    });
+  }
+
+  for (const entry of sysStore.profileAuditLogs || []) {
+    unified.push({
+      id: String(entry.id || `prof_${unified.length}`),
+      adminId: String(entry.changedBy || "system"),
+      actorName: String(entry.changedByName || "Administrator"),
+      actorRole: "admin",
+      action: String(entry.action || "PROFILE_UPDATED"),
+      candidateId: String(entry.userId || entry.cadetNumber || "—"),
+      cadetNumber: String(entry.cadetNumber || ""),
+      details: `${entry.fieldName || "field"}: ${entry.previousValue || "—"} -> ${entry.updatedValue || "—"}${entry.notes ? ` (${entry.notes})` : ""}`,
+      timestamp: String(entry.timestamp || entry.changedAt || ""),
+      source: "profile_audit",
+    });
+  }
+
+  for (const entry of certAuditLogs) {
+    unified.push({
+      id: String(entry.id || `cert_${unified.length}`),
+      adminId: String(entry.actorUid || "system"),
+      actorName: String(entry.actorName || "Administrator"),
+      actorRole: String(entry.actorRole || "admin"),
+      action: String(entry.action || "CERTIFICATE_EVENT"),
+      candidateId: String(entry.targetId || entry.userId || entry.cadetNumber || "—"),
+      cadetNumber: String(entry.cadetNumber || ""),
+      details: String(entry.summary || ""),
+      timestamp: String(entry.timestamp || ""),
+      source: "certificate",
+    });
+  }
+
+  const deduped = new Map<string, (typeof unified)[number]>();
+  for (const item of unified) {
+    const key = `${item.id}_${item.action}`;
+    if (!deduped.has(key)) deduped.set(key, item);
+  }
+
+  const filtered = Array.from(deduped.values())
+    .filter((item) => {
+      if (actionFilter && actionFilter !== "ALL") {
+        if (item.action.toUpperCase() !== actionFilter) return false;
+      }
+      if (!q) return true;
+      return (
+        item.adminId.toLowerCase().includes(q) ||
+        item.actorName.toLowerCase().includes(q) ||
+        item.action.toLowerCase().includes(q) ||
+        item.candidateId.toLowerCase().includes(q) ||
+        item.cadetNumber.toLowerCase().includes(q) ||
+        item.details.toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp)))
+    .slice(0, 400);
+
+  return res.json({ logs: filtered });
+});
+
+app.post("/api/admin/activity-logs", requireAuth(FULL_ADMIN_ROLES), (req, res) => {
+  if (!verifySameOriginMutation(req)) {
+    return res.status(403).json({ error: "Cross-origin request rejected" });
+  }
+  const actor = (req as any).serverUser;
+  const action = safeCleanText(req.body?.action || "ADMIN_DATA_UPDATED", 80).trim().toUpperCase();
+  const candidateId = safeCleanText(req.body?.candidateId || "", 128);
+  const cadetNumber = safeCleanText(req.body?.cadetNumber || "", 64);
+  const details = safeCleanText(req.body?.details || "", 800);
+  if (!action || !details) {
+    return res.status(400).json({ error: "Action and details are required" });
+  }
+  const sysStore = readCadetSystemStore();
+  const entry = makeCadetSystemAuditEntry({
+    actor,
+    action,
+    targetUserId: candidateId || undefined,
+    targetCadetNumber: cadetNumber || undefined,
+    details,
+  });
+  sysStore.auditLogs = Array.isArray(sysStore.auditLogs) ? sysStore.auditLogs : [];
+  sysStore.auditLogs.unshift(entry);
+  writeCadetSystemStore(sysStore);
+  return res.status(201).json({ success: true, entry });
+});
+
 // =========================================================================
 // PERSISTENT SERVER-SIDE CMS & PORTAL SETTINGS STORE
 // =========================================================================
@@ -7468,6 +7723,10 @@ async function startServer() {
       } catch {
         return next();
       }
+    });
+
+    app.use("/api", (_req, res) => {
+      res.status(404).json({ error: "API endpoint not found" });
     });
 
     app.use(vite.middlewares);

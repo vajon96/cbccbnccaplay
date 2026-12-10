@@ -76,7 +76,8 @@ export function CertificateVerifyPage() {
   };
 
   const verifyUrl = verification
-    ? appRouteUrl(`/verify-certificate/${encodeURIComponent(verification.certificateId)}`)
+    ? verification.resolvedQrUrl ||
+      appRouteUrl(`/verify-certificate/${encodeURIComponent(verification.certificateId)}`)
     : "";
 
   const handleCopy = async () => {
@@ -249,6 +250,18 @@ export function CertificateVerifyPage() {
                 <div>
                   <p className="text-[10px] font-bold uppercase text-slate-500">Certificate ID</p>
                   <p className="font-mono font-bold text-slate-800">{verification.certificateId}</p>
+                </div>
+                <div>
+                  <p className="text-[10px] font-bold uppercase text-slate-500">
+                    Verification Status
+                  </p>
+                  <p
+                    className={`font-extrabold ${
+                      isRevoked ? "text-rose-700" : "text-emerald-700"
+                    }`}
+                  >
+                    {isRevoked ? "Revoked / Invalid" : "Valid & Verified"}
+                  </p>
                 </div>
               </div>
 
