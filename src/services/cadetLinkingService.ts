@@ -1,14 +1,25 @@
 import {
   auth,
   db,
+  collection,
   doc,
+  getDoc,
+  getDocs,
+  query,
+  limit,
   setDoc,
   updateDoc,
   writeBatch,
   Timestamp,
+  OperationType,
+  reportFirestoreListenerError,
 } from "../firebase";
 import { apiFetch, isJsonResponse } from "../lib/api";
-import { getServerAuthHeaders } from "../lib/auth";
+import {
+  derivePermanentUserId,
+  getServerAuthHeaders,
+  recoverServerAuthHeaders,
+} from "../lib/auth";
 import type { CentralCadetRecord } from "../types/centralCadet";
 import type {
   AccountLinkingStatus,
@@ -226,6 +237,360 @@ async function parseApiJson<T>(res: Response, fallbackError: string): Promise<T>
   throw new Error("Unexpected non-JSON server response.");
 }
 
+async function linkingApiFetch(
+  path: string,
+  init: RequestInit = {},
+  extraHeaders?: Record<string, string>
+): Promise<Response> {
+  const initialHeaders = await getServerAuthHeaders(extraHeaders);
+  let res = await apiFetch(path, {
+    ...init,
+    headers: initialHeaders,
+    credentials: "include",
+  });
+
+  if (res.status === 401 || res.status === 403) {
+    const recoveredHeaders = await recoverServerAuthHeaders(extraHeaders);
+    if (recoveredHeaders.Authorization) {
+      res = await apiFetch(path, {
+        ...init,
+        headers: recoveredHeaders,
+        credentials: "include",
+      });
+    }
+  }
+  return res;
+}
+
+async function safeListFirestoreDocs(
+  collectionName: string,
+  maxItems: number = 500
+): Promise<any[] | null> {
+  if (!hasLiveFirebaseUser()) return null;
+  try {
+    const snap = await getDocs(query(collection(db, collectionName), limit(maxItems)));
+    return snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+  } catch (err: any) {
+    const code = String(err?.code || "");
+    if (code !== "cancelled") {
+      reportFirestoreListenerError(err, OperationType.LIST, collectionName);
+    }
+    return null;
+  }
+}
+
+function getCentralPhotoFromRecord(rec: any): string {
+  if (!rec) return "";
+  return String(
+    rec.originalPhotoUrl ||
+      rec.profilePhotoUrl ||
+      rec.rawImportedFields?.["Photo File"] ||
+      ""
+  ).trim();
+}
+
+const LINKING_STATUS_SORT_ORDER: Record<string, number> = {
+  "Additional Information Required": 0,
+  "Under Review": 1,
+  Unlinked: 2,
+  Rejected: 3,
+  Linked: 4,
+};
+
+function computeLinkingCounts(accounts: CadetLinkingAccountSummary[]): CadetLinkingCounts {
+  return {
+    total: accounts.length,
+    unlinked: accounts.filter((a) => a.linkingStatus === "Unlinked").length,
+    underReview: accounts.filter((a) => a.linkingStatus === "Under Review").length,
+    additionalInfo: accounts.filter((a) => a.linkingStatus === "Additional Information Required").length,
+    linked: accounts.filter((a) => a.linkingStatus === "Linked").length,
+    rejected: accounts.filter((a) => a.linkingStatus === "Rejected").length,
+  };
+}
+
+function filterAndSortLinkingAccounts(
+  accounts: CadetLinkingAccountSummary[],
+  statusFilter: string,
+  q: string
+): CadetLinkingAccountSummary[] {
+  const normQ = q.trim().toLowerCase();
+  const filtered = accounts.filter((a) => {
+    if (statusFilter !== "ALL" && a.linkingStatus !== statusFilter) return false;
+    if (normQ) {
+      const hay = [
+        a.uid,
+        a.permanentUserId,
+        a.displayName,
+        a.email,
+        a.phone,
+        a.fatherName,
+        a.motherName,
+        a.requestedCadetNumber,
+        a.linkedCadetNumber,
+        a.linkedHistoricalCadetId,
+      ]
+        .filter(Boolean)
+        .join(" ")
+        .toLowerCase();
+      if (!hay.includes(normQ)) return false;
+    }
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    const diff =
+      (LINKING_STATUS_SORT_ORDER[a.linkingStatus] ?? 9) -
+      (LINKING_STATUS_SORT_ORDER[b.linkingStatus] ?? 9);
+    if (diff !== 0) return diff;
+    return String(b.registrationDate || "").localeCompare(String(a.registrationDate || ""));
+  });
+  return filtered;
+}
+
+async function loadFirestoreLinkingBundle(): Promise<{
+  accounts: CadetLinkingAccountSummary[];
+  users: any[];
+  userProfiles: any[];
+  cadetProfiles: any[];
+  centralRecords: any[];
+} | null> {
+  if (!hasLiveFirebaseUser()) return null;
+  const [users, userProfiles, cadetProfiles, centralRecords, cadetDocuments] = await Promise.all([
+    safeListFirestoreDocs("users", 500),
+    safeListFirestoreDocs("user_profiles", 500),
+    safeListFirestoreDocs("cadet_profiles", 500),
+    safeListFirestoreDocs("central_cadet_records", 500),
+    safeListFirestoreDocs("cadet_documents", 500),
+  ]);
+
+  if (!users && !cadetProfiles) {
+    return null;
+  }
+
+  const usersList = users || [];
+  const upList = userProfiles || [];
+  const cpList = cadetProfiles || [];
+  const crList = centralRecords || [];
+  const docsList = cadetDocuments || [];
+
+  const seenUids = new Set<string>();
+  const combinedUsers: any[] = [];
+  for (const u of usersList) {
+    const uid = String(u?.uid || u?.id || "").trim();
+    if (!uid || seenUids.has(uid)) continue;
+    seenUids.add(uid);
+    combinedUsers.push({ ...u, uid });
+  }
+  for (const cp of cpList) {
+    const uid = String(cp?.userId || cp?.id || "").trim();
+    if (!uid || seenUids.has(uid)) continue;
+    seenUids.add(uid);
+    combinedUsers.push({
+      uid,
+      permanentUserId: cp.permanentUserId || derivePermanentUserId(uid),
+      displayName: cp.fullNameEnglish || cp.fullNameBangla || "Cadet User",
+      email: cp.emailAddress || "",
+      phone: cp.mobileNumber || "",
+      fatherName: cp.fatherName || "",
+      motherName: cp.motherName || "",
+      dob: cp.dob || "",
+      institution: cp.institution || "Cox's Bazar City College",
+      photoURL: cp.photoUrl || "",
+      personalPhotoUrl: cp.personalPhotoUrl || "",
+      accountType: "Cadet",
+      role: cp.cadetStatus === "Active Cadet" || cp.cadetStatus === "Ex-Cadet" ? "cadet" : "user",
+      cadetStatus: cp.cadetStatus || "Standard User",
+      cadetProfileId: cp.id || uid,
+      cadetNumber: cp.cadetNumber || "",
+      linkedHistoricalCadetId: cp.centralRecordId || null,
+      linkedCadetNumber: cp.currentProfileCadetNumber || cp.cadetNumber || null,
+      linkingStatus: cp.linkingStatus || "Linked",
+      registrationDate: cp.createdAt || "",
+    });
+  }
+
+  const accounts = combinedUsers
+    .map((u: any): CadetLinkingAccountSummary | null => {
+      const cp = cpList.find((c: any) => (c?.userId || c?.id) === u.uid) || null;
+      const up = upList.find((p: any) => (p?.uid || p?.id) === u.uid) || null;
+      const centralRec =
+        crList.find(
+          (r: any) =>
+            (u.linkedHistoricalCadetId && r.internalRecordId === u.linkedHistoricalCadetId) ||
+            (cp?.centralRecordId && r.internalRecordId === cp.centralRecordId) ||
+            (r.claimStatus === "CLAIMED" && r.claimedByUserId === u.uid)
+        ) || null;
+
+      const isStaffOnly =
+        [
+          "super_admin",
+          "admin",
+          "moderator",
+          "sub_admin",
+          "exam_admin",
+          "qr_admin",
+          "attendance_officer",
+        ].includes(String(u.role || "")) &&
+        u.accountType !== "Cadet" &&
+        !cp &&
+        !centralRec;
+      if (isStaffOnly) return null;
+
+      const isPureApplicant =
+        u.accountType === "Applicant" ||
+        (Boolean(u.applicantId) && !cp && !centralRec && u.accountType !== "Cadet");
+      if (isPureApplicant) return null;
+
+      const normalizedStatus = (u.linkingStatus ||
+        (centralRec || cp?.cadetStatus === "Active Cadet" || cp?.cadetStatus === "Ex-Cadet"
+          ? "Linked"
+          : "Unlinked")) as AccountLinkingStatus;
+
+      const centralPhotoUrl = centralRec
+        ? getCentralPhotoFromRecord(centralRec)
+        : cp?.originalPhotoUrl || "";
+      const userProfilePhotoUrl =
+        up?.personalPhotoUrl || cp?.personalPhotoUrl || u.personalPhotoUrl || "";
+      const resolvedDisplayPhoto =
+        userProfilePhotoUrl || centralPhotoUrl || cp?.photoUrl || u.photoURL || up?.photoURL || "";
+      const verificationStatus =
+        cp?.verificationStatus ||
+        (normalizedStatus === "Linked"
+          ? "Verified"
+          : normalizedStatus === "Rejected"
+          ? "Rejected"
+          : "Pending");
+      const documentsCount = docsList.filter((d: any) => d?.userId === u.uid).length;
+
+      return {
+        uid: u.uid,
+        permanentUserId: u.permanentUserId || derivePermanentUserId(u.uid),
+        displayName: u.displayName || up?.fullNameEnglish || "Cadet User",
+        email: u.email || up?.email || "",
+        phone: u.phone || up?.phone || "",
+        fatherName: u.fatherName || up?.fatherName || cp?.fatherName || "",
+        motherName: u.motherName || up?.motherName || cp?.motherName || "",
+        dob: u.dob || up?.dob || cp?.dob || "",
+        institution: u.institution || up?.institution || cp?.institution || "Cox's Bazar City College",
+        photoURL: resolvedDisplayPhoto,
+        centralPhotoUrl,
+        userProfilePhotoUrl,
+        requestedCadetNumber: u.requestedCadetNumber || null,
+        registrationDate: u.registrationDate || u.createdAt || "",
+        accountStatus: u.accountStatus || (u.isActive === false ? "Suspended" : "Active"),
+        verificationStatus,
+        accountType: "Cadet",
+        linkingStatus: normalizedStatus,
+        linkingRemarks: u.linkingRemarks || "",
+        additionalInfoResponse: u.additionalInfoResponse || "",
+        linkedHistoricalCadetId:
+          u.linkedHistoricalCadetId || centralRec?.internalRecordId || cp?.centralRecordId || null,
+        linkedCadetNumber:
+          u.linkedCadetNumber ||
+          centralRec?.cadetNumber ||
+          cp?.currentProfileCadetNumber ||
+          cp?.cadetNumber ||
+          null,
+        linkedBy: u.linkedBy || centralRec?.claimApprovedBy || null,
+        linkedByName: u.linkedByName || centralRec?.claimApprovedByName || null,
+        linkedAt: u.linkedAt || centralRec?.claimedAt || null,
+        cadetStatus:
+          cp?.cadetStatus || (centralRec?.isFormerCadet ? "Ex-Cadet" : u.cadetStatus || "Standard User"),
+        cadetProfileSummary: cp
+          ? {
+              cadetNumber: cp.cadetNumber,
+              wing: cp.wing,
+              rank: cp.currentRank,
+              batch: cp.batch || cp.joiningDate,
+              cadetStatus: cp.cadetStatus,
+            }
+          : null,
+        historicalRecordSummary: centralRec
+          ? {
+              internalRecordId: centralRec.internalRecordId,
+              cadetNumber: centralRec.cadetNumber,
+              fullName: centralRec.fullName,
+              banglaName: centralRec.banglaName,
+              batch: centralRec.batch,
+              wing: centralRec.wing,
+              regiment: centralRec.regiment || cp?.regiment || "Karnaphuli Regiment",
+              battalion: centralRec.battalion || cp?.battalion || "15 BNCC Battalion",
+              company: centralRec.company || cp?.company || "E Company",
+              institution: centralRec.institution || "Cox's Bazar City College",
+              documentsCount,
+              rank: centralRec.rank,
+              isFormerCadet: centralRec.isFormerCadet,
+              profilePhotoUrl: getCentralPhotoFromRecord(centralRec),
+            }
+          : null,
+      };
+    })
+    .filter((item): item is CadetLinkingAccountSummary => item !== null);
+
+  return {
+    accounts,
+    users: combinedUsers,
+    userProfiles: upList,
+    cadetProfiles: cpList,
+    centralRecords: crList,
+  };
+}
+
+async function hydrateServerSnapshot(payload: {
+  users?: any[];
+  userProfiles?: any[];
+  cadetProfiles?: any[];
+  centralRecords?: any[];
+}): Promise<void> {
+  try {
+    await linkingApiFetch(
+      "/api/admin/cadet-linking/hydrate-users",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      { "Content-Type": "application/json" }
+    );
+  } catch {
+    // Non-blocking hydration
+  }
+}
+
+async function hydrateSingleUserAndRecordFromFirestore(
+  userId: string,
+  recordId?: string
+): Promise<boolean> {
+  if (!hasLiveFirebaseUser() || !userId) return false;
+  try {
+    const [uSnap, upSnap, cpSnap, recSnap] = await Promise.all([
+      getDoc(doc(db, "users", userId)).catch(() => null),
+      getDoc(doc(db, "user_profiles", userId)).catch(() => null),
+      getDoc(doc(db, "cadet_profiles", userId)).catch(() => null),
+      recordId ? getDoc(doc(db, "central_cadet_records", recordId)).catch(() => null) : Promise.resolve(null),
+    ]);
+    const users = uSnap?.exists() ? [{ ...(uSnap.data() as any), uid: userId }] : [];
+    const userProfiles = upSnap?.exists() ? [{ ...(upSnap.data() as any), uid: userId }] : [];
+    const cadetProfiles = cpSnap?.exists() ? [{ ...(cpSnap.data() as any), userId }] : [];
+    const centralRecords = recSnap?.exists()
+      ? [{ ...(recSnap.data() as any), internalRecordId: recordId }]
+      : [];
+    if (users.length === 0 && cadetProfiles.length === 0 && centralRecords.length === 0) {
+      return false;
+    }
+    const res = await linkingApiFetch(
+      "/api/admin/cadet-linking/hydrate-users",
+      {
+        method: "POST",
+        body: JSON.stringify({ users, userProfiles, cadetProfiles, centralRecords }),
+      },
+      { "Content-Type": "application/json" }
+    );
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 // =========================================================================
 // ADMIN CADET ACCOUNT LINKING API + FIRESTORE MIRROR
 // =========================================================================
@@ -234,49 +599,235 @@ export async function fetchCadetLinkingAccounts(
   statusFilter: string = "ALL",
   q: string = ""
 ): Promise<{ accounts: CadetLinkingAccountSummary[]; counts: CadetLinkingCounts }> {
-  const headers = await getServerAuthHeaders();
   const params = new URLSearchParams();
   if (statusFilter) params.set("status", statusFilter);
   if (q.trim()) params.set("q", q.trim());
 
-  const res = await apiFetch(`/api/admin/cadet-linking/accounts?${params.toString()}`, {
-    headers,
-    credentials: "include",
-  });
-  return parseApiJson<{ accounts: CadetLinkingAccountSummary[]; counts: CadetLinkingCounts }>(
-    res,
-    "Failed to fetch Cadet accounts for linking."
-  );
+  let serverResult: { accounts: CadetLinkingAccountSummary[]; counts: CadetLinkingCounts } | null = null;
+  let serverError: Error | null = null;
+
+  try {
+    const res = await linkingApiFetch(`/api/admin/cadet-linking/accounts?${params.toString()}`);
+    serverResult = await parseApiJson<{
+      accounts: CadetLinkingAccountSummary[];
+      counts: CadetLinkingCounts;
+    }>(res, "Failed to fetch Cadet accounts for linking.");
+  } catch (err: any) {
+    serverError = err instanceof Error ? err : new Error("Failed to fetch Cadet accounts for linking.");
+  }
+
+  if (hasLiveFirebaseUser()) {
+    const fsBundle = await loadFirestoreLinkingBundle().catch(() => null);
+    if (fsBundle) {
+      const mergedMap = new Map<string, CadetLinkingAccountSummary>();
+      for (const acc of fsBundle.accounts) {
+        mergedMap.set(acc.uid, acc);
+      }
+      if (serverResult) {
+        for (const acc of serverResult.accounts) {
+          const prev = mergedMap.get(acc.uid);
+          mergedMap.set(acc.uid, prev ? { ...prev, ...acc } : acc);
+        }
+      }
+
+      const allMergedAccounts = Array.from(mergedMap.values());
+      const missingUserSnapshots = fsBundle.users.filter(
+        (u) => !serverResult?.accounts.some((sa) => sa.uid === u.uid)
+      );
+      if (serverResult && (missingUserSnapshots.length > 0 || fsBundle.centralRecords.length > 0)) {
+        await hydrateServerSnapshot({
+          users: missingUserSnapshots.length > 0 ? fsBundle.users : [],
+          userProfiles: missingUserSnapshots.length > 0 ? fsBundle.userProfiles : [],
+          cadetProfiles: missingUserSnapshots.length > 0 ? fsBundle.cadetProfiles : [],
+          centralRecords: fsBundle.centralRecords,
+        });
+      }
+
+      const filteredAccounts = filterAndSortLinkingAccounts(allMergedAccounts, statusFilter, q);
+      const baseCounts = computeLinkingCounts(allMergedAccounts);
+      const counts: CadetLinkingCounts =
+        serverResult && statusFilter === "ALL" && !q.trim()
+          ? baseCounts
+          : serverResult
+          ? {
+              total: Math.max(serverResult.counts.total, baseCounts.total),
+              unlinked: Math.max(serverResult.counts.unlinked, baseCounts.unlinked),
+              underReview: Math.max(serverResult.counts.underReview, baseCounts.underReview),
+              additionalInfo: Math.max(
+                serverResult.counts.additionalInfo,
+                baseCounts.additionalInfo
+              ),
+              linked: Math.max(serverResult.counts.linked, baseCounts.linked),
+              rejected: Math.max(serverResult.counts.rejected, baseCounts.rejected),
+            }
+          : baseCounts;
+
+      return { accounts: filteredAccounts, counts };
+    }
+  }
+
+  if (serverResult) {
+    return serverResult;
+  }
+
+  throw serverError || new Error("Failed to fetch Cadet accounts for linking.");
 }
 
 export async function searchHistoricalCadetsForLinking(
   q: string,
   claimStatus: string = "ALL"
 ): Promise<{ records: CentralCadetRecord[]; totalMatched: number }> {
-  const headers = await getServerAuthHeaders();
   const params = new URLSearchParams();
   if (q.trim()) params.set("q", q.trim());
   if (claimStatus) params.set("claimStatus", claimStatus);
 
-  const res = await apiFetch(`/api/admin/cadet-linking/search-historical?${params.toString()}`, {
-    headers,
-    credentials: "include",
-  });
-  return parseApiJson<{ records: CentralCadetRecord[]; totalMatched: number }>(
-    res,
-    "Failed to search historical cadet database."
-  );
+  let serverData: { records: CentralCadetRecord[]; totalMatched: number } | null = null;
+  let serverError: Error | null = null;
+
+  try {
+    const res = await linkingApiFetch(`/api/admin/cadet-linking/search-historical?${params.toString()}`);
+    serverData = await parseApiJson<{ records: CentralCadetRecord[]; totalMatched: number }>(
+      res,
+      "Failed to search historical cadet database."
+    );
+  } catch (err: any) {
+    serverError = err instanceof Error ? err : new Error("Failed to search historical cadet database.");
+  }
+
+  if (hasLiveFirebaseUser() && (!serverData || serverData.records.length === 0)) {
+    const fsRecords = await safeListFirestoreDocs("central_cadet_records", 500);
+    if (fsRecords) {
+      const upperQ = q.trim().toUpperCase();
+      const lowerQ = q.trim().toLowerCase();
+      const matched = (fsRecords as CentralCadetRecord[]).filter((r) => {
+        if (claimStatus !== "ALL" && r.claimStatus !== claimStatus) return false;
+        if (!upperQ) return true;
+        const fields = [
+          r.cadetNumber,
+          r.exCadetNumber,
+          r.officialCadetNumber,
+          r.internalRecordId,
+          r.fullName,
+          r.banglaName,
+          r.fatherName,
+          r.motherName,
+          r.batch,
+          r.wing,
+          r.mobileNumber,
+          r.emailAddress,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        return fields.includes(lowerQ) || fields.toUpperCase().includes(upperQ);
+      });
+
+      const mergedMap = new Map<string, CentralCadetRecord>();
+      for (const r of serverData?.records || []) mergedMap.set(r.internalRecordId, r);
+      for (const r of matched.slice(0, 100)) {
+        if (!mergedMap.has(r.internalRecordId)) {
+          mergedMap.set(r.internalRecordId, {
+            ...r,
+            regiment: r.regiment || "Karnaphuli Regiment",
+            battalion: r.battalion || "15 BNCC Battalion",
+            company: r.company || "E Company",
+            centralPhotoUrl: getCentralPhotoFromRecord(r),
+          } as CentralCadetRecord);
+        }
+      }
+      const records = Array.from(mergedMap.values());
+      return {
+        records,
+        totalMatched: Math.max(serverData?.totalMatched || 0, matched.length),
+      };
+    }
+  }
+
+  if (serverData) return serverData;
+  throw serverError || new Error("Failed to search historical cadet database.");
 }
 
 export async function compareCadetAccountWithHistorical(
   userId: string,
   recordId: string
 ): Promise<CadetLinkingCompareResult> {
-  const headers = await getServerAuthHeaders();
-  const res = await apiFetch(
-    `/api/admin/cadet-linking/compare/${encodeURIComponent(userId)}/${encodeURIComponent(recordId)}`,
-    { headers, credentials: "include" }
-  );
+  const path = `/api/admin/cadet-linking/compare/${encodeURIComponent(userId)}/${encodeURIComponent(recordId)}`;
+  let res = await linkingApiFetch(path);
+
+  if (res.status === 404 && hasLiveFirebaseUser()) {
+    const hydrated = await hydrateSingleUserAndRecordFromFirestore(userId, recordId);
+    if (hydrated) {
+      res = await linkingApiFetch(path);
+    }
+  }
+
+  if (res.ok) {
+    return parseApiJson<CadetLinkingCompareResult>(
+      res,
+      "Failed to compare Cadet account and historical record."
+    );
+  }
+
+  if (hasLiveFirebaseUser()) {
+    try {
+      const [uSnap, upSnap, cpSnap, recSnap] = await Promise.all([
+        getDoc(doc(db, "users", userId)).catch(() => null),
+        getDoc(doc(db, "user_profiles", userId)).catch(() => null),
+        getDoc(doc(db, "cadet_profiles", userId)).catch(() => null),
+        getDoc(doc(db, "central_cadet_records", recordId)).catch(() => null),
+      ]);
+      const u = uSnap?.exists() ? (uSnap.data() as any) : null;
+      const up = upSnap?.exists() ? (upSnap.data() as any) : null;
+      const cp = cpSnap?.exists() ? (cpSnap.data() as any) : null;
+      const rec = recSnap?.exists() ? (recSnap.data() as any) : null;
+      if (u && rec) {
+        return {
+          account: {
+            uid: userId,
+            permanentUserId: u.permanentUserId || derivePermanentUserId(userId),
+            displayName: u.displayName || up?.fullNameEnglish || "",
+            email: u.email || up?.email || "",
+            phone: u.phone || up?.phone || "",
+            fatherName: u.fatherName || up?.fatherName || "",
+            motherName: u.motherName || up?.motherName || "",
+            dob: u.dob || up?.dob || "",
+            institution: u.institution || up?.institution || "",
+            registrationDate: u.registrationDate || u.createdAt || "",
+            requestedCadetNumber: u.requestedCadetNumber || null,
+            userProfilePhotoUrl:
+              up?.personalPhotoUrl || cp?.personalPhotoUrl || u.personalPhotoUrl || "",
+            linkingStatus: u.linkingStatus || "Unlinked",
+            additionalInfoResponse: u.additionalInfoResponse || "",
+            linkingRemarks: u.linkingRemarks || "",
+          },
+          historicalRecord: {
+            ...rec,
+            regiment: rec.regiment || "Karnaphuli Regiment",
+            battalion: rec.battalion || "15 BNCC Battalion",
+            company: rec.company || "E Company",
+            centralPhotoUrl: getCentralPhotoFromRecord(rec),
+          },
+          conflicts: {
+            recordLinkedToOtherUser: Boolean(
+              rec.claimStatus === "CLAIMED" && rec.claimedByUserId && rec.claimedByUserId !== userId
+            ),
+            existingOwnerUserId:
+              rec.claimStatus === "CLAIMED" && rec.claimedByUserId !== userId
+                ? rec.claimedByUserId
+                : null,
+            existingOwnerName: rec.claimedByPermanentUserId || null,
+            userLinkedToOtherRecord: Boolean(
+              u.linkedHistoricalCadetId && u.linkedHistoricalCadetId !== recordId
+            ),
+            userExistingCadetNumber: u.linkedCadetNumber || null,
+          },
+        };
+      }
+    } catch {
+      // Fall through to parseApiJson error
+    }
+  }
+
   return parseApiJson<CadetLinkingCompareResult>(
     res,
     "Failed to compare Cadet account and historical record."
@@ -289,13 +840,27 @@ export async function linkCadetAccountToHistoricalRecord(params: {
   adminRemarks?: string;
   allowReassign?: boolean;
 }) {
-  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
-  const res = await apiFetch("/api/admin/cadet-linking/link", {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify(params),
-  });
+  let res = await linkingApiFetch(
+    "/api/admin/cadet-linking/link",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    { "Content-Type": "application/json" }
+  );
+  if (res.status === 404 && hasLiveFirebaseUser()) {
+    const hydrated = await hydrateSingleUserAndRecordFromFirestore(params.userId, params.recordId);
+    if (hydrated) {
+      res = await linkingApiFetch(
+        "/api/admin/cadet-linking/link",
+        {
+          method: "POST",
+          body: JSON.stringify(params),
+        },
+        { "Content-Type": "application/json" }
+      );
+    }
+  }
   const data = await parseApiJson<{
     success: boolean;
     user: any;
@@ -365,13 +930,27 @@ export async function syncCadetProfileWithCentralDatabase(params: {
   allowReassign?: boolean;
   adminRemarks?: string;
 }) {
-  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
-  const res = await apiFetch("/api/admin/cadet-linking/sync", {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify(params),
-  });
+  let res = await linkingApiFetch(
+    "/api/admin/cadet-linking/sync",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    { "Content-Type": "application/json" }
+  );
+  if (res.status === 404 && hasLiveFirebaseUser()) {
+    const hydrated = await hydrateSingleUserAndRecordFromFirestore(params.userId, params.recordId);
+    if (hydrated) {
+      res = await linkingApiFetch(
+        "/api/admin/cadet-linking/sync",
+        {
+          method: "POST",
+          body: JSON.stringify(params),
+        },
+        { "Content-Type": "application/json" }
+      );
+    }
+  }
   const data = await parseApiJson<{
     success: boolean;
     user: any;
@@ -439,13 +1018,27 @@ export async function unlinkCadetAccount(params: {
   recordId?: string;
   reason: string;
 }) {
-  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
-  const res = await apiFetch("/api/admin/cadet-linking/unlink", {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify(params),
-  });
+  let res = await linkingApiFetch(
+    "/api/admin/cadet-linking/unlink",
+    {
+      method: "POST",
+      body: JSON.stringify(params),
+    },
+    { "Content-Type": "application/json" }
+  );
+  if (res.status === 404 && hasLiveFirebaseUser()) {
+    const hydrated = await hydrateSingleUserAndRecordFromFirestore(params.userId, params.recordId);
+    if (hydrated) {
+      res = await linkingApiFetch(
+        "/api/admin/cadet-linking/unlink",
+        {
+          method: "POST",
+          body: JSON.stringify(params),
+        },
+        { "Content-Type": "application/json" }
+      );
+    }
+  }
   const data = await parseApiJson<{
     success: boolean;
     user: any;
@@ -489,18 +1082,62 @@ export async function unlinkCadetAccount(params: {
 export async function fetchCadetLinkingHistory(
   q: string = ""
 ): Promise<{ history: CadetLinkingHistoryEntry[] }> {
-  const headers = await getServerAuthHeaders();
   const params = new URLSearchParams();
   if (q.trim()) params.set("q", q.trim());
 
-  const res = await apiFetch(`/api/admin/cadet-linking/history?${params.toString()}`, {
-    headers,
-    credentials: "include",
-  });
-  return parseApiJson<{ history: CadetLinkingHistoryEntry[] }>(
-    res,
-    "Failed to load Cadet linking history."
-  );
+  try {
+    const res = await linkingApiFetch(`/api/admin/cadet-linking/history?${params.toString()}`);
+    const parsed = await parseApiJson<{ history: CadetLinkingHistoryEntry[] }>(
+      res,
+      "Failed to load Cadet linking history."
+    );
+    if (parsed.history.length > 0 || !hasLiveFirebaseUser()) {
+      return parsed;
+    }
+  } catch (err) {
+    if (!hasLiveFirebaseUser()) throw err;
+  }
+
+  if (hasLiveFirebaseUser()) {
+    const fsLogs = await safeListFirestoreDocs("profile_audit_logs", 200);
+    if (fsLogs) {
+      const lowerQ = q.trim().toLowerCase();
+      const mapped: CadetLinkingHistoryEntry[] = fsLogs
+        .filter((log: any) =>
+          [
+            "ACCOUNT_LINKED",
+            "ACCOUNT_UNLINKED",
+            "ACCOUNT_REASSIGNED",
+            "CADET_PROFILE_SYNCHRONIZED",
+            "LINKING_STATUS_UPDATED",
+          ].includes(String(log?.action || ""))
+        )
+        .map((log: any) => ({
+          id: log.id,
+          action: log.action,
+          userId: log.userId,
+          cadetRecordId: log.historicalCadetId,
+          cadetNumber: log.cadetNumber,
+          actorName: log.changedByName || log.changedBy || "Administrator",
+          details: `${log.fieldName || "linkingStatus"}: ${log.previousValue || "—"} → ${log.updatedValue || "—"}`,
+          notes: log.notes || "",
+          timestamp: log.changedAt || log.timestamp || "",
+        }))
+        .filter((item) =>
+          !lowerQ
+            ? true
+            : [item.action, item.userId, item.cadetRecordId, item.cadetNumber, item.actorName, item.details, item.notes]
+                .filter(Boolean)
+                .join(" ")
+                .toLowerCase()
+                .includes(lowerQ)
+        )
+        .sort((a, b) => String(b.timestamp || "").localeCompare(String(a.timestamp || "")));
+      return { history: mapped };
+    }
+  }
+
+  return { history: [] };
 }
 
 export async function updateCadetLinkingStatus(params: {
@@ -508,16 +1145,31 @@ export async function updateCadetLinkingStatus(params: {
   linkingStatus: "Unlinked" | "Under Review" | "Rejected" | "Additional Information Required";
   adminRemarks?: string;
 }) {
-  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
-  const res = await apiFetch(`/api/admin/cadet-linking/status/${encodeURIComponent(params.userId)}`, {
-    method: "PATCH",
-    headers,
-    credentials: "include",
-    body: JSON.stringify({
-      linkingStatus: params.linkingStatus,
-      adminRemarks: params.adminRemarks || "",
-    }),
+  const body = JSON.stringify({
+    linkingStatus: params.linkingStatus,
+    adminRemarks: params.adminRemarks || "",
   });
+  let res = await linkingApiFetch(
+    `/api/admin/cadet-linking/status/${encodeURIComponent(params.userId)}`,
+    {
+      method: "PATCH",
+      body,
+    },
+    { "Content-Type": "application/json" }
+  );
+  if (res.status === 404 && hasLiveFirebaseUser()) {
+    const hydrated = await hydrateSingleUserAndRecordFromFirestore(params.userId);
+    if (hydrated) {
+      res = await linkingApiFetch(
+        `/api/admin/cadet-linking/status/${encodeURIComponent(params.userId)}`,
+        {
+          method: "PATCH",
+          body,
+        },
+        { "Content-Type": "application/json" }
+      );
+    }
+  }
   const data = await parseApiJson<{ success: boolean; user: any }>(
     res,
     "Failed to update Cadet linking status."
@@ -564,13 +1216,14 @@ export async function submitCadetLinkingClarification(payload: {
   phone?: string;
   institution?: string;
 }) {
-  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
-  const res = await apiFetch("/api/cadet-system/my-linking/respond", {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify(payload),
-  });
+  const res = await linkingApiFetch(
+    "/api/cadet-system/my-linking/respond",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    { "Content-Type": "application/json" }
+  );
   const data = await parseApiJson<{ success: boolean; user: any }>(
     res,
     "Failed to send verification response."
@@ -607,11 +1260,7 @@ export async function fetchMyProfileCorrectionRequests(): Promise<{
   requests: ProfileCorrectionRequest[];
   currentFields: Record<string, string>;
 }> {
-  const headers = await getServerAuthHeaders();
-  const res = await apiFetch("/api/cadet-system/correction-requests/my", {
-    headers,
-    credentials: "include",
-  });
+  const res = await linkingApiFetch("/api/cadet-system/correction-requests/my");
   return parseApiJson<{ requests: ProfileCorrectionRequest[]; currentFields: Record<string, string> }>(
     res,
     "Failed to load profile correction requests."
@@ -637,17 +1286,18 @@ export async function uploadCorrectionSupportingDoc(file: File): Promise<Profile
     reader.readAsDataURL(file);
   });
 
-  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
-  const res = await apiFetch("/api/cadet-system/correction-requests/upload-doc", {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify({
-      fileName: file.name,
-      mimeType: file.type,
-      dataBase64,
-    }),
-  });
+  const res = await linkingApiFetch(
+    "/api/cadet-system/correction-requests/upload-doc",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        fileName: file.name,
+        mimeType: file.type,
+        dataBase64,
+      }),
+    },
+    { "Content-Type": "application/json" }
+  );
   const data = await parseApiJson<{ success: boolean; document: ProfileCorrectionDocument }>(
     res,
     "Supporting document upload failed."
@@ -661,13 +1311,14 @@ export async function submitProfileCorrectionRequest(payload: {
   reason: string;
   supportingDocuments?: ProfileCorrectionDocument[];
 }): Promise<ProfileCorrectionRequest> {
-  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
-  const res = await apiFetch("/api/cadet-system/correction-requests", {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: JSON.stringify(payload),
-  });
+  const res = await linkingApiFetch(
+    "/api/cadet-system/correction-requests",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    { "Content-Type": "application/json" }
+  );
   const data = await parseApiJson<{ success: boolean; request: ProfileCorrectionRequest }>(
     res,
     "Failed to submit profile correction request."
@@ -693,15 +1344,13 @@ export async function respondToProfileCorrectionInfoRequest(
   cadetResponseNote: string,
   supportingDocuments?: ProfileCorrectionDocument[]
 ): Promise<ProfileCorrectionRequest> {
-  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
-  const res = await apiFetch(
+  const res = await linkingApiFetch(
     `/api/cadet-system/correction-requests/respond/${encodeURIComponent(requestId)}`,
     {
       method: "POST",
-      headers,
-      credentials: "include",
       body: JSON.stringify({ cadetResponseNote, supportingDocuments }),
-    }
+    },
+    { "Content-Type": "application/json" }
   );
   const data = await parseApiJson<{ success: boolean; request: ProfileCorrectionRequest }>(
     res,
@@ -731,15 +1380,11 @@ export async function fetchAdminProfileCorrectionRequests(
   counts: CorrectionRequestCounts;
   auditLogs: ProfileAuditLogEntry[];
 }> {
-  const headers = await getServerAuthHeaders();
   const params = new URLSearchParams();
   if (statusFilter) params.set("status", statusFilter);
   if (q.trim()) params.set("q", q.trim());
 
-  const res = await apiFetch(`/api/admin/correction-requests?${params.toString()}`, {
-    headers,
-    credentials: "include",
-  });
+  const res = await linkingApiFetch(`/api/admin/correction-requests?${params.toString()}`);
   return parseApiJson<{
     requests: ProfileCorrectionRequest[];
     counts: CorrectionRequestCounts;
@@ -755,13 +1400,10 @@ export async function reviewProfileCorrectionRequest(params: {
   additionalInfoMessage?: string;
   confirmSensitiveChange?: boolean;
 }) {
-  const headers = await getServerAuthHeaders({ "Content-Type": "application/json" });
-  const res = await apiFetch(
+  const res = await linkingApiFetch(
     `/api/admin/correction-requests/${encodeURIComponent(params.requestId)}`,
     {
       method: "PATCH",
-      headers,
-      credentials: "include",
       body: JSON.stringify({
         action: params.action,
         editedValue: params.editedValue || "",
@@ -769,7 +1411,8 @@ export async function reviewProfileCorrectionRequest(params: {
         additionalInfoMessage: params.additionalInfoMessage || "",
         confirmSensitiveChange: Boolean(params.confirmSensitiveChange),
       }),
-    }
+    },
+    { "Content-Type": "application/json" }
   );
   const data = await parseApiJson<{
     success: boolean;

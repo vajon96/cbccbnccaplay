@@ -20,6 +20,7 @@ import { registerCadetSyncRoutes } from "./src/server/cadetSyncRoutes";
 import { registerCertificateRoutes } from "./src/server/certificateRoutes";
 import { registerGalleryImportRoutes } from "./src/server/galleryImportRoutes";
 import { registerBnccAiRoutes } from "./src/server/bnccAiRoutes";
+import { registerBirthdayRoutes } from "./src/server/birthdayRoutes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -7393,6 +7394,17 @@ registerCertificateRoutes({
   readStoredApplicants,
   makePermanentUserId,
   makeCadetSystemAuditEntry,
+});
+
+registerBirthdayRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  requireAuth,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  fullAdminRoles: FULL_ADMIN_ROLES,
+  readCadetSystemStore,
 });
 
 app.get("/api/admin/activity-logs", requireAuth(FULL_ADMIN_ROLES), (req, res) => {

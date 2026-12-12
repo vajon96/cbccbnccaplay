@@ -198,6 +198,59 @@ export async function getServerAuthHeaders(
   return headers;
 }
 
+export async function recoverServerAuthHeaders(
+  extra?: Record<string, string>
+): Promise<Record<string, string>> {
+  setServerAuthToken(null);
+  const headers: Record<string, string> = { ...(extra || {}) };
+
+  if (auth.currentUser && !auth.currentUser.isAnonymous) {
+    const idToken = await auth.currentUser.getIdToken(true).catch(() => null);
+    if (idToken) {
+      const localSess = getSession();
+      if (localSess && (!localSess.uid || localSess.uid === auth.currentUser.uid)) {
+        await syncServerSession(localSess, idToken).catch(() => false);
+      }
+      if (!inMemoryServerToken) {
+        try {
+          const fbRes = await apiFetch("/api/auth/firebase", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            credentials: "include",
+            body: JSON.stringify({ idToken }),
+          });
+          if (fbRes.ok && isJsonResponse(fbRes)) {
+            const fbData = await fbRes.json().catch(() => null);
+            if (fbData?.token) {
+              setServerAuthToken(fbData.token);
+            }
+          }
+        } catch {
+          // Fall back to raw Firebase ID token below
+        }
+      }
+      headers.Authorization = `Bearer ${inMemoryServerToken || idToken}`;
+      return headers;
+    }
+  } else {
+    try {
+      const sessRes = await apiFetch("/api/auth/session", { credentials: "include" });
+      if (sessRes.ok && isJsonResponse(sessRes)) {
+        const sessData = await sessRes.json().catch(() => null);
+        if (sessData?.authenticated && sessData?.token) {
+          setServerAuthToken(sessData.token);
+          headers.Authorization = `Bearer ${sessData.token}`;
+          return headers;
+        }
+      }
+    } catch {
+      // Ignore network errors
+    }
+  }
+
+  return headers;
+}
+
 export const clearSession = () => {
   inMemoryServerToken = null;
   localStorage.removeItem(SESSION_KEY);

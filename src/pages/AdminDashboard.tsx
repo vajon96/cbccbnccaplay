@@ -86,7 +86,7 @@ import { useCMS } from "../context/CMSContext";
 import { isAdminRole, normalizeRole, UserRole } from "../lib/rbac";
 import { apiFetch, resolveMediaUrl } from "../lib/api";
 import { AuditLogs } from "../components/modular/AuditLogs";
-import { NotificationCenter } from "../components/modular/NotificationCenter";
+import { NotificationCenter, type Notification as AdminBellNotification } from "../components/modular/NotificationCenter";
 import { AdminQrCodeModal } from "../components/AdminQrCodeModal";
 import { PendingProfileApprovals } from "../components/cadet/PendingProfileApprovals";
 import { CMSControlCenter } from "../components/cms/CMSControlCenter";
@@ -105,6 +105,7 @@ import { ProfileCorrectionRequestsWorkspace } from "../components/admin/ProfileC
 import { CentralCadetDatabaseWorkspace } from "../components/admin/CentralCadetDatabaseWorkspace";
 import { CertificateManagementWorkspace } from "../components/admin/CertificateManagementWorkspace";
 import { BnccAiWorkspace } from "../components/admin/BnccAiWorkspace";
+import { AdminBirthdayRemindersPanel } from "../components/admin/AdminBirthdayRemindersPanel";
 import { LocalSyncManagerCard } from "../components/admin/LocalSyncManagerCard";
 import { RecordDeletionModal } from "../components/admin/RecordDeletionModal";
 import { adminFetchCentralOverview } from "../services/centralCadetService";
@@ -112,6 +113,16 @@ import {
   fetchAdminProfileCorrectionRequests,
   fetchCadetLinkingAccounts,
 } from "../services/cadetLinkingService";
+import {
+  fetchAdminBirthdayReminders,
+  markAdminBirthdayReminderRead,
+  markAllAdminBirthdayRemindersRead,
+} from "../services/birthdayService";
+import {
+  formatRemainingDaysLabel,
+  type AdminBirthdayReminder,
+  type UpcomingBirthdayPreview,
+} from "../lib/cadetBirthday";
 import { listRegisteredUsersAndCadets } from "../services/cadetSystemService";
 import type {
   DeletionExecutionResponse,
@@ -338,6 +349,9 @@ export function AdminDashboard() {
   const [serverPasswordResets, setServerPasswordResets] = useState<any[]>([]);
   const [adminSession, setAdminSession] = useState<any>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [birthdayReminders, setBirthdayReminders] = useState<AdminBirthdayReminder[]>([]);
+  const [upcomingBirthdayWeek, setUpcomingBirthdayWeek] = useState<UpcomingBirthdayPreview[]>([]);
+  const [birthdayDhakaDate, setBirthdayDhakaDate] = useState<string>("");
   const [pendingCentralClaimsCount, setPendingCentralClaimsCount] = useState<number>(0);
   const [pendingCadetLinkingCount, setPendingCadetLinkingCount] = useState<number>(0);
   const [pendingProfileCorrectionsCount, setPendingProfileCorrectionsCount] = useState<number>(0);
@@ -606,10 +620,11 @@ export function AdminDashboard() {
 
   const loadPendingCentralClaimsBadge = async () => {
     try {
-      const [overview, linkingData, correctionData] = await Promise.all([
+      const [overview, linkingData, correctionData, birthdayData] = await Promise.all([
         adminFetchCentralOverview().catch(() => null),
         fetchCadetLinkingAccounts("ALL", "").catch(() => null),
         fetchAdminProfileCorrectionRequests("ALL", "").catch(() => null),
+        fetchAdminBirthdayReminders().catch(() => null),
       ]);
       if (overview?.stats) {
         const count =
@@ -630,9 +645,24 @@ export function AdminDashboard() {
           (correctionData.counts.pending || 0) + (correctionData.counts.additionalInfo || 0)
         );
       }
+      if (birthdayData) {
+        setBirthdayReminders(birthdayData.reminders);
+        setUpcomingBirthdayWeek(birthdayData.upcomingWeek);
+        setBirthdayDhakaDate(birthdayData.dhakaDate);
+      }
     } catch {
       // Non-blocking
     }
+  };
+
+  const handleMarkBirthdayReminderRead = async (id: string) => {
+    setBirthdayReminders((prev) => prev.map((r) => (r.id === id ? { ...r, isRead: true } : r)));
+    await markAdminBirthdayReminderRead(id);
+  };
+
+  const handleMarkAllBirthdayRemindersRead = async () => {
+    setBirthdayReminders((prev) => prev.map((r) => ({ ...r, isRead: true })));
+    await markAllAdminBirthdayRemindersRead();
   };
 
   const handleUpdateInquiryStatus = async (
@@ -1857,6 +1887,20 @@ export function AdminDashboard() {
     (r) => String(r.status || "").toLowerCase() === "pending"
   ).length;
   const unreadInquiriesCount = inquiries.filter((i) => !i.status || i.status === "unread").length;
+  const unreadBirthdayRemindersCount = birthdayReminders.filter((r) => !r.isRead).length;
+  const mergedBellNotifications: AdminBellNotification[] = [
+    ...birthdayReminders.map((r) => ({
+      id: r.id,
+      title: r.title || "Upcoming Birthday Reminder",
+      message: `${r.cadetName} · Cadet #${r.cadetNumber}\nBirthday: ${r.birthdayDateFormatted} · Remaining: ${formatRemainingDaysLabel(r.remainingDays)}`,
+      type: "Birthday" as const,
+      isRead: Boolean(r.isRead),
+      timestamp: r.createdAt,
+      photoUrl: r.photoUrl,
+      source: "birthday_reminder" as const,
+    })),
+    ...notifications,
+  ];
   const activeMeta = ADMIN_MODULE_LABELS[activeModule];
 
   if (loading && !adminSession) {
@@ -1906,6 +1950,7 @@ export function AdminDashboard() {
         pendingProfileCorrectionsCount={pendingProfileCorrectionsCount}
         pendingResetsCount={pendingResetsCount}
         unreadInquiriesCount={unreadInquiriesCount}
+        unreadBirthdayRemindersCount={unreadBirthdayRemindersCount}
         canViewLogs={Boolean(adminSession?.permissions?.canViewLogs || adminSession?.role === "super_admin")}
         isSuperAdmin={adminSession?.role === "super_admin"}
         onLogout={handleLogout}
@@ -1935,7 +1980,19 @@ export function AdminDashboard() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            <NotificationCenter notifications={notifications} />
+            <NotificationCenter
+              notifications={mergedBellNotifications}
+              onMarkRead={(id, notif) => {
+                if (notif?.source === "birthday_reminder") {
+                  void handleMarkBirthdayReminderRead(id);
+                }
+              }}
+              onMarkAllRead={() => {
+                if (unreadBirthdayRemindersCount > 0) {
+                  void handleMarkAllBirthdayRemindersRead();
+                }
+              }}
+            />
             <button
               type="button"
               onClick={() => handleSelectModule("suite-exam")}
@@ -2052,6 +2109,17 @@ export function AdminDashboard() {
                   </button>
                 ))}
               </div>
+
+              {/* Automatic Upcoming Cadet Birthday Reminders (Informational Only) */}
+              <AdminBirthdayRemindersPanel
+                reminders={birthdayReminders}
+                upcomingWeek={upcomingBirthdayWeek}
+                dhakaDate={birthdayDhakaDate}
+                compact
+                onMarkRead={(id) => void handleMarkBirthdayReminderRead(id)}
+                onMarkAllRead={() => void handleMarkAllBirthdayRemindersRead()}
+                onOpenNotificationsTab={() => handleSelectModule("notifications")}
+              />
 
               {/* Centralized Exam & Admission Suite Directory Cards */}
               <div className="bg-[#061830] border border-[#C5A059]/30 rounded-2xl p-5 md:p-6 space-y-4">
@@ -2679,11 +2747,18 @@ export function AdminDashboard() {
 
           {/* MODULE 4B-2: CADET ACCOUNT LINKING & HISTORICAL VERIFICATION */}
           {activeModule === "cadet-linking" && (
-            <CadetAccountLinkingWorkspace
-              onNotify={handleWorkspaceNotify}
-              onCountsChange={setPendingCadetLinkingCount}
-              onRequireReauth={handleRequireCentralReauth}
-            />
+            authLoading ? (
+              <div className="bg-[#061830] border border-white/10 rounded-2xl p-10 flex items-center justify-center gap-3 text-slate-300 text-xs font-bold">
+                <Loader2 className="w-4 h-4 animate-spin text-[#C5A059]" />
+                <span>Verifying admin session &amp; loading Cadet account linking...</span>
+              </div>
+            ) : (
+              <CadetAccountLinkingWorkspace
+                onNotify={handleWorkspaceNotify}
+                onCountsChange={setPendingCadetLinkingCount}
+                onRequireReauth={handleRequireCentralReauth}
+              />
+            )
           )}
 
           {/* MODULE 4B-3: PROFILE UPDATE REQUESTS & AUDIT HISTORY */}
@@ -2781,7 +2856,15 @@ export function AdminDashboard() {
 
           {/* MODULE 9: NOTIFICATIONS & INQUIRIES */}
           {activeModule === "notifications" && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="space-y-6">
+              <AdminBirthdayRemindersPanel
+                reminders={birthdayReminders}
+                upcomingWeek={upcomingBirthdayWeek}
+                dhakaDate={birthdayDhakaDate}
+                onMarkRead={(id) => void handleMarkBirthdayReminderRead(id)}
+                onMarkAllRead={() => void handleMarkAllBirthdayRemindersRead()}
+              />
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
               <div className="lg:col-span-6 bg-[#061830] border border-white/10 rounded-2xl p-6 space-y-4">
                 <h2 className="text-base font-bold text-white flex items-center gap-2">
                   <Megaphone size={18} className="text-[#C5A059]" />
@@ -3029,6 +3112,7 @@ export function AdminDashboard() {
                     })}
                   </div>
                 )}
+              </div>
               </div>
             </div>
           )}

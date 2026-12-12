@@ -150,6 +150,7 @@ interface AdminSidebarProps {
   pendingProfileCorrectionsCount?: number;
   pendingResetsCount?: number;
   unreadInquiriesCount?: number;
+  unreadBirthdayRemindersCount?: number;
   canViewLogs?: boolean;
   isSuperAdmin?: boolean;
   onLogout: () => void;
@@ -170,6 +171,7 @@ export function AdminSidebar({
   pendingProfileCorrectionsCount = 0,
   pendingResetsCount = 0,
   unreadInquiriesCount = 0,
+  unreadBirthdayRemindersCount = 0,
   canViewLogs = true,
   isSuperAdmin = true,
   onLogout,
@@ -249,7 +251,10 @@ export function AdminSidebar({
       id: "notifications",
       label: "Notifications",
       icon: Bell,
-      badge: unreadInquiriesCount > 0 ? unreadInquiriesCount : undefined,
+      badge:
+        unreadInquiriesCount + unreadBirthdayRemindersCount > 0
+          ? unreadInquiriesCount + unreadBirthdayRemindersCount
+          : undefined,
     },
     { id: "logs", label: "Activity Logs", icon: History, disabled: !canViewLogs },
     { id: "settings", label: "Settings", icon: Settings },

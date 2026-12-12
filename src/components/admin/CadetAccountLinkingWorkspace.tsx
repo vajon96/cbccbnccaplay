@@ -114,7 +114,14 @@ export const CadetAccountLinkingWorkspace: React.FC<CadetAccountLinkingWorkspace
         prev ? data.accounts.find((a) => a.uid === prev.uid) || prev : null
       );
     } catch (err: any) {
-      if (String(err?.message || "").toLowerCase().includes("unauthorized")) {
+      const msg = String(err?.message || "").toLowerCase();
+      if (
+        msg.includes("unauthorized") ||
+        msg.includes("authentication required") ||
+        msg.includes("insufficient permissions") ||
+        msg.includes("401") ||
+        msg.includes("403")
+      ) {
         onRequireReauth?.();
       }
       onNotify("error", err?.message || "Failed to load Cadet linking queue.");
@@ -129,11 +136,19 @@ export const CadetAccountLinkingWorkspace: React.FC<CadetAccountLinkingWorkspace
       const res = await fetchCadetLinkingHistory(historyQuery);
       setHistoryEntries(res.history || []);
     } catch (err: any) {
+      const msg = String(err?.message || "").toLowerCase();
+      if (
+        msg.includes("unauthorized") ||
+        msg.includes("authentication required") ||
+        msg.includes("insufficient permissions")
+      ) {
+        onRequireReauth?.();
+      }
       onNotify("error", err?.message || "Failed to load linking history.");
     } finally {
       setLoadingHistory(false);
     }
-  }, [historyQuery, onNotify]);
+  }, [historyQuery, onNotify, onRequireReauth]);
 
   useEffect(() => {
     void loadAccounts();

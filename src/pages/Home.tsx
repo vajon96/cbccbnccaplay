@@ -14,6 +14,7 @@ import { useCMS } from "../context/CMSContext";
 import { useLanguage } from "../context/LanguageContext";
 import { useDocumentMeta } from "../hooks/useDocumentMeta";
 import { resolveMediaUrl } from "../lib/api";
+import { BirthdayWishesSection } from "../components/BirthdayWishesSection";
 
 export function Home() {
   const cms = useCMS();
@@ -330,6 +331,9 @@ export function Home() {
           ))}
         </div>
       </section>
+
+      {/* 2A. AUTOMATIC CADET BIRTHDAY WISHES (Only rendered when today matches a cadet birthday in Asia/Dhaka) */}
+      <BirthdayWishesSection />
 
       {/* 2B. OFFICIAL BNCC CERTIFICATE APPLICATION ENTRY SECTION */}
       <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">

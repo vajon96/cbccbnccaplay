@@ -210,3 +210,62 @@ h1, h2, h3, h4, .font-display {
 #reader-admin2 a:hover, #reader a:hover {
   color: #E3C27A !important;
 }
+
+/* BNCC Birthday Wishes subtle celebration animations (auto-disabled under prefers-reduced-motion) */
+@keyframes bncc-balloon-float {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(-1.5deg);
+  }
+  50% {
+    transform: translate3d(0, -10px, 0) rotate(1.5deg);
+  }
+}
+
+@keyframes bncc-confetti-fall {
+  0% {
+    transform: translate3d(0, -18px, 0) rotate(0deg);
+    opacity: 0;
+  }
+  15% {
+    opacity: 0.72;
+  }
+  85% {
+    opacity: 0.72;
+  }
+  100% {
+    transform: translate3d(14px, 240px, 0) rotate(220deg);
+    opacity: 0;
+  }
+}
+
+@keyframes bncc-candle-flicker {
+  0%, 100% {
+    transform: scaleY(1) scaleX(1);
+    opacity: 0.95;
+  }
+  50% {
+    transform: scaleY(1.12) scaleX(0.92);
+    opacity: 1;
+  }
+}
+
+.bncc-balloon-float {
+  animation: bncc-balloon-float 5.2s ease-in-out infinite;
+  will-change: transform;
+}
+
+.bncc-balloon-float-slow {
+  animation: bncc-balloon-float 6.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.bncc-confetti-piece {
+  animation: bncc-confetti-fall 6.5s linear infinite;
+  will-change: transform, opacity;
+}
+
+.bncc-candle-flame {
+  transform-origin: center bottom;
+  animation: bncc-candle-flicker 1.6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
