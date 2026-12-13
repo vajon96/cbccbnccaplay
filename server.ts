@@ -21,6 +21,7 @@ import { registerCertificateRoutes } from "./src/server/certificateRoutes";
 import { registerGalleryImportRoutes } from "./src/server/galleryImportRoutes";
 import { registerBnccAiRoutes } from "./src/server/bnccAiRoutes";
 import { registerBirthdayRoutes } from "./src/server/birthdayRoutes";
+import { registerCentralBackupRoutes } from "./src/server/centralBackupRoutes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -7590,6 +7591,28 @@ registerBnccAiRoutes({
   readServerCmsStore,
   getAiClient,
   activeGeminiModel: ACTIVE_GEMINI_MODEL,
+});
+
+registerCentralBackupRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  storagePersistent: DATA_STORAGE.persistent,
+  storageMode: DATA_STORAGE.mode,
+  requireAuth,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  fullAdminRoles: FULL_ADMIN_ROLES,
+  adminRoleList: ADMIN_ROLE_LIST,
+  readCentralStore: centralCadetApi.readCentralStore,
+  writeCentralStore: centralCadetApi.writeCentralStore,
+  readCadetSystemStore,
+  writeCadetSystemStore,
+  readStoredApplicants,
+  writeStoredApplicants,
+  readServerCmsStore,
+  writeServerCmsStore,
+  makeCadetSystemAuditEntry,
 });
 
 app.get("/api/cms/state", async (req, res) => {

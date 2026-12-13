@@ -35,6 +35,7 @@ import {
   ArrowRight,
   Power,
   Database,
+  HardDrive,
 } from "lucide-react";
 import {
   BarChart,
@@ -103,6 +104,7 @@ import { CadetManagementWorkspace } from "../components/admin/CadetManagementWor
 import { CadetAccountLinkingWorkspace } from "../components/admin/CadetAccountLinkingWorkspace";
 import { ProfileCorrectionRequestsWorkspace } from "../components/admin/ProfileCorrectionRequestsWorkspace";
 import { CentralCadetDatabaseWorkspace } from "../components/admin/CentralCadetDatabaseWorkspace";
+import { CentralBackupSyncWorkspace } from "../components/admin/CentralBackupSyncWorkspace";
 import { CertificateManagementWorkspace } from "../components/admin/CertificateManagementWorkspace";
 import { BnccAiWorkspace } from "../components/admin/BnccAiWorkspace";
 import { AdminBirthdayRemindersPanel } from "../components/admin/AdminBirthdayRemindersPanel";
@@ -136,6 +138,11 @@ import {
   CollectionStat,
   DatabaseSyncResult,
 } from "../services/databaseSyncService";
+import { checkFirestoreConnection } from "../services/cadetSyncService";
+import {
+  fetchCentralBackupStatus,
+  synchronizeFirebaseToBackup,
+} from "../services/centralBackupService";
 
 const MODULE_STORAGE_KEY = "cbcc_admin_active_module_v1";
 const VALID_MODULES = new Set<AdminModuleId>([
@@ -147,6 +154,7 @@ const VALID_MODULES = new Set<AdminModuleId>([
   "cadet-linking",
   "profile-corrections",
   "central-cadets",
+  "central-backup",
   "certificates",
   "media",
   "bncc-ai",
@@ -436,6 +444,11 @@ export function AdminDashboard() {
   const [dbSyncing, setDbSyncing] = useState(false);
   const [dbSyncProgress, setDbSyncProgress] = useState<string>("");
   const [dbSyncResult, setDbSyncResult] = useState<DatabaseSyncResult | null>(null);
+  const [backupModeState, setBackupModeState] = useState<{
+    mode: "live_synced" | "backup_mode" | "checking";
+    versionTag: string;
+    message: string;
+  }>({ mode: "checking", versionTag: "", message: "" });
 
   // Server session re-verification state (e.g. if page reloaded after server restart or blocked cookie)
   const [needsServerReauth, setNeedsServerReauth] = useState(false);
@@ -524,6 +537,67 @@ export function AdminDashboard() {
       void refreshMergedPortalUsers();
     }
   }, [activeModule, centralRefreshNonce, refreshMergedPortalUsers]);
+
+  // Cross-device login hydration: read shared server backup immediately, probe Firebase, incremental sync if online
+  useEffect(() => {
+    if (authLoading || !adminSession) return;
+    let cancelled = false;
+    const hydrateBackupAndSync = async () => {
+      const st = await fetchCentralBackupStatus().catch(() => null);
+      if (cancelled) return;
+      const versionTag = st?.manifest?.currentVersionTag || "backup-001";
+      const conn = await checkFirestoreConnection();
+      if (cancelled) return;
+
+      if (!conn.connected) {
+        setBackupModeState({
+          mode: "backup_mode",
+          versionTag,
+          message: conn.message,
+        });
+        return;
+      }
+
+      if (firebaseUser) {
+        const lastSyncMs = st?.manifest?.lastIncrementalSyncAt
+          ? Date.parse(st.manifest.lastIncrementalSyncAt)
+          : 0;
+        if (!lastSyncMs || Date.now() - lastSyncMs > 5 * 60 * 1000) {
+          const res = await synchronizeFirebaseToBackup().catch(() => null);
+          if (cancelled) return;
+          if (res?.mode === "backup_mode") {
+            setBackupModeState({
+              mode: "backup_mode",
+              versionTag,
+              message: res.message,
+            });
+            return;
+          }
+          setBackupModeState({
+            mode: "live_synced",
+            versionTag: res?.syncResult?.versionTag || versionTag,
+            message: "Synchronized",
+          });
+          return;
+        }
+      }
+      setBackupModeState({
+        mode: "live_synced",
+        versionTag,
+        message: "Live",
+      });
+    };
+
+    void hydrateBackupAndSync();
+    const onOnline = () => {
+      void hydrateBackupAndSync();
+    };
+    window.addEventListener("online", onOnline);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("online", onOnline);
+    };
+  }, [authLoading, adminSession?.id, firebaseUser?.uid]);
 
   const combinedUsersList = useMemo(() => {
     const map = new Map<string, any>();
@@ -1980,6 +2054,25 @@ export function AdminDashboard() {
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => handleSelectModule("central-backup")}
+              className={`hidden md:flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
+                backupModeState.mode === "backup_mode"
+                  ? "bg-amber-500/15 border-amber-500/40 text-amber-200"
+                  : "bg-white/5 hover:bg-white/10 border-white/15 text-slate-200"
+              }`}
+              title="Open Central Database Backup & Synchronization"
+            >
+              <HardDrive size={14} className="text-[#C5A059]" />
+              <span className="tabular-nums">
+                {backupModeState.mode === "backup_mode"
+                  ? "Backup Mode"
+                  : backupModeState.versionTag
+                  ? `Backup: ${backupModeState.versionTag}`
+                  : "Backup & Sync"}
+              </span>
+            </button>
             <NotificationCenter
               notifications={mergedBellNotifications}
               onMarkRead={(id, notif) => {
@@ -2014,6 +2107,25 @@ export function AdminDashboard() {
 
         {/* Workspace Viewport */}
         <div className="p-4 sm:p-6 lg:p-8 space-y-6 flex-1">
+          {backupModeState.mode === "backup_mode" && activeModule !== "central-backup" && (
+            <div className="bg-amber-950/50 border border-amber-500/35 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 text-xs">
+                <p className="font-bold text-amber-200">
+                  Backup Mode Active — Firebase connection unavailable ({backupModeState.versionTag || "Verified Server Snapshot"})
+                </p>
+                <p className="text-amber-100/80">
+                  Admin read access continues using the protected server database snapshot. Synchronization will automatically retry when Firebase reconnects.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSelectModule("central-backup")}
+                className="px-3.5 py-1.5 rounded-xl bg-[#C5A059] text-[#00152e] text-xs font-extrabold cursor-pointer"
+              >
+                Open Backup &amp; Sync
+              </button>
+            </div>
+          )}
           {needsServerReauth && (
             <div className="bg-amber-950/60 border border-amber-500/40 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
@@ -2788,6 +2900,21 @@ export function AdminDashboard() {
             )
           )}
 
+          {/* MODULE 4C-2: CENTRAL DATABASE HTML BACKUP & HYBRID SYNC */}
+          {activeModule === "central-backup" && (
+            authLoading ? (
+              <div className="bg-[#061830] border border-white/10 rounded-2xl p-10 flex items-center justify-center gap-3 text-slate-300 text-xs font-bold">
+                <Loader2 className="w-4 h-4 animate-spin text-[#C5A059]" />
+                <span>Verifying admin session &amp; loading Database Backup &amp; Sync...</span>
+              </div>
+            ) : (
+              <CentralBackupSyncWorkspace
+                onNotify={handleWorkspaceNotify}
+                onDataRestored={() => setCentralRefreshNonce((n) => n + 1)}
+              />
+            )
+          )}
+
           {/* MODULE 4D: OFFICIAL BNCC CERTIFICATE GENERATION & MANAGEMENT */}
           {activeModule === "certificates" && (
             <CertificateManagementWorkspace onNotify={handleWorkspaceNotify} />
@@ -3276,6 +3403,24 @@ export function AdminDashboard() {
                     ))
                   )}
                 </div>
+              </div>
+              {/* Automated Central Database HTML Backup & Hybrid Sync */}
+              <div className="bg-[#061830] border border-[#C5A059]/30 rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h3 className="text-sm font-extrabold text-white">
+                    CENTRAL DATABASE BACKUP &amp; SYNCHRONIZATION
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Access automated 3-day HTML &amp; JSON snapshots, incremental Firebase delta synchronization, integrity verification, and safe restore recovery.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSelectModule("central-backup")}
+                  className="px-4 py-2 rounded-xl bg-[#C5A059] hover:bg-[#d4b06a] text-[#00152e] text-xs font-extrabold cursor-pointer transition-colors"
+                >
+                  Open Backup &amp; Sync Center
+                </button>
               </div>
               {/* Local JSON Data Store & Firestore Synchronization */}
               <LocalSyncManagerCard onNotify={handleWorkspaceNotify} />

@@ -20,6 +20,7 @@ import {
   LogOut,
   ExternalLink,
   Database,
+  HardDrive,
   Link2,
   Bot,
 } from "lucide-react";
@@ -33,6 +34,7 @@ export type AdminModuleId =
   | "cadet-linking"
   | "profile-corrections"
   | "central-cadets"
+  | "central-backup"
   | "certificates"
   | "media"
   | "bncc-ai"
@@ -83,6 +85,11 @@ export const ADMIN_MODULE_LABELS: Record<AdminModuleId, { title: string; subtitl
   "central-cadets": {
     title: "Central Cadet Database",
     subtitle: "Historical cadet archive (2023–2025+), claim verification, imports & audit",
+    group: "MAIN ADMIN",
+  },
+  "central-backup": {
+    title: "Database Backup & Sync",
+    subtitle: "Automated 3-day HTML + JSON backups, incremental Firebase sync & safe restore",
     group: "MAIN ADMIN",
   },
   certificates: {
@@ -224,6 +231,7 @@ export function AdminSidebar({
       icon: Database,
       badge: pendingCentralClaimsCount > 0 ? pendingCentralClaimsCount : undefined,
     },
+    { id: "central-backup", label: "Database Backup & Sync", icon: HardDrive },
     { id: "certificates", label: "Certificate Management", icon: Award },
     { id: "media", label: "Media Management", icon: ImageIcon },
     { id: "bncc-ai", label: "BNCC AI Intelligence", icon: Bot },
