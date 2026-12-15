@@ -109,6 +109,9 @@ const ContactPage = lazyWithRetry(() =>
 const NoticeBoardPage = lazyWithRetry(() =>
   import("./pages/NoticeBoardPage").then((m) => ({ default: m.NoticeBoardPage }))
 );
+const NoticeDetailPage = lazyWithRetry(() =>
+  import("./pages/NoticeDetailPage").then((m) => ({ default: m.NoticeDetailPage }))
+);
 const Admin2Login = lazyWithRetry(() =>
   import("./pages/Admin2Login").then((m) => ({ default: m.Admin2Login }))
 );
@@ -223,7 +226,9 @@ export default function App() {
                     <Route path="/about" element={<AboutPage />} />
                     <Route path="/activities" element={<ActivitiesPage />} />
                     <Route path="/notices" element={<NoticeBoardPage />} />
+                    <Route path="/notices/:noticeId" element={<NoticeDetailPage />} />
                     <Route path="/notice-board" element={<NoticeBoardPage />} />
+                    <Route path="/notice-board/:noticeId" element={<NoticeDetailPage />} />
                     <Route path="/contact" element={<ContactPage />} />
                     <Route path="/qr-scan" element={<PublicQrScan />} />
                     <Route path="/verify-cadet" element={<CadetVerifyPage />} />

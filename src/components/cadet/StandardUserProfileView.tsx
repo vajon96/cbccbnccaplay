@@ -28,6 +28,7 @@ import {
 } from "../../services/cadetSystemService";
 import { resolveMediaUrl, appRouteUrl } from "../../lib/api";
 import { ProfilePhotoCropModal } from "./ProfilePhotoCropModal";
+import { AccountSecurityPanel } from "../profile/AccountSecurityPanel";
 
 interface StandardUserProfileViewProps {
   bundle: DynamicProfileBundle;
@@ -48,6 +49,7 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
   const [form, setForm] = useState<UserPersonalProfile>({ ...userProfile });
   const [showPhotoModal, setShowPhotoModal] = useState(false);
   const [removingPhoto, setRemovingPhoto] = useState(false);
+  const [activeSection, setActiveSection] = useState<"profile" | "security">("profile");
 
   useEffect(() => {
     setForm({ ...userProfile });
@@ -274,6 +276,37 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
             )}
           </div>
         </div>
+
+        {/* Sub-Navigation Tabs: Profile Information & Account Security */}
+        <div className="px-6 py-3 bg-white border-t border-slate-200 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setActiveSection("profile")}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeSection === "profile"
+                ? "bg-[#002147] text-white"
+                : "text-slate-600 hover:text-[#002147] hover:bg-slate-100"
+            }`}
+          >
+            <User size={14} className={activeSection === "profile" ? "text-[#C5A059]" : ""} />
+            <span>Profile Information</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditing(false);
+              setActiveSection("security");
+            }}
+            className={`px-3.5 py-2 rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
+              activeSection === "security"
+                ? "bg-[#002147] text-white"
+                : "text-slate-600 hover:text-[#002147] hover:bg-slate-100"
+            }`}
+          >
+            <Shield size={14} className={activeSection === "security" ? "text-[#C5A059]" : ""} />
+            <span>Account Security</span>
+          </button>
+        </div>
       </section>
 
       {feedback && (
@@ -292,7 +325,17 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
       )}
 
       {/* Main Content Grid */}
-      {editing ? (
+      {activeSection === "security" ? (
+        <AccountSecurityPanel
+          userUid={user.uid}
+          fallbackName={form.fullNameEnglish || user.displayName}
+          fallbackUserId={user.permanentUserId}
+          fallbackCadetNumber={user.cadetNumber || user.requestedCadetNumber || ""}
+          fallbackPhotoUrl={personalPhotoRaw || form.photoURL || user.photoURL || ""}
+          fallbackEmail={form.email || user.email || ""}
+          readOnly={!canEdit}
+        />
+      ) : editing ? (
         <form onSubmit={handleSave} className="bg-white rounded-2xl border border-slate-200 shadow-sm p-6 space-y-6">
           <div className="flex items-center justify-between border-b border-slate-200 pb-4">
             <h2 className="text-base font-extrabold text-[#002147]">Edit Standard Personal Information</h2>
@@ -568,6 +611,17 @@ export const StandardUserProfileView: React.FC<StandardUserProfileViewProps> = (
                 </div>
               </div>
               <div className="pt-2 space-y-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditing(false);
+                    setActiveSection("security");
+                  }}
+                  className="w-full min-h-[40px] px-4 py-2 rounded-xl bg-[#002147] hover:bg-[#00336b] text-xs font-bold text-white flex items-center gap-2 cursor-pointer"
+                >
+                  <Shield size={14} className="text-[#C5A059]" />
+                  <span>Account Security &amp; Password</span>
+                </button>
                 <Link
                   to="/exam/dashboard"
                   className="w-full min-h-[40px] px-4 py-2 rounded-xl border border-slate-200 hover:border-[#002147] text-xs font-bold text-[#002147] flex items-center gap-2"

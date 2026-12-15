@@ -22,6 +22,8 @@ import { registerGalleryImportRoutes } from "./src/server/galleryImportRoutes";
 import { registerBnccAiRoutes } from "./src/server/bnccAiRoutes";
 import { registerBirthdayRoutes } from "./src/server/birthdayRoutes";
 import { registerCentralBackupRoutes } from "./src/server/centralBackupRoutes";
+import { registerPasswordChangeRoutes } from "./src/server/passwordChangeRoutes";
+import { registerNoticeStudioRoutes } from "./src/server/noticeStudioRoutes";
 
 const app = express();
 app.set("trust proxy", 1);
@@ -7613,6 +7615,44 @@ registerCentralBackupRoutes({
   readServerCmsStore,
   writeServerCmsStore,
   makeCadetSystemAuditEntry,
+});
+
+registerPasswordChangeRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  sessionSecret: SESSION_SECRET,
+  requireAuth,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  fullAdminRoles: FULL_ADMIN_ROLES,
+  readCadetSystemStore,
+  writeCadetSystemStore,
+  readStoredApplicants,
+  readCentralStore: centralCadetApi.readCentralStore,
+  makeCadetSystemAuditEntry,
+  appendSecurityAudit: (entry) =>
+    appendSecurityAudit({
+      event: entry.event,
+      actorId: entry.actor,
+      targetId: entry.targetId,
+      details: entry.details,
+    }),
+});
+
+registerNoticeStudioRoutes({
+  app,
+  dataRootDir: DATA_ROOT_DIR,
+  mediaRootDir: MEDIA_ROOT_DIR,
+  requireAuth,
+  resolveRequestSession,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  fullAdminRoles: FULL_ADMIN_ROLES,
+  makeCadetSystemAuditEntry,
+  readCadetSystemStore,
+  writeCadetSystemStore,
 });
 
 app.get("/api/cms/state", async (req, res) => {

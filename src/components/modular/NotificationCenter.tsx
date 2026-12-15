@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Bell, Cake, Info, AlertTriangle, MessageSquare } from "lucide-react";
+import { Bell, Cake, Info, AlertTriangle, MessageSquare, Shield, ShieldCheck } from "lucide-react";
 import { auth, db, doc, updateDoc } from "../../firebase";
 import { resolveMediaUrl } from "../../lib/api";
 import { sanitizeBirthdayPhotoUrl } from "../../lib/cadetBirthday";
@@ -9,7 +9,7 @@ export interface Notification {
   id: string;
   title: string;
   message: string;
-  type: "Alert" | "Announcement" | "Message" | "Birthday";
+  type: "Alert" | "Announcement" | "Message" | "Birthday" | "Security" | "Success";
   isRead: boolean;
   ownerUid?: string;
   timestamp: any;
@@ -81,6 +81,10 @@ export function NotificationCenter({
         return { icon: MessageSquare, color: "text-[#C5A059]", bg: "bg-[#C5A059]/15" };
       case "Birthday":
         return { icon: Cake, color: "text-[#E5C784]", bg: "bg-[#C5A059]/20" };
+      case "Security":
+        return { icon: Shield, color: "text-[#C5A059]", bg: "bg-[#C5A059]/15" };
+      case "Success":
+        return { icon: ShieldCheck, color: "text-emerald-400", bg: "bg-emerald-400/10" };
       default:
         return { icon: Bell, color: "text-slate-300", bg: "bg-white/10" };
     }

@@ -23,18 +23,32 @@ import {
   HardDrive,
   Link2,
   Bot,
+  KeyRound,
+  FileText,
+  FilePlus2,
+  CheckCircle2,
+  Archive,
+  LayoutTemplate,
 } from "lucide-react";
 
 export type AdminModuleId =
   | "overview"
   | "website"
   | "content"
+  | "notice-studio"
+  | "notice-create"
+  | "notice-drafts"
+  | "notice-published"
+  | "notice-archived"
+  | "notice-templates"
+  | "notice-settings"
   | "users"
   | "cadets"
   | "cadet-linking"
   | "profile-corrections"
   | "central-cadets"
   | "central-backup"
+  | "password-change-requests"
   | "certificates"
   | "media"
   | "bncc-ai"
@@ -61,6 +75,41 @@ export const ADMIN_MODULE_LABELS: Record<AdminModuleId, { title: string; subtitl
     title: "Content Management",
     subtitle: "Website Control Center (CMS) — sections, cadets, notices, gallery",
     group: "MAIN ADMIN",
+  },
+  "notice-studio": {
+    title: "Notice & Document Studio",
+    subtitle: "Word/Excel-grade BNCC Official Pad designer, live preview & permanent PDF engine",
+    group: "NOTICE MANAGEMENT",
+  },
+  "notice-create": {
+    title: "Create New Notice",
+    subtitle: "Compose a new BNCC Official Pad, order, nominal roll, or custom document",
+    group: "NOTICE MANAGEMENT",
+  },
+  "notice-drafts": {
+    title: "Draft Notices",
+    subtitle: "Work-in-progress drafts and moderator submissions pending approval",
+    group: "NOTICE MANAGEMENT",
+  },
+  "notice-published": {
+    title: "Published Notices",
+    subtitle: "Live public notices with permanent stored PDFs and version history",
+    group: "NOTICE MANAGEMENT",
+  },
+  "notice-archived": {
+    title: "Archived Notices",
+    subtitle: "Historical official notices preserved in the institutional archive",
+    group: "NOTICE MANAGEMENT",
+  },
+  "notice-templates": {
+    title: "Notice Templates",
+    subtitle: "Official built-in and reusable custom document templates",
+    group: "NOTICE MANAGEMENT",
+  },
+  "notice-settings": {
+    title: "Notice Settings",
+    subtitle: "Official BNCC Pad header, logos, watermark, PUO signature & memo prefixes",
+    group: "NOTICE MANAGEMENT",
   },
   users: {
     title: "User Management",
@@ -90,6 +139,11 @@ export const ADMIN_MODULE_LABELS: Record<AdminModuleId, { title: string; subtitl
   "central-backup": {
     title: "Database Backup & Sync",
     subtitle: "Automated 3-day HTML + JSON backups, incremental Firebase sync & safe restore",
+    group: "MAIN ADMIN",
+  },
+  "password-change-requests": {
+    title: "Password Change Request Management",
+    subtitle: "Verify account ownership and approve or reject user password change requests",
     group: "MAIN ADMIN",
   },
   certificates: {
@@ -155,6 +209,7 @@ interface AdminSidebarProps {
   pendingCentralClaimsCount?: number;
   pendingCadetLinkingCount?: number;
   pendingProfileCorrectionsCount?: number;
+  pendingPasswordChangeRequestsCount?: number;
   pendingResetsCount?: number;
   unreadInquiriesCount?: number;
   unreadBirthdayRemindersCount?: number;
@@ -164,6 +219,7 @@ interface AdminSidebarProps {
 }
 
 const SUITE_EXPANDED_KEY = "cbcc_admin_suite_expanded_v1";
+const NOTICE_EXPANDED_KEY = "cbcc_admin_notice_expanded_v1";
 
 export function AdminSidebar({
   activeModule,
@@ -176,6 +232,7 @@ export function AdminSidebar({
   pendingCentralClaimsCount = 0,
   pendingCadetLinkingCount = 0,
   pendingProfileCorrectionsCount = 0,
+  pendingPasswordChangeRequestsCount = 0,
   pendingResetsCount = 0,
   unreadInquiriesCount = 0,
   unreadBirthdayRemindersCount = 0,
@@ -192,11 +249,30 @@ export function AdminSidebar({
     }
   });
 
+  const [noticeExpanded, setNoticeExpanded] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem(NOTICE_EXPANDED_KEY);
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+
   const toggleSuite = () => {
     const next = !suiteExpanded;
     setSuiteExpanded(next);
     try {
       localStorage.setItem(SUITE_EXPANDED_KEY, String(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const toggleNoticeMenu = () => {
+    const next = !noticeExpanded;
+    setNoticeExpanded(next);
+    try {
+      localStorage.setItem(NOTICE_EXPANDED_KEY, String(next));
     } catch {
       // ignore
     }
@@ -232,9 +308,29 @@ export function AdminSidebar({
       badge: pendingCentralClaimsCount > 0 ? pendingCentralClaimsCount : undefined,
     },
     { id: "central-backup", label: "Database Backup & Sync", icon: HardDrive },
+    {
+      id: "password-change-requests",
+      label: "Password Change Requests",
+      icon: KeyRound,
+      badge:
+        pendingPasswordChangeRequestsCount > 0
+          ? pendingPasswordChangeRequestsCount
+          : undefined,
+    },
     { id: "certificates", label: "Certificate Management", icon: Award },
     { id: "media", label: "Media Management", icon: ImageIcon },
     { id: "bncc-ai", label: "BNCC AI Intelligence", icon: Bot },
+  ];
+
+  const isPublisherRole = isSuperAdmin || adminRole === "admin";
+  const noticeManagementItems: Array<{ id: AdminModuleId; label: string; icon: any; hidden?: boolean }> = [
+    { id: "notice-studio", label: "Notice & Document Studio", icon: FileText },
+    { id: "notice-create", label: "Create New Notice", icon: FilePlus2 },
+    { id: "notice-drafts", label: "Draft Notices", icon: FileEdit },
+    { id: "notice-published", label: "Published Notices", icon: CheckCircle2 },
+    { id: "notice-archived", label: "Archived Notices", icon: Archive },
+    { id: "notice-templates", label: "Notice Templates", icon: LayoutTemplate },
+    { id: "notice-settings", label: "Notice Settings", icon: Settings, hidden: !isPublisherRole },
   ];
 
   const suiteItems: Array<{ id: AdminModuleId; label: string; icon: any; badge?: number }> = [
@@ -331,6 +427,57 @@ export function AdminSidebar({
               </button>
             );
           })}
+        </div>
+
+        {/* Group 1B: NOTICE MANAGEMENT (Collapsible Studio Navigation) */}
+        <div className="space-y-1">
+          <button
+            type="button"
+            onClick={toggleNoticeMenu}
+            aria-expanded={noticeExpanded}
+            className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-[10px] font-bold uppercase tracking-[0.14em] text-[#C5A059] hover:bg-white/[0.05] transition-colors cursor-pointer"
+          >
+            <span className="flex items-center gap-2 truncate">
+              <FileText size={14} className="shrink-0" />
+              <span className="truncate">NOTICE MANAGEMENT</span>
+            </span>
+            {noticeExpanded ? (
+              <ChevronDown size={14} className="shrink-0" />
+            ) : (
+              <ChevronRight size={14} className="shrink-0" />
+            )}
+          </button>
+
+          {noticeExpanded && (
+            <div className="space-y-1 pl-2 border-l border-white/10 ml-3">
+              {noticeManagementItems
+                .filter((i) => !i.hidden)
+                .map((item) => {
+                  const Icon = item.icon;
+                  const active = activeModule === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleNav(item.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                        active
+                          ? "bg-[#C5A059] text-[#002147] font-bold shadow-sm"
+                          : "text-slate-300 hover:bg-white/[0.06] hover:text-white"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 min-w-0">
+                        <Icon
+                          size={15}
+                          className={active ? "text-[#002147] shrink-0" : "text-[#C5A059] shrink-0"}
+                        />
+                        <span className="truncate">{item.label}</span>
+                      </span>
+                    </button>
+                  );
+                })}
+            </div>
+          )}
         </div>
 
         {/* Group 2: EXAM & ADMISSION SUITE (Expandable Folder) */}

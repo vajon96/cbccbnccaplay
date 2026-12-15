@@ -155,9 +155,41 @@ h1, h2, h3, h4, .font-display {
   }
 
   /* Ensure all images inside print area are visible and rendered correctly */
-  .print-area img {
+  .print-area img,
+  .studio-print-area img {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+
+  .studio-print-area,
+  .studio-print-area * {
+    visibility: visible !important;
+  }
+
+  .studio-print-area {
+    display: block !important;
+    position: fixed !important;
+    inset: 0 !important;
+    width: auto !important;
+    height: auto !important;
+    overflow: visible !important;
+    background: #fff !important;
+    z-index: 99999 !important;
+    transform: none !important;
+  }
+
+  .studio-print-area .studio-page-sheet {
+    transform: none !important;
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 auto !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  .studio-print-area .studio-page-sheet:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
   }
 }
 

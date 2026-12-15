@@ -1,5 +1,13 @@
 [
   {
+    "id": "sec_1797158892303_159bbe",
+    "event": "CREDENTIAL_LOGIN_SUCCESS",
+    "actorId": "admin",
+    "role": "super_admin",
+    "details": "Super admin credential login succeeded.",
+    "timestamp": "2026-12-13T10:48:12.303Z"
+  },
+  {
     "id": "sec_1795881138539_80f132",
     "event": "CREDENTIAL_LOGIN_FAILED",
     "actorId": "admin",

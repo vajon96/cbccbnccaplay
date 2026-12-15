@@ -47,6 +47,7 @@ import {
 import { appRouteUrl, resolveMediaUrl } from "../../lib/api";
 import { ProfilePhotoCropModal } from "./ProfilePhotoCropModal";
 import { CadetProfileCorrectionPanel } from "./CadetProfileCorrectionPanel";
+import { AccountSecurityPanel } from "../profile/AccountSecurityPanel";
 
 interface ProfessionalCadetProfileViewProps {
   bundle: DynamicProfileBundle;
@@ -72,7 +73,8 @@ type SectionTabId =
   | "attendance"
   | "certificates"
   | "vault"
-  | "timeline";
+  | "timeline"
+  | "security";
 
 export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileViewProps> = ({
   bundle,
@@ -533,6 +535,7 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
                 { id: "certificates", label: "Certificates" },
                 { id: "vault", label: "Document Vault" },
                 { id: "timeline", label: "Service Timeline" },
+                { id: "security", label: "Account Security" },
               ] as Array<{ id: SectionTabId; label: string }>
             ).map((tab) => (
               <button
@@ -1659,6 +1662,28 @@ export const ProfessionalCadetProfileView: React.FC<ProfessionalCadetProfileView
         <CadetCertificatePortal
           userId={userProfile.uid || cadetProfile?.userId || user.uid}
           readOnly={isAdminView}
+        />
+      )}
+
+      {/* TAB 8: ACCOUNT SECURITY */}
+      {activeTab === "security" && (
+        <AccountSecurityPanel
+          userUid={userProfile.uid || cadetProfile?.userId || user.uid}
+          fallbackName={cadetProfile?.fullNameEnglish || userProfile.fullNameEnglish || user.displayName}
+          fallbackUserId={user.permanentUserId || userProfile.permanentUserId}
+          fallbackCadetNumber={
+            cadetProfile?.currentProfileCadetNumber || cadetProfile?.cadetNumber || ""
+          }
+          fallbackPhotoUrl={
+            cadetProfile?.personalPhotoUrl ||
+            cadetProfile?.currentPhotoUrl ||
+            cadetProfile?.photoUrl ||
+            userProfile.personalPhotoUrl ||
+            user.photoURL ||
+            ""
+          }
+          fallbackEmail={userProfile.email || user.email || ""}
+          readOnly={isAdminView || !canEditPersonal}
         />
       )}
 

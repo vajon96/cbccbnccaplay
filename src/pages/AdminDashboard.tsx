@@ -105,8 +105,11 @@ import { CadetAccountLinkingWorkspace } from "../components/admin/CadetAccountLi
 import { ProfileCorrectionRequestsWorkspace } from "../components/admin/ProfileCorrectionRequestsWorkspace";
 import { CentralCadetDatabaseWorkspace } from "../components/admin/CentralCadetDatabaseWorkspace";
 import { CentralBackupSyncWorkspace } from "../components/admin/CentralBackupSyncWorkspace";
+import { PasswordChangeManagementWorkspace } from "../components/admin/PasswordChangeManagementWorkspace";
 import { CertificateManagementWorkspace } from "../components/admin/CertificateManagementWorkspace";
 import { BnccAiWorkspace } from "../components/admin/BnccAiWorkspace";
+import { NoticeStudioWorkspace } from "../components/admin/notice-studio/NoticeStudioWorkspace";
+import type { NoticeStudioSubModule } from "../types/noticeStudio";
 import { AdminBirthdayRemindersPanel } from "../components/admin/AdminBirthdayRemindersPanel";
 import { LocalSyncManagerCard } from "../components/admin/LocalSyncManagerCard";
 import { RecordDeletionModal } from "../components/admin/RecordDeletionModal";
@@ -115,6 +118,7 @@ import {
   fetchAdminProfileCorrectionRequests,
   fetchCadetLinkingAccounts,
 } from "../services/cadetLinkingService";
+import { fetchAdminPasswordChangeRequests } from "../services/passwordChangeService";
 import {
   fetchAdminBirthdayReminders,
   markAdminBirthdayReminderRead,
@@ -149,12 +153,20 @@ const VALID_MODULES = new Set<AdminModuleId>([
   "overview",
   "website",
   "content",
+  "notice-studio",
+  "notice-create",
+  "notice-drafts",
+  "notice-published",
+  "notice-archived",
+  "notice-templates",
+  "notice-settings",
   "users",
   "cadets",
   "cadet-linking",
   "profile-corrections",
   "central-cadets",
   "central-backup",
+  "password-change-requests",
   "certificates",
   "media",
   "bncc-ai",
@@ -363,6 +375,7 @@ export function AdminDashboard() {
   const [pendingCentralClaimsCount, setPendingCentralClaimsCount] = useState<number>(0);
   const [pendingCadetLinkingCount, setPendingCadetLinkingCount] = useState<number>(0);
   const [pendingProfileCorrectionsCount, setPendingProfileCorrectionsCount] = useState<number>(0);
+  const [pendingPasswordChangeCount, setPendingPasswordChangeCount] = useState<number>(0);
   const [centralRefreshNonce, setCentralRefreshNonce] = useState<number>(0);
   const [serverAdminPwInput, setServerAdminPwInput] = useState("");
   const [savingServerAdminPw, setSavingServerAdminPw] = useState(false);
@@ -694,12 +707,14 @@ export function AdminDashboard() {
 
   const loadPendingCentralClaimsBadge = async () => {
     try {
-      const [overview, linkingData, correctionData, birthdayData] = await Promise.all([
-        adminFetchCentralOverview().catch(() => null),
-        fetchCadetLinkingAccounts("ALL", "").catch(() => null),
-        fetchAdminProfileCorrectionRequests("ALL", "").catch(() => null),
-        fetchAdminBirthdayReminders().catch(() => null),
-      ]);
+      const [overview, linkingData, correctionData, birthdayData, pwdChangeData] =
+        await Promise.all([
+          adminFetchCentralOverview().catch(() => null),
+          fetchCadetLinkingAccounts("ALL", "").catch(() => null),
+          fetchAdminProfileCorrectionRequests("ALL", "").catch(() => null),
+          fetchAdminBirthdayReminders().catch(() => null),
+          fetchAdminPasswordChangeRequests().catch(() => null),
+        ]);
       if (overview?.stats) {
         const count =
           (overview.stats.pendingVerificationClaims || 0) +
@@ -723,6 +738,9 @@ export function AdminDashboard() {
         setBirthdayReminders(birthdayData.reminders);
         setUpcomingBirthdayWeek(birthdayData.upcomingWeek);
         setBirthdayDhakaDate(birthdayData.dhakaDate);
+      }
+      if (pwdChangeData?.counts) {
+        setPendingPasswordChangeCount(pwdChangeData.counts.pending || 0);
       }
     } catch {
       // Non-blocking
@@ -2022,6 +2040,7 @@ export function AdminDashboard() {
         pendingCentralClaimsCount={pendingCentralClaimsCount}
         pendingCadetLinkingCount={pendingCadetLinkingCount}
         pendingProfileCorrectionsCount={pendingProfileCorrectionsCount}
+        pendingPasswordChangeRequestsCount={pendingPasswordChangeCount}
         pendingResetsCount={pendingResetsCount}
         unreadInquiriesCount={unreadInquiriesCount}
         unreadBirthdayRemindersCount={unreadBirthdayRemindersCount}
@@ -2478,6 +2497,17 @@ export function AdminDashboard() {
           {/* MODULE 3: CONTENT MANAGEMENT */}
           {activeModule === "content" && <CMSControlCenter />}
 
+          {/* MODULE 3B: NOTICE & DOCUMENT STUDIO */}
+          {activeModule.startsWith("notice-") && (
+            <NoticeStudioWorkspace
+              subModule={activeModule.replace("notice-", "") as NoticeStudioSubModule}
+              onSelectSubModule={(sub) => handleSelectModule(`notice-${sub}` as AdminModuleId)}
+              userRole={adminSession?.role || "admin"}
+              currentUserUid={currentActorUid}
+              onNotify={(msg, type) => showToast(msg, type === "error" ? "error" : "success")}
+            />
+          )}
+
           {/* MODULE 4: USER & ADMIN MANAGEMENT */}
           {activeModule === "users" && (
             <div className="space-y-8">
@@ -2913,6 +2943,15 @@ export function AdminDashboard() {
                 onDataRestored={() => setCentralRefreshNonce((n) => n + 1)}
               />
             )
+          )}
+
+          {/* MODULE 4C-3: PASSWORD CHANGE REQUEST MANAGEMENT */}
+          {activeModule === "password-change-requests" && (
+            <PasswordChangeManagementWorkspace
+              currentAdminUid={firebaseUser?.uid || adminSession?.uid || adminSession?.id}
+              onNotify={handleWorkspaceNotify}
+              onCountsChanged={setPendingPasswordChangeCount}
+            />
           )}
 
           {/* MODULE 4D: OFFICIAL BNCC CERTIFICATE GENERATION & MANAGEMENT */}
@@ -3439,6 +3478,13 @@ export function AdminDashboard() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleSelectModule("password-change-requests")}
+                    className="px-3.5 py-1.5 rounded-xl bg-[#C5A059] hover:bg-[#d4b06a] text-[#002147] text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Key size={13} /> Password Change Requests ({pendingPasswordChangeCount})
+                  </button>
                   <button
                     type="button"
                     onClick={() => void loadServerPasswordResets()}

@@ -489,6 +489,120 @@ service cloud.firestore {
         && data.size() <= 20;
     }
 
+    function isValidPasswordChangeRequest(data) {
+      return data.keys().hasAll([
+          'requestId', 'userUid', 'userId', 'cadetNumber', 'displayName',
+          'maskedEmail', 'status', 'submittedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'requestId', 'userUid', 'userId', 'cadetNumber', 'displayName',
+          'photoUrl', 'maskedEmail', 'accountType', 'registrationDate',
+          'requestReason', 'status', 'submittedAt', 'reviewedAt',
+          'reviewedBy', 'reviewedByName', 'rejectionReason',
+          'authorizationExpiresAt', 'completedAt', 'updatedAt'
+        ])
+        && data.requestId is string && data.requestId.size() > 0 && data.requestId.size() <= 128 && data.requestId.matches('^[a-zA-Z0-9_.:\\-]+$')
+        && data.userUid is string && data.userUid.size() > 0 && data.userUid.size() <= 128
+        && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128
+        && data.cadetNumber is string && data.cadetNumber.size() <= 64
+        && data.displayName is string && data.displayName.size() > 0 && data.displayName.size() <= 160
+        && data.maskedEmail is string && data.maskedEmail.size() > 0 && data.maskedEmail.size() <= 160
+        && data.status in ['Pending', 'Approved', 'Rejected', 'Completed', 'Expired']
+        && data.submittedAt is string && data.submittedAt.size() > 0 && data.submittedAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500000))
+        && (!('accountType' in data) || (data.accountType is string && data.accountType.size() <= 40))
+        && (!('registrationDate' in data) || (data.registrationDate is string && data.registrationDate.size() <= 64))
+        && (!('requestReason' in data) || (data.requestReason is string && data.requestReason.size() <= 1000))
+        && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 64))
+        && (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128))
+        && (!('reviewedByName' in data) || (data.reviewedByName is string && data.reviewedByName.size() <= 160))
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 1000))
+        && (!('authorizationExpiresAt' in data) || (data.authorizationExpiresAt is string && data.authorizationExpiresAt.size() <= 64))
+        && (!('completedAt' in data) || (data.completedAt is string && data.completedAt.size() <= 64))
+        && !data.keys().hasAny([
+          'password', 'newPassword', 'currentPassword', 'passwordHash', 'plainPassword',
+          'authorizationToken', 'token', 'tokenHash', 'secret'
+        ])
+        && data.size() <= 20;
+    }
+
+    function isValidStudioNotice(data) {
+      return data.keys().hasAll([
+          'id', 'noticeId', 'memoNumber', 'documentType', 'category',
+          'title', 'status', 'publicVisibility', 'currentVersion',
+          'sections', 'docSettings', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.noticeId is string && data.noticeId.size() > 0 && data.noticeId.size() <= 80
+        && data.memoNumber is string && data.memoNumber.size() > 0 && data.memoNumber.size() <= 140
+        && data.documentType is string && data.documentType.size() > 0 && data.documentType.size() <= 80
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 60
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 300
+        && data.status in ['Draft', 'Pending Approval', 'Published', 'Archived']
+        && data.publicVisibility is bool
+        && data.currentVersion is int && data.currentVersion >= 1
+        && data.sections is list && data.sections.size() > 0 && data.sections.size() <= 20
+        && data.docSettings is map
+        && data.createdByUid is string && data.createdByUid.size() > 0 && data.createdByUid.size() <= 128
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64
+        && (!('shortDescription' in data) || (data.shortDescription is string && data.shortDescription.size() <= 1200))
+        && (!('pdfUrl' in data) || (data.pdfUrl is string && data.pdfUrl.size() <= 1500))
+        && (!('attachments' in data) || (data.attachments is list && data.attachments.size() <= 20))
+        && data.size() <= 45;
+    }
+
+    function isValidNoticeVersion(data) {
+      return data.keys().hasAll([
+          'id', 'noticeId', 'versionNumber', 'title', 'memoNumber',
+          'status', 'sections', 'docSettings', 'savedByUid', 'savedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.noticeId is string && data.noticeId.size() > 0 && data.noticeId.size() <= 128
+        && data.versionNumber is int && data.versionNumber >= 1
+        && data.title is string && data.title.size() > 0 && data.title.size() <= 300
+        && data.memoNumber is string && data.memoNumber.size() > 0 && data.memoNumber.size() <= 140
+        && data.status in ['Draft', 'Pending Approval', 'Published', 'Archived']
+        && data.sections is list && data.sections.size() > 0 && data.sections.size() <= 20
+        && data.docSettings is map
+        && data.savedByUid is string && data.savedByUid.size() > 0 && data.savedByUid.size() <= 128
+        && data.savedAt is string && data.savedAt.size() > 0 && data.savedAt.size() <= 64
+        && data.size() <= 25;
+    }
+
+    function isValidNoticeTemplate(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'documentType', 'category', 'sections',
+          'docSettings', 'createdAt', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 160
+        && data.documentType is string && data.documentType.size() > 0 && data.documentType.size() <= 80
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 60
+        && data.sections is list && data.sections.size() > 0 && data.sections.size() <= 20
+        && data.docSettings is map
+        && data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64
+        && data.size() <= 20;
+    }
+
+    function isValidNoticeSettings(data) {
+      return data.keys().hasAll([
+          'id', 'organizationLine1', 'organizationLine2', 'signatoryName', 'updatedAt'
+        ])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 64
+        && data.organizationLine1 is string && data.organizationLine1.size() > 0 && data.organizationLine1.size() <= 200
+        && data.organizationLine2 is string && data.organizationLine2.size() > 0 && data.organizationLine2.size() <= 200
+        && data.signatoryName is string && data.signatoryName.size() > 0 && data.signatoryName.size() <= 160
+        && data.updatedAt is string && data.updatedAt.size() > 0 && data.updatedAt.size() <= 64
+        && (!('collegeLogoUrl' in data) || (data.collegeLogoUrl is string && data.collegeLogoUrl.size() <= 500000))
+        && (!('bnccLogoUrl' in data) || (data.bnccLogoUrl is string && data.bnccLogoUrl.size() <= 500000))
+        && (!('watermarkUrl' in data) || (data.watermarkUrl is string && data.watermarkUrl.size() <= 500000))
+        && (!('signatureUrl' in data) || (data.signatureUrl is string && data.signatureUrl.size() <= 500000))
+        && data.size() <= 30;
+    }
+
     // 0. Firebase Auth UID-Linked User Profiles & RBAC Directory
     match /users/{uid} {
       allow get: if isValidId(uid) && (isModerator() || (isAuthenticatedUser() && uid == request.auth.uid));
@@ -1430,6 +1544,89 @@ service cloud.firestore {
       allow get, list: if isAdmin();
       allow create: if isValidId(logId) && isAdmin() && isValidProfileAuditLog(incoming());
       allow update, delete: if false;
+    }
+
+    // 18. User Password Change Requests & Admin Approval Lifecycle (Zero Secrets/Tokens in Firestore)
+    match /passwordChangeRequests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isAdmin() ||
+        (isAuthenticatedUser() && existing().userUid == request.auth.uid)
+      );
+      allow list: if isAdmin() || (isAuthenticatedUser() && resource.data.userUid == request.auth.uid);
+      allow create: if isValidId(requestId)
+        && isAuthenticatedUser()
+        && isValidPasswordChangeRequest(incoming())
+        && incoming().requestId == requestId
+        && incoming().userUid == request.auth.uid
+        && incoming().status == 'Pending'
+        && !('reviewedAt' in incoming())
+        && !('reviewedBy' in incoming())
+        && !('reviewedByName' in incoming())
+        && !('rejectionReason' in incoming())
+        && !('authorizationExpiresAt' in incoming())
+        && !('completedAt' in incoming());
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidPasswordChangeRequest(incoming())
+        && incoming().requestId == existing().requestId
+        && incoming().userUid == existing().userUid
+        && incoming().submittedAt == existing().submittedAt
+        && !(incoming().status == 'Approved' && existing().userUid == request.auth.uid)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reviewedAt', 'reviewedBy', 'reviewedByName',
+          'rejectionReason', 'authorizationExpiresAt', 'completedAt', 'updatedAt'
+        ]);
+      allow delete: if isValidId(requestId) && isSuperAdmin();
+    }
+
+    // 19. BNCC Notice & Document Studio Collections (RBAC + Public Notice Visibility Isolation)
+    match /notices/{noticeId} {
+      allow get: if isValidId(noticeId) && (
+        isAdmin() ||
+        (existing().status in ['Published', 'Archived'] && existing().publicVisibility == true) ||
+        (isModerator() && (
+          existing().createdByUid == request.auth.uid ||
+          ('assignedModeratorUid' in existing() && existing().assignedModeratorUid == request.auth.uid)
+        ))
+      );
+      allow list: if isAdmin()
+        || (resource.data.status in ['Published', 'Archived'] && resource.data.publicVisibility == true)
+        || (isModerator() && resource.data.createdByUid == request.auth.uid);
+      allow create: if isValidId(noticeId) && isValidStudioNotice(incoming()) && (
+        isAdmin() ||
+        (isModerator()
+          && incoming().createdByUid == request.auth.uid
+          && incoming().status in ['Draft', 'Pending Approval']
+          && incoming().publicVisibility == false)
+      );
+      allow update: if isValidId(noticeId) && isValidStudioNotice(incoming()) && (
+        isAdmin() ||
+        (isModerator()
+          && (existing().createdByUid == request.auth.uid || ('assignedModeratorUid' in existing() && existing().assignedModeratorUid == request.auth.uid))
+          && existing().status in ['Draft', 'Pending Approval']
+          && incoming().status in ['Draft', 'Pending Approval']
+          && incoming().publicVisibility == false
+          && incoming().createdByUid == existing().createdByUid)
+      );
+      allow delete: if isValidId(noticeId) && isSuperAdmin();
+    }
+
+    match /noticeVersions/{versionId} {
+      allow get, list: if isAdmin() || (isModerator() && resource.data.savedByUid == request.auth.uid);
+      allow create: if isValidId(versionId) && isAdmin() && isValidNoticeVersion(incoming());
+      allow update, delete: if isValidId(versionId) && isSuperAdmin();
+    }
+
+    match /noticeTemplates/{templateId} {
+      allow get, list: if isModerator();
+      allow create, update: if isValidId(templateId) && isAdmin() && isValidNoticeTemplate(incoming());
+      allow delete: if isValidId(templateId) && isSuperAdmin();
+    }
+
+    match /noticeSettings/{settingId} {
+      allow get, list: if isAdmin();
+      allow create, update: if isValidId(settingId) && isSuperAdmin() && isValidNoticeSettings(incoming());
+      allow delete: if isValidId(settingId) && isSuperAdmin();
     }
   }
 }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, ChangeEvent } from "react";
+import React, { useState, useEffect, ChangeEvent, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { 
   User, Shield, Edit3, Save, X, Key, CheckCircle2, AlertCircle, 
@@ -10,7 +10,6 @@ import {
 import { motion, AnimatePresence } from "framer-motion";
 import { CadetProfile } from "../../types";
 import { auth, db, doc, updateDoc, Timestamp, collection, addDoc, handleFirestoreError, OperationType } from "../../firebase";
-import { hashPassword } from "../../lib/auth";
 import { 
   SENSITIVE_FIELDS, 
   FIELD_LABELS, 
@@ -23,6 +22,7 @@ import {
 } from "../../lib/profileUtils";
 import { ChangeHistoryModal } from "./ChangeHistoryModal";
 import { resolveMediaUrl } from "../../lib/api";
+import { AccountSecurityPanel } from "../profile/AccountSecurityPanel";
 
 interface CadetProfileViewProps {
   user: CadetProfile;
@@ -58,13 +58,9 @@ export const CadetProfileView: React.FC<CadetProfileViewProps> = ({
     system: false
   });
 
-  // Modal states
+  // Modal & Account Security refs
   const [showHistoryModal, setShowHistoryModal] = useState(false);
-  const [showPasswordModal, setShowPasswordModal] = useState(false);
-  const [newPassword, setNewPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [passwordError, setPasswordError] = useState("");
-  const [passwordSuccess, setPasswordSuccess] = useState("");
+  const accountSecurityRef = useRef<HTMLDivElement | null>(null);
 
   // Photo Upload state
   const [photoPreview, setPhotoPreview] = useState<string>(user.photo || "");
@@ -339,46 +335,8 @@ export const CadetProfileView: React.FC<CadetProfileViewProps> = ({
     }
   };
 
-  const handleChangePassword = async () => {
-    setPasswordError("");
-    setPasswordSuccess("");
-
-    if (newPassword !== confirmPassword) {
-      setPasswordError("পাসওয়ার্ড দুটি মিলছে না");
-      return;
-    }
-    if (newPassword.length < 6) {
-      setPasswordError("পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে");
-      return;
-    }
-
-    setSaving(true);
-    try {
-      const hashedPassword = await hashPassword(newPassword);
-      const docRef = doc(db, "applicants", user.id);
-      await updateDoc(docRef, { passwordHash: hashedPassword, updatedAt: Timestamp.now() });
-
-      await addDoc(collection(db, "activity_logs"), {
-        type: "PASSWORD_CHANGED",
-        targetId: user.id,
-        actorId: user.id,
-        ownerUid: auth.currentUser?.uid || user.ownerUid || user.id,
-        timestamp: Timestamp.now(),
-        details: "Cadet updated account password"
-      }).catch(() => {});
-
-      setPasswordSuccess("পাসওয়ার্ড সফলভাবে পরিবর্তন করা হয়েছে!");
-      setTimeout(() => {
-        setShowPasswordModal(false);
-        setNewPassword("");
-        setConfirmPassword("");
-        setPasswordSuccess("");
-      }, 1500);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `applicants/${user.id}`);
-    } finally {
-      setSaving(false);
-    }
+  const scrollToAccountSecurity = () => {
+    accountSecurityRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
   // Color classes depending on theme mode (Military Dark vs Military Light)
@@ -595,11 +553,12 @@ export const CadetProfileView: React.FC<CadetProfileViewProps> = ({
                 )}
 
                 <button
-                  onClick={() => setShowPasswordModal(true)}
-                  className="flex items-center gap-2 px-4 py-3 bg-white/5 hover:bg-white/10 text-white rounded-xl text-xs font-bold transition-all border border-white/10"
+                  type="button"
+                  onClick={scrollToAccountSecurity}
+                  className="flex items-center gap-2 px-4 py-3 bg-white/5 hover:bg-white/10 text-white rounded-xl text-xs font-bold transition-all border border-white/10 cursor-pointer"
                 >
                   <Key size={16} className="text-amber-400" />
-                  Password Reset
+                  Account Security
                 </button>
 
                 <button
@@ -1627,82 +1586,20 @@ export const CadetProfileView: React.FC<CadetProfileViewProps> = ({
           </div>
 
         </div>
+
+        {/* Section 9: Account Security & Admin-Verified Password Change */}
+        <div ref={accountSecurityRef} id="cadet-account-security-section" className="pt-2">
+          <AccountSecurityPanel
+            userUid={user.ownerUid || auth.currentUser?.uid || user.id}
+            fallbackName={user.fullNameEnglish || "Applicant Member"}
+            fallbackUserId={user.id}
+            fallbackCadetNumber={user.registrationNumber || ""}
+            fallbackPhotoUrl={photoPreview || user.photo || ""}
+            fallbackEmail={user.studentEmail || ""}
+            readOnly={isAdminView}
+          />
+        </div>
       </div>
-
-      {/* Password Reset Modal */}
-      <AnimatePresence>
-        {showPasswordModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
-            <motion.div
-              initial={{ opacity: 0, scale: 0.95 }}
-              animate={{ opacity: 1, scale: 1 }}
-              exit={{ opacity: 0, scale: 0.95 }}
-              className="relative w-full max-w-md bg-slate-900 border border-amber-500/20 text-white p-8 rounded-3xl space-y-6 shadow-2xl"
-            >
-              <div className="text-center space-y-2">
-                <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center mx-auto text-amber-400">
-                  <Key size={24} />
-                </div>
-                <h3 className="text-lg font-black uppercase tracking-tight">Security Password Reset</h3>
-                <p className="text-[10px] text-slate-400 font-bold uppercase tracking-widest">Update account access password</p>
-              </div>
-
-              {passwordError && (
-                <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-xl text-red-400 text-xs font-bold flex items-center gap-2">
-                  <AlertCircle size={16} />
-                  {passwordError}
-                </div>
-              )}
-
-              {passwordSuccess && (
-                <div className="p-3 bg-emerald-500/10 border border-emerald-500/30 rounded-xl text-emerald-400 text-xs font-bold flex items-center gap-2">
-                  <CheckCircle2 size={16} />
-                  {passwordSuccess}
-                </div>
-              )}
-
-              <div className="space-y-4 text-xs">
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase text-slate-400">নতুন পাসওয়ার্ড (New Password)</label>
-                  <input
-                    type="password"
-                    value={newPassword}
-                    onChange={(e) => setNewPassword(e.target.value)}
-                    className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-white outline-none focus:border-amber-400"
-                    placeholder="••••••••"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase text-slate-400">পাসওয়ার্ড নিশ্চিত করুন (Confirm Password)</label>
-                  <input
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(e) => setConfirmPassword(e.target.value)}
-                    className="w-full bg-slate-950 border border-white/10 rounded-xl px-4 py-3 text-white outline-none focus:border-amber-400"
-                    placeholder="••••••••"
-                  />
-                </div>
-              </div>
-
-              <div className="flex gap-3">
-                <button
-                  onClick={() => setShowPasswordModal(false)}
-                  className="flex-1 py-3 bg-slate-800 text-slate-300 rounded-xl text-xs font-bold hover:bg-slate-700"
-                >
-                  বাতিল (Cancel)
-                </button>
-                <button
-                  onClick={handleChangePassword}
-                  disabled={saving}
-                  className="flex-1 py-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black rounded-xl text-xs uppercase tracking-wider disabled:opacity-50"
-                >
-                  {saving ? <Loader2 className="animate-spin mx-auto" size={16} /> : "সংরক্ষণ (Save)"}
-                </button>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
 
       {/* Audit History Modal */}
       {showHistoryModal && (

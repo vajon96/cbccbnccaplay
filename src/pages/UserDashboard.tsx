@@ -590,6 +590,7 @@ export function UserDashboard() {
                         "",
                     }
               }
+              isAdminView={isImpersonating}
               onProfileUpdated={(updated) => setUser(updated)}
             />
           </div>
@@ -597,7 +598,8 @@ export function UserDashboard() {
           <div className="pb-10 space-y-6">
             <ProfessionalCadetProfileView
               bundle={profileBundle}
-              canEditPersonal={true}
+              canEditPersonal={!isImpersonating}
+              isAdminView={isImpersonating}
               onRefresh={() => refreshDynamicBundle(currentUid)}
             />
           </div>
@@ -915,6 +917,7 @@ export function UserDashboard() {
                       "",
                   }
             }
+            isAdminView={isImpersonating}
             onProfileUpdated={(updated) => setUser(updated)}
           />
         </div>
