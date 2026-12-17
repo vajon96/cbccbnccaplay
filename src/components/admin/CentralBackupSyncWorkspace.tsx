@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   AlertTriangle,
   Archive,
+  Cake,
   CheckCircle2,
   Clock,
   Cloud,
@@ -35,6 +36,12 @@ import {
   triggerManualBackup,
   verifyBackupIntegrity,
 } from "../../services/centralBackupService";
+import {
+  convertServerDatabaseToBirthdayHtml,
+  fetchAdminBirthdayHtmlStatus,
+  syncFirebaseBirthdaysToHtml,
+} from "../../services/birthdayService";
+import type { BirthdayHtmlSnapshotMeta } from "../../lib/birthdayHtmlGenerator";
 import type {
   BackupManifestVersionEntry,
   BackupStatusResponse,
@@ -149,6 +156,8 @@ export const CentralBackupSyncWorkspace: React.FC<CentralBackupSyncWorkspaceProp
   const [syncProgressText, setSyncProgressText] = useState("");
   const [verifyingIntegrity, setVerifyingIntegrity] = useState(false);
   const [integrityReport, setIntegrityReport] = useState<IntegrityVerificationReport | null>(null);
+  const [birthdayHtmlMeta, setBirthdayHtmlMeta] = useState<BirthdayHtmlSnapshotMeta | null>(null);
+  const [convertingBirthdayHtml, setConvertingBirthdayHtml] = useState(false);
 
   const [activeTab, setActiveTab] = useState<"overview" | "history" | "snapshot" | "logs">("overview");
   const [explorerCollection, setExplorerCollection] =
@@ -179,13 +188,17 @@ export const CentralBackupSyncWorkspace: React.FC<CentralBackupSyncWorkspaceProp
 
   const loadServerSnapshotAndStatus = useCallback(async () => {
     try {
-      const [st, latest] = await Promise.all([
+      const [st, latest, bdayHtml] = await Promise.all([
         fetchCentralBackupStatus(),
         fetchLatestCentralBackup().catch(() => null),
+        fetchAdminBirthdayHtmlStatus().catch(() => null),
       ]);
       setStatusData(st);
       if (latest?.snapshot) {
         setLatestSnapshot(latest.snapshot);
+      }
+      if (bdayHtml?.metadata) {
+        setBirthdayHtmlMeta(bdayHtml.metadata);
       }
       return st;
     } catch (err: any) {
@@ -193,6 +206,34 @@ export const CentralBackupSyncWorkspace: React.FC<CentralBackupSyncWorkspaceProp
       return null;
     } finally {
       setLoading(false);
+    }
+  }, [notify]);
+
+  const handleConvertBirthdayHtml = useCallback(async () => {
+    setConvertingBirthdayHtml(true);
+    try {
+      const res = await syncFirebaseBirthdaysToHtml({ forceWrite: true });
+      if (res.synced) {
+        if (res.metadata) setBirthdayHtmlMeta(res.metadata);
+        notify(
+          "success",
+          `Birthday Card HTML updated from Firebase (${res.totalEligibleCadets} cadets).`
+        );
+      } else {
+        // Fallback to server database-to-HTML conversion if Firebase is offline in browser
+        const srv = await convertServerDatabaseToBirthdayHtml(true);
+        const refreshed = srv.metadata ? null : await fetchAdminBirthdayHtmlStatus();
+        const meta = srv.metadata || refreshed?.metadata || null;
+        if (meta) setBirthdayHtmlMeta(meta);
+        notify(
+          "success",
+          `Birthday Card HTML updated from server database (${meta?.totalEligibleCadets ?? srv.totalEligibleCadets} cadets).`
+        );
+      }
+    } catch (err: any) {
+      notify("error", err?.message || "Failed to convert Birthday Card HTML.");
+    } finally {
+      setConvertingBirthdayHtml(false);
     }
   }, [notify]);
 
@@ -586,6 +627,22 @@ export const CentralBackupSyncWorkspace: React.FC<CentralBackupSyncWorkspaceProp
             )}
             <span>Verify Backup Integrity</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => void handleConvertBirthdayHtml()}
+            disabled={convertingBirthdayHtml}
+            className="px-3.5 py-2 rounded-xl bg-[#020B18] hover:bg-white/10 border border-white/15 text-amber-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50 cursor-pointer transition-colors"
+          >
+            {convertingBirthdayHtml ? (
+              <Loader2 size={14} className="animate-spin" />
+            ) : (
+              <Cake size={14} className="text-[#C5A059]" />
+            )}
+            <span>
+              {convertingBirthdayHtml ? "Converting HTML..." : "Convert Birthday Card HTML"}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -725,6 +782,25 @@ export const CentralBackupSyncWorkspace: React.FC<CentralBackupSyncWorkspaceProp
           </p>
           <p className="text-[11px] text-slate-400 tabular-nums">
             Deleted: {manifest?.latestSyncStats?.deletedCount ?? 0}
+          </p>
+        </div>
+
+        <div className="bg-[#061830] border border-white/10 rounded-xl p-4 space-y-1">
+          <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Birthday Card HTML
+          </p>
+          <p className="text-sm font-extrabold text-emerald-300 flex items-center gap-1.5">
+            <Cake size={14} className="text-[#C5A059]" />
+            <span>
+              {birthdayHtmlMeta
+                ? `${birthdayHtmlMeta.totalEligibleCadets} Cadets`
+                : "Auto HTML Ready"}
+            </span>
+          </p>
+          <p className="text-[11px] text-slate-400 truncate">
+            {birthdayHtmlMeta?.generatedAt
+              ? `Synced: ${formatDateTime(birthdayHtmlMeta.generatedAt)}`
+              : "Served via /birthday-card.html"}
           </p>
         </div>
       </div>

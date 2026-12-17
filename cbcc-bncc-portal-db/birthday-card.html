@@ -1,0 +1,1291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BNCC Birthday Wishes Card — Cox's Bazar City College</title>
+  <meta name="robots" content="noindex" />
+  <style>
+    *, *::before, *::after { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, "Noto Sans Bengali", sans-serif;
+      color: #ffffff;
+      -webkit-font-smoothing: antialiased;
+    }
+    [hidden] { display: none !important; }
+
+    @keyframes bnccBalloonFloat {
+      0%, 100% { transform: translate3d(0, 0, 0) rotate(-1.5deg); }
+      50% { transform: translate3d(0, -10px, 0) rotate(1.5deg); }
+    }
+    @keyframes bnccConfettiFall {
+      0% { transform: translate3d(0, -18px, 0) rotate(0deg); opacity: 0; }
+      15% { opacity: 0.72; }
+      85% { opacity: 0.72; }
+      100% { transform: translate3d(14px, 240px, 0) rotate(220deg); opacity: 0; }
+    }
+    @keyframes bnccCandleFlicker {
+      0%, 100% { transform: scaleY(1) scaleX(1); opacity: 0.95; }
+      50% { transform: scaleY(1.12) scaleX(0.92); opacity: 1; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .bncc-balloon-float, .bncc-balloon-float-slow, .bncc-confetti-piece, .bncc-candle-flame {
+        animation: none !important;
+      }
+    }
+
+    .bncc-wrap {
+      max-width: 80rem;
+      margin: 0 auto;
+      padding: 0 1rem;
+    }
+    .bncc-card {
+      position: relative;
+      overflow: hidden;
+      border-radius: 1rem;
+      background: linear-gradient(135deg, #00152E 0%, #002147 52%, #082B59 100%);
+      border: 1px solid rgba(197, 160, 89, 0.45);
+      box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.45);
+      padding: 1.5rem;
+    }
+    @media (min-width: 640px) {
+      .bncc-wrap { padding: 0 1.5rem; }
+      .bncc-card { padding: 2rem; }
+    }
+    @media (min-width: 1024px) {
+      .bncc-wrap { padding: 0 2rem; }
+      .bncc-card { padding: 2.5rem; }
+    }
+    .bncc-glow-a {
+      pointer-events: none;
+      position: absolute;
+      top: -6rem;
+      left: -6rem;
+      width: 18rem;
+      height: 18rem;
+      border-radius: 9999px;
+      background: rgba(197, 160, 89, 0.12);
+      filter: blur(48px);
+    }
+    .bncc-glow-b {
+      pointer-events: none;
+      position: absolute;
+      bottom: -6rem;
+      right: -6rem;
+      width: 18rem;
+      height: 18rem;
+      border-radius: 9999px;
+      background: rgba(56, 189, 248, 0.1);
+      filter: blur(48px);
+    }
+    .bncc-confetti-layer {
+      pointer-events: none;
+      position: absolute;
+      inset: 0;
+      overflow: hidden;
+    }
+    .bncc-confetti-piece {
+      position: absolute;
+      top: 0;
+      width: 8px;
+      height: 12px;
+      border-radius: 2px;
+      animation: bnccConfettiFall 6.5s linear infinite;
+      will-change: transform, opacity;
+    }
+    .bncc-balloon-left, .bncc-balloon-right {
+      display: none;
+      position: absolute;
+      top: -0.5rem;
+      z-index: 0;
+      pointer-events: none;
+      user-select: none;
+      opacity: 0.85;
+    }
+    .bncc-balloon-left { left: 0.75rem; }
+    .bncc-balloon-right { right: 0.75rem; }
+    @media (min-width: 640px) {
+      .bncc-balloon-left, .bncc-balloon-right { display: block; }
+    }
+    .bncc-balloon-float { animation: bnccBalloonFloat 5.2s ease-in-out infinite; }
+    .bncc-balloon-float-slow { animation: bnccBalloonFloat 6.4s ease-in-out infinite; }
+    .bncc-candle-flame {
+      transform-origin: center bottom;
+      animation: bnccCandleFlicker 1.6s ease-in-out infinite;
+    }
+    .bncc-content {
+      position: relative;
+      z-index: 10;
+      display: flex;
+      flex-direction: column;
+      gap: 2rem;
+    }
+    .bncc-header {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      max-width: 42rem;
+      margin: 0 auto;
+      gap: 0.75rem;
+    }
+    .bncc-unit-label {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.5rem;
+      color: #E5C784;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.22em;
+    }
+    .bncc-title {
+      margin: 0;
+      font-size: 1.5rem;
+      line-height: 1.2;
+      font-weight: 800;
+      color: #ffffff;
+      letter-spacing: -0.015em;
+    }
+    @media (min-width: 640px) { .bncc-title { font-size: 1.875rem; } }
+    @media (min-width: 1024px) { .bncc-title { font-size: 2.25rem; } }
+    .bncc-date {
+      margin: 0;
+      font-size: 0.75rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      text-transform: uppercase;
+      letter-spacing: 0.18em;
+      color: #E5C784;
+    }
+    .bncc-spotlight {
+      max-width: 56rem;
+      width: 100%;
+      margin: 0 auto;
+      border-radius: 1rem;
+      background: rgba(4, 23, 49, 0.9);
+      border: 1px solid rgba(197, 160, 89, 0.35);
+      padding: 1.5rem;
+      box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.35);
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1.5rem;
+      align-items: center;
+    }
+    @media (min-width: 768px) {
+      .bncc-spotlight {
+        grid-template-columns: 4fr 8fr;
+        padding: 2rem;
+        gap: 2rem;
+      }
+    }
+    .bncc-photo-box {
+      width: 11rem;
+      height: 11rem;
+      margin: 0 auto;
+      border-radius: 1rem;
+      overflow: hidden;
+      border: 2px solid #C5A059;
+      box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.5);
+      background: #00152E;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    @media (min-width: 640px) {
+      .bncc-photo-box { width: 13rem; height: 13rem; }
+    }
+    .bncc-photo-box-sm {
+      width: 8rem;
+      height: 8rem;
+      margin: 0 auto;
+      border-radius: 1rem;
+      overflow: hidden;
+      border: 2px solid #C5A059;
+      box-shadow: 0 12px 20px -5px rgba(0, 0, 0, 0.45);
+      background: #00152E;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    @media (min-width: 640px) {
+      .bncc-photo-box-sm { width: 9rem; height: 9rem; }
+    }
+    .bncc-photo-img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top;
+      display: block;
+    }
+    .bncc-initials {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      background: linear-gradient(135deg, #0B2E59 0%, #00152E 100%);
+      color: #E5C784;
+      font-weight: 800;
+      font-size: 1.35rem;
+      letter-spacing: 0.08em;
+    }
+    .bncc-cadet-meta { text-align: center; }
+    @media (min-width: 768px) { .bncc-spotlight .bncc-cadet-meta { text-align: left; } }
+    .bncc-cadet-no {
+      margin: 0 0 0.35rem 0;
+      font-size: 0.75rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.16em;
+      color: #C5A059;
+    }
+    .bncc-cadet-name {
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 800;
+      color: #ffffff;
+    }
+    @media (min-width: 640px) { .bncc-cadet-name { font-size: 1.875rem; } }
+    .bncc-cadet-bn { margin: 0.35rem 0 0 0; font-size: 0.875rem; color: #CBD5E1; }
+    .bncc-cadet-wing { margin: 0.35rem 0 0 0; font-size: 0.875rem; font-weight: 600; color: #E5C784; }
+    .bncc-cadet-inst { margin: 0.3rem 0 0 0; font-size: 0.75rem; color: #CBD5E1; }
+    .bncc-wish-box {
+      margin-top: 1rem;
+      border-radius: 0.75rem;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      padding: 1.125rem;
+      font-size: 0.875rem;
+      line-height: 1.6;
+      color: #F1F5F9;
+    }
+    .bncc-wish-head { margin: 0 0 0.45rem 0; font-weight: 800; color: #FDE68A; font-size: 1rem; }
+    .bncc-wish-body { margin: 0 0 0.45rem 0; color: #E2E8F0; }
+    .bncc-wish-sign { margin: 0; font-weight: 600; color: #E5C784; }
+    .bncc-grid {
+      display: grid;
+      grid-template-columns: 1fr;
+      gap: 1.25rem;
+    }
+    @media (min-width: 768px) { .bncc-grid.cols-2, .bncc-grid.cols-3 { grid-template-columns: repeat(2, 1fr); } }
+    @media (min-width: 1024px) { .bncc-grid.cols-3 { grid-template-columns: repeat(3, 1fr); } }
+    .bncc-grid-card {
+      border-radius: 1rem;
+      background: rgba(4, 23, 49, 0.9);
+      border: 1px solid rgba(197, 160, 89, 0.35);
+      padding: 1.25rem;
+      box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: 1rem;
+    }
+    .bncc-banner-wish {
+      max-width: 48rem;
+      margin: 0 auto;
+      border-radius: 0.75rem;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(197, 160, 89, 0.3);
+      padding: 1.25rem;
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <section id="bncc-birthday-root" data-testid="birthday-wishes-section" class="bncc-wrap" hidden></section>
+
+  <script id="bncc-birthday-data" type="application/json">{
+  "metadata": {
+    "schemaVersion": "bncc-birthday-html-v1",
+    "generatedAt": "2026-12-17T14:32:09.860Z",
+    "source": "initial_seed_bootstrap",
+    "rosterHash": "cbd32d1dd2642b35-50",
+    "totalEligibleCadets": 50
+  },
+  "cadets": [
+    {
+      "id": "CDR-2024-24154351",
+      "fullName": "Md Abdullah Al Mamun",
+      "cadetNumber": "24154351",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2024 Batch (Batch 5))",
+      "designation": "Ex-Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/mamun.jpg",
+      "birthMonth": 1,
+      "birthDay": 1
+    },
+    {
+      "id": "CDR-2024-24154352",
+      "fullName": "Astafarul Khnam Kaspi",
+      "cadetNumber": "24154352",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2024 Batch (Batch 5))",
+      "designation": "Ex-Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/kaspi.jpg",
+      "birthMonth": 5,
+      "birthDay": 29
+    },
+    {
+      "id": "CDR-2024-24154353",
+      "fullName": "M R Kader",
+      "cadetNumber": "24154353",
+      "wing": "Army Wing",
+      "platoon": "Current Platoon In-Charge",
+      "designation": "Cadet Sergeant · Army Wing · Current Platoon In-Charge",
+      "rank": "Cadet Sergeant",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/Kader.jpg",
+      "birthMonth": 1,
+      "birthDay": 5
+    },
+    {
+      "id": "CDR-2024-24154354",
+      "fullName": "Jannatul Adon",
+      "cadetNumber": "24154354",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2024 Batch (Batch 5))",
+      "designation": "Ex-Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/adon.jpg",
+      "birthMonth": 4,
+      "birthDay": 25
+    },
+    {
+      "id": "CDR-2024-24154355",
+      "fullName": "Ahatesamul Hoque Towky",
+      "cadetNumber": "24154355",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2024 Batch (Batch 5))",
+      "designation": "Ex-Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/towky.jpg",
+      "birthMonth": 12,
+      "birthDay": 22
+    },
+    {
+      "id": "CDR-2024-24154357",
+      "fullName": "Md Raihan Raihan",
+      "cadetNumber": "24154357",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2024 Batch (Batch 5))",
+      "designation": "Ex-Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/raihan.jpg",
+      "birthMonth": 8,
+      "birthDay": 27
+    },
+    {
+      "id": "CDR-2024-24154358",
+      "fullName": "Nur Fatema",
+      "cadetNumber": "24154358",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2024 Batch (Batch 5))",
+      "designation": "Ex-Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/Nur%20Fatema.jpg",
+      "birthMonth": 5,
+      "birthDay": 10
+    },
+    {
+      "id": "CDR-2024-24154359",
+      "fullName": "Sifat Hasnat",
+      "cadetNumber": "24154359",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2024 Batch (Batch 5))",
+      "designation": "Ex-Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/Sifat%20Hasnat.jpg",
+      "birthMonth": 4,
+      "birthDay": 14
+    },
+    {
+      "id": "CDR-2024-24154360",
+      "fullName": "Mohammad Raffan",
+      "cadetNumber": "24154360",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2024 Batch (Batch 5))",
+      "designation": "Ex-Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/raffan.jpg",
+      "birthMonth": 9,
+      "birthDay": 12
+    },
+    {
+      "id": "CDR-2024-24154361",
+      "fullName": "Kamrul Mehedi Shabuj",
+      "cadetNumber": "24154361",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2024 Batch (Batch 5))",
+      "designation": "Ex-Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/Shabuj.jpg",
+      "birthMonth": 7,
+      "birthDay": 5
+    },
+    {
+      "id": "CDR-2024-24154362",
+      "fullName": "Wazed Hoque Tasin",
+      "cadetNumber": "24154362",
+      "wing": "Army Wing",
+      "platoon": "Ex Platoon In-Charge",
+      "designation": "Cadet Lance Corporal · Army Wing · Ex Platoon In-Charge",
+      "rank": "Cadet Lance Corporal",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2024/Tasin.jpg",
+      "birthMonth": 5,
+      "birthDay": 16
+    },
+    {
+      "id": "CDR-2025-25154351",
+      "fullName": "Abrar Shafi Adib",
+      "banglaName": "আবরার শফি আদিব",
+      "cadetNumber": "25154351",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(7).png",
+      "birthMonth": 9,
+      "birthDay": 18
+    },
+    {
+      "id": "CDR-2025-25154352",
+      "fullName": "Sad Bin Omar",
+      "cadetNumber": "25154352",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(6).png",
+      "birthMonth": 7,
+      "birthDay": 1
+    },
+    {
+      "id": "CDR-2025-25154353",
+      "fullName": "Mohammad Aman Ullah",
+      "banglaName": "মোহাম্মদ আমান উল্লাহ",
+      "cadetNumber": "25154353",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(9).png",
+      "birthMonth": 6,
+      "birthDay": 15
+    },
+    {
+      "id": "CDR-2025-25154354",
+      "fullName": "Mohammad Sakib",
+      "banglaName": "মোহাম্মদ সাকিব",
+      "cadetNumber": "25154354",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025-2026 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(1).png",
+      "birthMonth": 2,
+      "birthDay": 1
+    },
+    {
+      "id": "CDR-2025-25154355",
+      "fullName": "Mohammad Fahim",
+      "banglaName": "মোহাম্মদ ফাহিম",
+      "cadetNumber": "25154355",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(12).png",
+      "birthMonth": 1,
+      "birthDay": 10
+    },
+    {
+      "id": "CDR-2025-25154356",
+      "fullName": "Tousid Siddik Ayan",
+      "banglaName": "তউসিদ সিদ্দিক আয়ান",
+      "cadetNumber": "25154356",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(10).png",
+      "birthMonth": 8,
+      "birthDay": 6
+    },
+    {
+      "id": "CDR-2025-25154357",
+      "fullName": "Moinul Hasem Dipto",
+      "cadetNumber": "25154357",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Ex-Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Ex-Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(8).png",
+      "birthMonth": 11,
+      "birthDay": 23
+    },
+    {
+      "id": "CDR-2025-25154358",
+      "fullName": "Saidul Bashar Samir",
+      "banglaName": "সাইদুল বশর সামির",
+      "cadetNumber": "25154358",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025-2026 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(13).png",
+      "birthMonth": 5,
+      "birthDay": 6
+    },
+    {
+      "id": "CDR-2025-25154359",
+      "fullName": "Mohammad Ibrahim",
+      "banglaName": "মোহাম্মদ ইব্রাহিম",
+      "cadetNumber": "25154359",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025-2026 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(2).png",
+      "birthMonth": 11,
+      "birthDay": 10
+    },
+    {
+      "id": "CDR-2025-25154360",
+      "fullName": "Mohammad Sadek",
+      "banglaName": "মোহাম্মদ সাদেক",
+      "cadetNumber": "25154360",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(3).png",
+      "birthMonth": 3,
+      "birthDay": 12
+    },
+    {
+      "id": "CDR-2025-25154361",
+      "fullName": "Alif Rafaj Siddique",
+      "banglaName": "আলিফ রাফাজ আলিফ সিদ্দিক",
+      "cadetNumber": "25154361",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(11).png",
+      "birthMonth": 4,
+      "birthDay": 8
+    },
+    {
+      "id": "CDR-2025-25154362",
+      "fullName": "Mr Eftehar Uddin",
+      "banglaName": "মো: ইফতেহার উদ্দিন",
+      "cadetNumber": "25154362",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/2025%20(4).png",
+      "birthMonth": 9,
+      "birthDay": 10
+    },
+    {
+      "id": "CDR-2025-25154363",
+      "fullName": "Farhana Bagum",
+      "banglaName": "ফারহানা বেগম বেগম",
+      "cadetNumber": "25154363",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/gg%20(4).jpeg",
+      "birthMonth": 4,
+      "birthDay": 5
+    },
+    {
+      "id": "CDR-2025-25154364",
+      "fullName": "Umme Taowfika Alam",
+      "banglaName": "ক্যাডেট উম্মে তাওফিকা আলম",
+      "cadetNumber": "25154364",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/gg%20(2).jpg",
+      "birthMonth": 11,
+      "birthDay": 28
+    },
+    {
+      "id": "CDR-2025-25154365",
+      "fullName": "Saleha Sultana Aka",
+      "banglaName": "ছালেহা সুলতানা একা",
+      "cadetNumber": "25154365",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025-2026 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/gg%20(2).jpeg",
+      "birthMonth": 6,
+      "birthDay": 15
+    },
+    {
+      "id": "CDR-2025-25154366",
+      "fullName": "Fatema Akter",
+      "banglaName": "ফাতেমা আক্তার ফালাক",
+      "cadetNumber": "25154366",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/gg%20(1).jpeg",
+      "birthMonth": 7,
+      "birthDay": 3
+    },
+    {
+      "id": "CDR-2025-25154367",
+      "fullName": "Tanisha Rahaman",
+      "banglaName": "তানিশা রহমান রহমান",
+      "cadetNumber": "25154367",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/gg%20(3).jpg",
+      "birthMonth": 3,
+      "birthDay": 7
+    },
+    {
+      "id": "CDR-2025-25154368",
+      "fullName": "Anwesha Barua Arohi",
+      "banglaName": "অন্বেষা বড়য়া আরোহী",
+      "cadetNumber": "25154368",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025-2026 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/gg%20(3).jpeg",
+      "birthMonth": 9,
+      "birthDay": 4
+    },
+    {
+      "id": "CDR-2025-25154369",
+      "fullName": "Nusrat Samim Nuri",
+      "banglaName": "নুসরাত ছমিম নূরী",
+      "cadetNumber": "25154369",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/gg%20(5).jpeg",
+      "birthMonth": 12,
+      "birthDay": 17
+    },
+    {
+      "id": "CDR-2025-25154370",
+      "fullName": "Irfatul Jannat Kakoli",
+      "banglaName": "ইরফাতুল জান্নাত কাকলি",
+      "cadetNumber": "25154370",
+      "wing": "Army Wing",
+      "platoon": "Cox's Bazar City College BNCC Platoon (2025 Batch)",
+      "designation": "Cadet · Army Wing · CBCC BNCC Platoon",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2025/gg%20(1).jpg",
+      "birthMonth": 1,
+      "birthDay": 24
+    },
+    {
+      "id": "CDR-2026-26154351",
+      "fullName": "Ma E Khai",
+      "banglaName": "মে এ খাই",
+      "cadetNumber": "26154351",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Ex-Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": true,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/grils/Ma%20e%20khai.JPG",
+      "birthMonth": 12,
+      "birthDay": 10
+    },
+    {
+      "id": "CDR-2026-26154352",
+      "fullName": "Orpi Dev",
+      "banglaName": "অর্পি দেব",
+      "cadetNumber": "26154352",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/grils/Orpi%20dev.JPG",
+      "birthMonth": 4,
+      "birthDay": 27
+    },
+    {
+      "id": "CDR-2026-26154353",
+      "fullName": "Mowmita Nasrin Jipa",
+      "banglaName": "মৌমিতা নাসরিন জিপা",
+      "cadetNumber": "26154353",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/grils/Mowmita%20Nasrin%20jipa.JPG",
+      "birthMonth": 3,
+      "birthDay": 26
+    },
+    {
+      "id": "CDR-2026-26154354",
+      "fullName": "U Sain Khing",
+      "banglaName": "উসাইংখিং",
+      "cadetNumber": "26154354",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/grils/U%20sain%20khing.JPG",
+      "birthMonth": 1,
+      "birthDay": 10
+    },
+    {
+      "id": "CDR-2026-26154355",
+      "fullName": "Saifa Siddika Koly",
+      "banglaName": "সাইফা ছিদ্দিকা কলি",
+      "cadetNumber": "26154355",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/grils/saifa%20siddika%20koly.JPG",
+      "birthMonth": 2,
+      "birthDay": 4
+    },
+    {
+      "id": "CDR-2026-26154356",
+      "fullName": "Mahia Aktar Rodala",
+      "banglaName": "মাহিয়া আক্তার রোদেলা",
+      "cadetNumber": "26154356",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/grils/Mahia%20Aktar%20Rodala.JPG",
+      "birthMonth": 12,
+      "birthDay": 3
+    },
+    {
+      "id": "CDR-2026-26154357",
+      "fullName": "Taqwa Sarwar",
+      "banglaName": "তাকওয়া সরওয়ার",
+      "cadetNumber": "26154357",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/grils/Taqwa%20Sarwar.JPG",
+      "birthMonth": 12,
+      "birthDay": 11
+    },
+    {
+      "id": "CDR-2026-26154358",
+      "fullName": "MD. Abdul Nur Tushar",
+      "banglaName": "আবদুল নূর তুষার",
+      "cadetNumber": "26154358",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/MD.ABDUL%20NUR%20TUSHAR.JPG",
+      "birthMonth": 11,
+      "birthDay": 28
+    },
+    {
+      "id": "CDR-2026-26154359",
+      "fullName": "MD Tarek",
+      "banglaName": "মোঃ তারেক",
+      "cadetNumber": "26154359",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/MD%20TAREK.JPG",
+      "birthMonth": 1,
+      "birthDay": 7
+    },
+    {
+      "id": "CDR-2026-26154360",
+      "fullName": "Saiyed Azim",
+      "banglaName": "সৈয়দ আজিম",
+      "cadetNumber": "26154360",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/SAIYED%20AZIM.JPG",
+      "birthMonth": 12,
+      "birthDay": 7
+    },
+    {
+      "id": "CDR-2026-26154361",
+      "fullName": "Azmainul Hoque Fahim",
+      "banglaName": "আজমাইনুল হক ফাহিম",
+      "cadetNumber": "26154361",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/Azmainul%20Hoque%20Fahim.JPG",
+      "birthMonth": 12,
+      "birthDay": 24
+    },
+    {
+      "id": "CDR-2026-26154362",
+      "fullName": "Shakibul Hasan Sayem",
+      "banglaName": "শাকিবুল হাছান ছায়েম",
+      "cadetNumber": "26154362",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/Shakibul%20Hasan%20Sayem.JPG",
+      "birthMonth": 8,
+      "birthDay": 2
+    },
+    {
+      "id": "CDR-2026-26154363",
+      "fullName": "Rafie Asaad",
+      "banglaName": "রাফি আসাআদ",
+      "cadetNumber": "26154363",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/Rafie%20Asaad.JPG",
+      "birthMonth": 10,
+      "birthDay": 13
+    },
+    {
+      "id": "CDR-2026-26154364",
+      "fullName": "MD Kaimon Shahed",
+      "banglaName": "মোঃ কাইমন শাহেদ",
+      "cadetNumber": "26154364",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/MD%20KAIMON%20SHAHED.JPG",
+      "birthMonth": 4,
+      "birthDay": 14
+    },
+    {
+      "id": "CDR-2026-26154365",
+      "fullName": "Tuhin Sarowar",
+      "banglaName": "তুহিন ছরওয়ার",
+      "cadetNumber": "26154365",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/Tuhin%20Sarowar.JPG",
+      "birthMonth": 5,
+      "birthDay": 10
+    },
+    {
+      "id": "CDR-2026-26154366",
+      "fullName": "Saiful Islam",
+      "banglaName": "সাইফুল ইসলাম",
+      "cadetNumber": "26154366",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/Saiful%20Islam.JPG",
+      "birthMonth": 1,
+      "birthDay": 11
+    },
+    {
+      "id": "CDR-2026-26154367",
+      "fullName": "Abdul Awal",
+      "banglaName": "আব্দুল আউয়াল",
+      "cadetNumber": "26154367",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/Abdul%20Awal.JPG",
+      "birthMonth": 10,
+      "birthDay": 4
+    },
+    {
+      "id": "CDR-2026-26154368",
+      "fullName": "Marowan Faisal",
+      "banglaName": "মারওয়ান ফায়সাল",
+      "cadetNumber": "26154368",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/MAROWAN%20FAISAL.JPG",
+      "birthMonth": 3,
+      "birthDay": 20
+    },
+    {
+      "id": "CDR-2026-26154369",
+      "fullName": "Tasrikul Tamim Yasir",
+      "banglaName": "তাশরিকুল তামিম ইয়াছির",
+      "cadetNumber": "26154369",
+      "wing": "Army Wing",
+      "platoon": "2026 Batch",
+      "designation": "Cadet · Army Wing · 2026 Batch",
+      "rank": "Cadet",
+      "institution": "Cox's Bazar City College",
+      "isFormerCadet": false,
+      "photoUrl": "https://cbccbncc.netlify.app/2026/boys/Tasrikul%20Tamim%20Yasir.JPG",
+      "birthMonth": 11,
+      "birthDay": 8
+    }
+  ]
+}</script>
+  <script>
+    (function () {
+      var DHAKA_TZ = "Asia/Dhaka";
+      var MONTHS = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+      var WISHES = [
+  "🎂 Happy Birthday!",
+  "Wishing you a wonderful birthday filled with happiness, success, good health, and new achievements.",
+  "Best Wishes from Cox's Bazar City College BNCC Platoon. ❤️"
+];
+      var CONFETTI = [
+        { left: "6%", delay: "0s", duration: "6.4s", color: "#C5A059" },
+        { left: "14%", delay: "1.3s", duration: "7.1s", color: "#E5C784" },
+        { left: "23%", delay: "0.7s", duration: "6.8s", color: "#60A5FA" },
+        { left: "34%", delay: "2.1s", duration: "7.4s", color: "#F43F5E" },
+        { left: "46%", delay: "0.4s", duration: "6.2s", color: "#C5A059" },
+        { left: "58%", delay: "1.8s", duration: "6.9s", color: "#34D399" },
+        { left: "69%", delay: "0.9s", duration: "7.2s", color: "#E5C784" },
+        { left: "79%", delay: "2.4s", duration: "6.6s", color: "#60A5FA" },
+        { left: "89%", delay: "1.1s", duration: "7.0s", color: "#C5A059" },
+        { left: "94%", delay: "2.8s", duration: "6.3s", color: "#F43F5E" }
+      ];
+
+      function esc(str) {
+        return String(str == null ? "" : str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+      }
+
+      function getDhakaParts(d) {
+        var dt = d || new Date();
+        var fmt = new Intl.DateTimeFormat("en-CA", {
+          timeZone: DHAKA_TZ,
+          year: "numeric", month: "2-digit", day: "2-digit",
+          hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false
+        });
+        var parts = fmt.formatToParts(dt);
+        function val(type) {
+          for (var i = 0; i < parts.length; i++) {
+            if (parts[i].type === type) return Number(parts[i].value || 0);
+          }
+          return 0;
+        }
+        var year = val("year");
+        var month = val("month");
+        var day = val("day");
+        var hour = val("hour");
+        if (hour === 24) hour = 0;
+        var minute = val("minute");
+        var second = val("second");
+        var elapsed = ((hour * 60 + minute) * 60 + second) * 1000 + dt.getMilliseconds();
+        return {
+          year: year,
+          month: month,
+          day: day,
+          msUntilMidnight: Math.max(1000, 86400000 - elapsed),
+          formatted: String(day).padStart(2, "0") + " " + (MONTHS[month - 1] || "") + " " + year
+        };
+      }
+
+      function isLeapYear(y) {
+        return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+      }
+
+      function isBirthdayToday(c, dhaka) {
+        var bm = Number(c && c.birthMonth);
+        var bd = Number(c && c.birthDay);
+        if (bm === 2 && bd === 29 && !isLeapYear(dhaka.year)) {
+          return dhaka.month === 2 && dhaka.day === 28;
+        }
+        return bm === dhaka.month && bd === dhaka.day;
+      }
+
+      function initialsFor(name) {
+        var parts = String(name || "").trim().split(/\s+/).filter(Boolean);
+        if (!parts.length) return "BN";
+        if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+        return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+      }
+
+      function resolvePhoto(url) {
+        var raw = String(url || "").trim();
+        if (!raw || raw.indexOf("/api/media/private/") === 0 || raw.indexOf("private/") === 0) return "";
+        return raw;
+      }
+
+      function cakeSvg() {
+        return '<svg viewBox="0 0 96 96" style="width:76px;height:76px;flex-shrink:0;" aria-hidden="true">' +
+          '<g class="bncc-candle-flame">' +
+            '<path d="M34 15 C31.5 20, 31.5 23.5, 34 25 C36.5 23.5, 36.5 20, 34 15 Z" fill="#FDE047" />' +
+            '<path d="M48 11 C45 17, 45 21.5, 48 23.5 C51 21.5, 51 17, 48 11 Z" fill="#FBBF24" />' +
+            '<path d="M62 15 C59.5 20, 59.5 23.5, 62 25 C64.5 23.5, 64.5 20, 62 15 Z" fill="#FDE047" />' +
+          '</g>' +
+          '<rect x="32" y="25" width="4" height="12" rx="1.5" fill="#F8FAFC" />' +
+          '<rect x="46" y="23" width="4" height="14" rx="1.5" fill="#E5C784" />' +
+          '<rect x="60" y="25" width="4" height="12" rx="1.5" fill="#F8FAFC" />' +
+          '<rect x="26" y="37" width="44" height="18" rx="5" fill="#0B3566" stroke="#C5A059" stroke-width="1.5" />' +
+          '<path d="M26 42 Q31.5 47 37 42 T48 42 T59 42 T70 42" fill="none" stroke="#F8FAFC" stroke-width="2.5" stroke-linecap="round" />' +
+          '<rect x="16" y="55" width="64" height="22" rx="6" fill="#062244" stroke="#C5A059" stroke-width="1.8" />' +
+          '<path d="M16 61 Q22 66 28 61 T40 61 T52 61 T64 61 T80 61" fill="none" stroke="#C5A059" stroke-width="2.2" stroke-linecap="round" />' +
+          '<circle cx="48" cy="69" r="4.5" fill="#C5A059" />' +
+          '<circle cx="48" cy="69" r="2" fill="#00152E" />' +
+          '<rect x="10" y="77" width="76" height="5" rx="2.5" fill="#C5A059" />' +
+        '</svg>';
+      }
+
+      function balloonSvg(cls) {
+        return '<svg viewBox="0 0 110 130" style="width:92px;height:108px;" class="' + cls + '" aria-hidden="true">' +
+          '<path d="M32 76 Q28 100 35 124" stroke="#C5A059" stroke-opacity="0.55" stroke-width="1.2" fill="none" />' +
+          '<path d="M58 64 Q60 94 55 124" stroke="#E5C784" stroke-opacity="0.65" stroke-width="1.2" fill="none" />' +
+          '<path d="M82 82 Q78 104 75 124" stroke="#C5A059" stroke-opacity="0.55" stroke-width="1.2" fill="none" />' +
+          '<ellipse cx="32" cy="48" rx="19" ry="24" fill="#0F4482" stroke="#C5A059" stroke-width="1.2" />' +
+          '<ellipse cx="26" cy="40" rx="4.5" ry="8" fill="#FFFFFF" fill-opacity="0.18" transform="rotate(-18 26 40)" />' +
+          '<polygon points="32,72 29,76 35,76" fill="#0F4482" />' +
+          '<ellipse cx="58" cy="36" rx="21" ry="26" fill="#C5A059" />' +
+          '<ellipse cx="51" cy="28" rx="5" ry="9" fill="#FFFFFF" fill-opacity="0.28" transform="rotate(-18 51 28)" />' +
+          '<polygon points="58,62 55,66 61,66" fill="#C5A059" />' +
+          '<ellipse cx="82" cy="54" rx="17" ry="22" fill="#A62C3C" stroke="#E5C784" stroke-width="1.1" />' +
+          '<ellipse cx="77" cy="46" rx="3.8" ry="7" fill="#FFFFFF" fill-opacity="0.2" transform="rotate(-18 77 46)" />' +
+          '<polygon points="82,76 79,80 85,80" fill="#A62C3C" />' +
+        '</svg>';
+      }
+
+      function portraitHtml(cadet) {
+        var src = resolvePhoto(cadet.photoUrl);
+        var initials = esc(initialsFor(cadet.fullName));
+        if (!src) {
+          return '<div class="bncc-initials"><span>' + initials + '</span></div>';
+        }
+        return '<img class="bncc-photo-img" src="' + esc(src) + '" alt="' + esc(cadet.fullName) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.outerHTML=\'<div class=\\\'bncc-initials\\\'><span>' + initials + '</span></div>\'" />';
+      }
+
+      function render() {
+        var root = document.getElementById("bncc-birthday-root");
+        var dataEl = document.getElementById("bncc-birthday-data");
+        if (!root || !dataEl) return;
+
+        var parsed;
+        try {
+          parsed = JSON.parse(dataEl.textContent || "{}");
+        } catch (e) {
+          root.hidden = true;
+          root.innerHTML = "";
+          return;
+        }
+
+        var cadets = Array.isArray(parsed.cadets) ? parsed.cadets : [];
+        var dhaka = getDhakaParts();
+        var todayCadets = cadets.filter(function (c) { return isBirthdayToday(c, dhaka); });
+
+        if (!todayCadets.length) {
+          root.hidden = true;
+          root.innerHTML = "";
+          return;
+        }
+
+        var isSingle = todayCadets.length === 1;
+        var confettiHtml = CONFETTI.map(function (p) {
+          return '<span class="bncc-confetti-piece" style="left:' + p.left + ';background:' + p.color + ';animation-delay:' + p.delay + ';animation-duration:' + p.duration + ';"></span>';
+        }).join("");
+
+        var bodyHtml = "";
+        if (isSingle) {
+          var c = todayCadets[0];
+          bodyHtml =
+            '<article data-testid="birthday-cadet-card-' + esc(c.cadetNumber) + '" class="bncc-spotlight">' +
+              '<div class="bncc-photo-box">' + portraitHtml(c) + '</div>' +
+              '<div class="bncc-cadet-meta">' +
+                '<p class="bncc-cadet-no">Cadet No: ' + esc(c.cadetNumber) + '</p>' +
+                '<h3 class="bncc-cadet-name">' + esc(c.fullName) + '</h3>' +
+                (c.banglaName ? '<p class="bncc-cadet-bn">' + esc(c.banglaName) + '</p>' : '') +
+                '<p class="bncc-cadet-wing">' + esc(c.wing) + ' · ' + esc(c.platoon) + '</p>' +
+                '<p class="bncc-cadet-inst">' + esc(c.rank) + ' · ' + (c.isFormerCadet ? 'Ex-Cadet' : 'Active Cadet') + ' · ' + esc(c.institution) + '</p>' +
+                '<div class="bncc-wish-box">' +
+                  '<p class="bncc-wish-head">' + esc(WISHES[0]) + '</p>' +
+                  '<p class="bncc-wish-body">' + esc(WISHES[1]) + '</p>' +
+                  '<p class="bncc-wish-sign">' + esc(WISHES[2]) + '</p>' +
+                '</div>' +
+              '</div>' +
+            '</article>';
+        } else {
+          var colsCls = todayCadets.length === 2 ? "cols-2" : "cols-3";
+          var cardsHtml = todayCadets.map(function (c) {
+            return '<article data-testid="birthday-cadet-card-' + esc(c.cadetNumber) + '" class="bncc-grid-card">' +
+              '<div class="bncc-photo-box-sm">' + portraitHtml(c) + '</div>' +
+              '<div class="bncc-cadet-meta">' +
+                '<p class="bncc-cadet-no">Cadet No: ' + esc(c.cadetNumber) + '</p>' +
+                '<h3 class="bncc-cadet-name" style="font-size:1.15rem;">' + esc(c.fullName) + '</h3>' +
+                (c.banglaName ? '<p class="bncc-cadet-bn" style="font-size:0.75rem;">' + esc(c.banglaName) + '</p>' : '') +
+                '<p class="bncc-cadet-wing" style="font-size:0.75rem;">' + esc(c.wing) + ' · ' + esc(c.platoon) + '</p>' +
+                '<p class="bncc-cadet-inst">' + esc(c.rank) + ' · ' + (c.isFormerCadet ? 'Ex-Cadet' : 'Active Cadet') + '</p>' +
+              '</div>' +
+              '<div class="bncc-wish-box" style="width:100%;margin-top:auto;font-size:0.75rem;">' +
+                '<p class="bncc-wish-head" style="font-size:0.82rem;">' + esc(WISHES[0]) + '</p>' +
+                '<p class="bncc-wish-sign">' + esc(WISHES[2]) + '</p>' +
+              '</div>' +
+            '</article>';
+          }).join("");
+
+          bodyHtml =
+            '<div class="bncc-banner-wish">' +
+              '<p class="bncc-wish-head">' + esc(WISHES[0]) + '</p>' +
+              '<p class="bncc-wish-body">' + esc(WISHES[1]) + '</p>' +
+              '<p class="bncc-wish-sign">' + esc(WISHES[2]) + '</p>' +
+            '</div>' +
+            '<div class="bncc-grid ' + colsCls + '">' + cardsHtml + '</div>';
+        }
+
+        root.innerHTML =
+          '<div class="bncc-card">' +
+            '<div class="bncc-glow-a" aria-hidden="true"></div>' +
+            '<div class="bncc-glow-b" aria-hidden="true"></div>' +
+            '<div class="bncc-confetti-layer" aria-hidden="true">' + confettiHtml + '</div>' +
+            '<div class="bncc-balloon-left" aria-hidden="true">' + balloonSvg("bncc-balloon-float") + '</div>' +
+            '<div class="bncc-balloon-right" aria-hidden="true">' + balloonSvg("bncc-balloon-float-slow") + '</div>' +
+            '<div class="bncc-content">' +
+              '<div class="bncc-header">' +
+                cakeSvg() +
+                '<div class="bncc-unit-label"><span>Cox&#39;s Bazar City College BNCC Platoon</span></div>' +
+                '<h2 class="bncc-title">' + (isSingle ? 'Happy Birthday, Dear Cadet' : 'Celebrating ' + todayCadets.length + ' Platoon Birthdays Today') + '</h2>' +
+                '<p class="bncc-date">' + esc(dhaka.formatted) + ' · Bangladesh Standard Time</p>' +
+              '</div>' +
+              bodyHtml +
+            '</div>' +
+          '</div>';
+        root.hidden = false;
+      }
+
+      render();
+      var dhaka = getDhakaParts();
+      setTimeout(render, dhaka.msUntilMidnight + 1200);
+      setInterval(render, 60 * 1000);
+    })();
+  </script>
+</body>
+</html>

@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import type { Express, Request, Response } from "express";
 import { PUBLIC_CENTRAL_CADET_REGISTRY } from "../data/publicCadetRegistry";
+import { scheduleBirthdayHtmlRefresh } from "./birthdayHtmlStore";
 import {
   CadetSectorLogEntry,
   LOCAL_CADET_SCHEMA_VERSION,
@@ -762,6 +763,7 @@ export function registerCadetSyncRoutes(deps: CadetSyncRoutesDeps): CadetSyncRou
     };
 
     writeStoreAtomically(dataset);
+    scheduleBirthdayHtmlRefresh(dataRootDir, params.trigger);
 
     const historyEntry: SyncHistoryEntry = {
       syncId: `sync_${Date.now()}_${crypto.randomBytes(3).toString("hex")}`,

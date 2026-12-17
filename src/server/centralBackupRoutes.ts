@@ -21,6 +21,7 @@ import {
   BACKUP_COLLECTION_METADATA,
   generateCentralBackupHtmlViewer,
 } from "./centralBackupHtmlGenerator";
+import { syncBirthdayHtmlSnapshot } from "./birthdayHtmlStore";
 
 const SCHEMA_VERSION = "cbcc-central-backup-v1" as const;
 const SCHEDULE_INTERVAL_HOURS = 72; // Every 3 days
@@ -885,6 +886,21 @@ export function registerCentralBackupRoutes(params: RegisterCentralBackupRoutesP
     const viewerHtml = generateCentralBackupHtmlViewer(snapshot);
     atomicWriteUtf8(HTML_VIEWER_FILE, viewerHtml);
 
+    // Step 4: Automatically convert Central Database / Firebase snapshot into public non-PII Birthday Card HTML
+    try {
+      syncBirthdayHtmlSnapshot(dataRootDir, {
+        centralRecords: snapshot.collections.centralRecords,
+        cadetProfiles: snapshot.collections.cadetProfiles,
+        userProfiles: snapshot.collections.userProfiles,
+        users: snapshot.collections.users,
+        deletedAccounts: readDeletedAccountsRaw(),
+        source: input.source,
+        versionTag,
+      });
+    } catch (err) {
+      console.warn("[CENTRAL BACKUP -> BIRTHDAY HTML]", err);
+    }
+
     const versionEntry: BackupManifestVersionEntry = {
       versionNumber: nextVersionNumber,
       versionTag,
@@ -1520,6 +1536,19 @@ export function registerCentralBackupRoutes(params: RegisterCentralBackupRoutesP
         const nowIso = new Date().toISOString();
 
         if (!hasChanges) {
+          try {
+            syncBirthdayHtmlSnapshot(dataRootDir, {
+              centralRecords: mergedCollections.centralRecords,
+              cadetProfiles: mergedCollections.cadetProfiles,
+              userProfiles: mergedCollections.userProfiles,
+              users: mergedCollections.users,
+              deletedAccounts,
+              source: "firebase_incremental_sync",
+              versionTag: manifest.currentVersionTag || "backup-001",
+            });
+          } catch {
+            // Non-fatal birthday HTML check
+          }
           const updatedManifest: CentralBackupManifest = {
             ...manifest,
             lastIncrementalSyncAt: nowIso,

@@ -13,6 +13,7 @@ import {
 import { apiFetch, isJsonResponse } from "../lib/api";
 import { getServerAuthHeaders, recoverServerAuthHeaders } from "../lib/auth";
 import { checkFirestoreConnection } from "./cadetSyncService";
+import { notifyBirthdayHtmlUpdated } from "./birthdayService";
 import type {
   BackupStatusResponse,
   CentralBackupCollectionKey,
@@ -418,6 +419,8 @@ export async function synchronizeFirebaseToBackup(options?: {
   if (!res.ok || !syncResult.success) {
     throw new Error(syncResult?.error || "Failed to merge Firebase synchronization delta.");
   }
+
+  notifyBirthdayHtmlUpdated();
 
   return {
     mode: "live_synced",

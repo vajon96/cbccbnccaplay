@@ -52,11 +52,23 @@ export default defineConfig(() => {
         },
         workbox: {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-          globIgnores: ['**/assets/aistudio/**', '**/assets-manifest.json'],
+          globIgnores: ['**/assets/aistudio/**', '**/assets-manifest.json', '**/birthday-card.html'],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           navigateFallback: `${basePath}index.html`,
           navigateFallbackDenylist: [/^\/api\//, new RegExp(`^${escapedBase}api/`)],
           runtimeCaching: [
+            {
+              urlPattern: /birthday-card\.html$/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'bncc-birthday-html-cache',
+                networkTimeoutSeconds: 4,
+                expiration: {
+                  maxEntries: 2,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+              },
+            },
             {
               urlPattern: /\/api\/.*/i,
               handler: 'NetworkOnly',

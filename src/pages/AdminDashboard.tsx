@@ -147,6 +147,7 @@ import {
   fetchCentralBackupStatus,
   synchronizeFirebaseToBackup,
 } from "../services/centralBackupService";
+import { syncFirebaseBirthdaysToHtml } from "../services/birthdayService";
 
 const MODULE_STORAGE_KEY = "cbcc_admin_active_module_v1";
 const VALID_MODULES = new Set<AdminModuleId>([
@@ -593,6 +594,8 @@ export function AdminDashboard() {
           });
           return;
         }
+        // Even if incremental backup ran recently (< 5 min), ensure Birthday Card HTML reflects latest Firebase state
+        void syncFirebaseBirthdaysToHtml({ minIntervalMs: 3 * 60 * 1000 }).catch(() => {});
       }
       setBackupModeState({
         mode: "live_synced",

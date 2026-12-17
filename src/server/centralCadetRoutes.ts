@@ -3,6 +3,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { buildHistoricalCentralCadetsSeed } from "../data/historicalCadetsSeed";
+import { scheduleBirthdayHtmlRefresh } from "./birthdayHtmlStore";
 import {
   cleanRawCell,
   computeMissingFields,
@@ -468,6 +469,7 @@ export function registerCentralCadetRoutes(params: RegisterCentralCadetRoutesPar
   function writeCentralStore(store: CentralCadetStore) {
     fs.mkdirSync(dataRootDir, { recursive: true });
     fs.writeFileSync(CENTRAL_CADETS_FILE, JSON.stringify(store, null, 2), "utf8");
+    scheduleBirthdayHtmlRefresh(dataRootDir, "central_cadet_update");
   }
 
   function seedInitialCentralStore(): CentralCadetStore {

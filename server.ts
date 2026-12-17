@@ -21,6 +21,7 @@ import { registerCertificateRoutes } from "./src/server/certificateRoutes";
 import { registerGalleryImportRoutes } from "./src/server/galleryImportRoutes";
 import { registerBnccAiRoutes } from "./src/server/bnccAiRoutes";
 import { registerBirthdayRoutes } from "./src/server/birthdayRoutes";
+import { scheduleBirthdayHtmlRefresh } from "./src/server/birthdayHtmlStore";
 import { registerCentralBackupRoutes } from "./src/server/centralBackupRoutes";
 import { registerPasswordChangeRoutes } from "./src/server/passwordChangeRoutes";
 import { registerNoticeStudioRoutes } from "./src/server/noticeStudioRoutes";
@@ -5291,6 +5292,7 @@ function readCadetSystemStore(): CadetSystemStore {
 function writeCadetSystemStore(store: CadetSystemStore) {
   fs.mkdirSync(DATA_ROOT_DIR, { recursive: true });
   fs.writeFileSync(CADET_SYSTEM_FILE, JSON.stringify(store, null, 2), "utf8");
+  scheduleBirthdayHtmlRefresh(DATA_ROOT_DIR, "cadet_system_update");
 }
 
 function makePermanentUserId(uid: string): string {

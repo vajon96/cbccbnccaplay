@@ -3,6 +3,10 @@ import fs from "fs";
 import path from "path";
 import { buildHistoricalCentralCadetsSeed } from "../data/historicalCadetsSeed";
 import {
+  extractBirthdayDataFromHtml,
+  extractEligibleBirthdayCadetsFromCollections,
+} from "../lib/birthdayHtmlGenerator";
+import {
   BIRTHDAY_REMINDER_MILESTONES,
   type AdminBirthdayReminder,
   type AdminBirthdayRemindersResponse,
@@ -13,10 +17,15 @@ import {
   formatRemainingDaysLabel,
   getDhakaDateParts,
   isBirthdayOnDhakaDate,
-  parseBirthMonthDay,
   sanitizeBirthdayPhotoUrl,
 } from "../lib/cadetBirthday";
 import type { CentralCadetRecord } from "../types/centralCadet";
+import {
+  getExistingBirthdayHtmlMeta,
+  readExistingBirthdayCardHtml,
+  syncBirthdayHtmlFromDiskStores,
+  syncBirthdayHtmlSnapshot,
+} from "./birthdayHtmlStore";
 
 export interface RegisterBirthdayRoutesParams {
   app: express.Express;
@@ -35,21 +44,9 @@ interface BirthdayRemindersStore {
   lastEvaluatedAt: string;
 }
 
-interface NormalizedEligibleCadet {
+interface NormalizedEligibleCadet extends PublicBirthdayCadet {
   dedupKey: string;
   cadetRecordId: string;
-  cadetNumber: string;
-  fullName: string;
-  banglaName: string;
-  wing: string;
-  platoon: string;
-  rank: string;
-  designation: string;
-  institution: string;
-  isFormerCadet: boolean;
-  photoUrl: string;
-  birthMonth: number;
-  birthDay: number;
 }
 
 function emptyRemindersStore(): BirthdayRemindersStore {
@@ -57,49 +54,6 @@ function emptyRemindersStore(): BirthdayRemindersStore {
     reminders: [],
     lastEvaluatedDhakaDate: "",
     lastEvaluatedAt: "",
-  };
-}
-
-function isIneligibleStatus(statusRaw?: string | null): boolean {
-  const s = String(statusRaw || "").trim();
-  if (!s) return false;
-  return /\b(suspended|inactive|rejected|removed|cancelled|deleted|banned)\b/i.test(s);
-}
-
-function normalizePhotoCandidate(urlRaw?: string | null): string {
-  const cleaned = sanitizeBirthdayPhotoUrl(urlRaw);
-  if (!cleaned) return "";
-  if (cleaned.startsWith("/api/media/private/") || cleaned.startsWith("private/")) {
-    return "";
-  }
-  return cleaned;
-}
-
-function buildDesignation(params: {
-  wing?: string;
-  platoon?: string;
-  rank?: string;
-  batch?: string;
-  isFormerCadet: boolean;
-}): { wing: string; platoon: string; designation: string } {
-  const wing = String(params.wing || "").trim() || "Army Wing";
-  const rawPlatoon = String(params.platoon || "").trim();
-  const batch = String(params.batch || "").trim();
-  const platoon =
-    rawPlatoon ||
-    (batch ? `Cox's Bazar City College BNCC Platoon (${batch})` : "Cox's Bazar City College BNCC Platoon");
-  const rank = String(params.rank || "").trim();
-
-  const parts = [
-    rank && !/^cadet$/i.test(rank) ? rank : params.isFormerCadet ? "Ex-Cadet" : "Cadet",
-    wing,
-    rawPlatoon || "CBCC BNCC Platoon",
-  ].filter(Boolean);
-
-  return {
-    wing,
-    platoon,
-    designation: Array.from(new Set(parts)).join(" · "),
   };
 }
 
@@ -119,28 +73,16 @@ export function registerBirthdayRoutes(params: RegisterBirthdayRoutesParams) {
   const DELETED_ACCOUNTS_FILE = path.join(dataRootDir, "deleted-accounts.json");
   const BIRTHDAY_REMINDERS_FILE = path.join(dataRootDir, "birthday-reminders.json");
 
-  function readDeletedIdentifiers(): {
-    deletedUids: Set<string>;
-    deletedRecordIds: Set<string>;
-  } {
-    const deletedUids = new Set<string>();
-    const deletedRecordIds = new Set<string>();
+  function readDeletedAccountsRaw(): any[] {
     try {
       if (fs.existsSync(DELETED_ACCOUNTS_FILE)) {
         const parsed = JSON.parse(fs.readFileSync(DELETED_ACCOUNTS_FILE, "utf8"));
-        if (Array.isArray(parsed)) {
-          for (const entry of parsed) {
-            if (entry?.uid) deletedUids.add(String(entry.uid).trim());
-            if (entry?.applicantId) deletedUids.add(String(entry.applicantId).trim());
-            if (entry?.centralRecordId) deletedRecordIds.add(String(entry.centralRecordId).trim());
-            if (entry?.targetRecordId) deletedRecordIds.add(String(entry.targetRecordId).trim());
-          }
-        }
+        return Array.isArray(parsed) ? parsed : [];
       }
     } catch {
       // Ignore unreadable archive
     }
-    return { deletedUids, deletedRecordIds };
+    return [];
   }
 
   function readCentralRecordsSafe(): CentralCadetRecord[] {
@@ -192,181 +134,20 @@ export function registerBirthdayRoutes(params: RegisterBirthdayRoutesParams) {
   function collectEligibleCadets(): NormalizedEligibleCadet[] {
     const centralRecords = readCentralRecordsSafe();
     const systemStore = readCadetSystemStore() || {};
-    const cadetProfiles: any[] = Array.isArray(systemStore.cadetProfiles)
-      ? systemStore.cadetProfiles
-      : [];
-    const users: any[] = Array.isArray(systemStore.users) ? systemStore.users : [];
-    const userProfiles: any[] = Array.isArray(systemStore.userProfiles)
-      ? systemStore.userProfiles
-      : [];
-
-    const { deletedUids, deletedRecordIds } = readDeletedIdentifiers();
-
-    const userByUid = new Map<string, any>();
-    for (const u of users) {
-      if (u?.uid) userByUid.set(String(u.uid).trim(), u);
-    }
-    const userProfileByUid = new Map<string, any>();
-    for (const up of userProfiles) {
-      if (up?.uid) userProfileByUid.set(String(up.uid).trim(), up);
-    }
-    const cadetProfileByUid = new Map<string, any>();
-    const cadetProfileByRecordId = new Map<string, any>();
-    const cadetProfileByNumber = new Map<string, any>();
-    for (const cp of cadetProfiles) {
-      if (cp?.userId) cadetProfileByUid.set(String(cp.userId).trim(), cp);
-      if (cp?.centralRecordId) cadetProfileByRecordId.set(String(cp.centralRecordId).trim(), cp);
-      for (const num of [cp?.currentProfileCadetNumber, cp?.officialCadetNumber, cp?.cadetNumber]) {
-        const cleanNum = String(num || "").trim().toUpperCase();
-        if (cleanNum) cadetProfileByNumber.set(cleanNum, cp);
-      }
-    }
-
-    const dedupMap = new Map<string, NormalizedEligibleCadet>();
-
-    for (const rec of centralRecords) {
-      const recId = String(rec?.internalRecordId || "").trim();
-      const rawNumber = String(
-        rec?.linkedProfileCadetNumber || rec?.officialCadetNumber || rec?.cadetNumber || ""
-      ).trim();
-      if (!recId || !rawNumber) continue;
-      if (deletedRecordIds.has(recId)) continue;
-      if (rec.claimedByUserId && deletedUids.has(String(rec.claimedByUserId).trim())) continue;
-      if (isIneligibleStatus(rec.currentOrFormerStatus)) continue;
-
-      const linkedUid = String(rec.claimedByUserId || "").trim();
-      const linkedUser = linkedUid ? userByUid.get(linkedUid) : undefined;
-      if (
-        linkedUser &&
-        (linkedUser.isActive === false || isIneligibleStatus(linkedUser.accountStatus))
-      ) {
-        continue;
-      }
-
-      const linkedCp =
-        cadetProfileByRecordId.get(recId) ||
-        (linkedUid ? cadetProfileByUid.get(linkedUid) : undefined) ||
-        cadetProfileByNumber.get(rawNumber.toUpperCase());
-
-      if (linkedCp && isIneligibleStatus(linkedCp.cadetStatus)) {
-        continue;
-      }
-
-      const linkedUp = linkedUid ? userProfileByUid.get(linkedUid) : undefined;
-      const parsedDob = parseBirthMonthDay(
-        rec.dateOfBirth || linkedUp?.dob || linkedUser?.dob || "",
-        rec.allDatesOfBirth
-      );
-      if (!parsedDob) continue;
-
-      const fullName = String(linkedCp?.fullNameEnglish || rec.fullName || "").trim();
-      if (!fullName) continue;
-
-      const rejectedPhoto = rec.photoApprovalStatus === "REJECTED";
-      const photoCandidate =
-        (!rejectedPhoto && normalizePhotoCandidate(linkedCp?.photoUrl)) ||
-        (!rejectedPhoto && normalizePhotoCandidate(rec.currentPhotoUrl)) ||
-        normalizePhotoCandidate(rec.originalPhotoUrl) ||
-        normalizePhotoCandidate(rec.profilePhotoUrl) ||
-        normalizePhotoCandidate(linkedUp?.photoURL) ||
-        "";
-
-      const isFormer =
-        typeof linkedCp?.cadetStatus === "string"
-          ? linkedCp.cadetStatus === "Ex-Cadet"
-          : Boolean(rec.isFormerCadet);
-
-      const desig = buildDesignation({
-        wing: linkedCp?.wing || rec.wing,
-        platoon: linkedCp?.platoon || rec.platoonResponsibility,
-        rank: linkedCp?.currentRank || rec.rank,
-        batch: rec.batch,
-        isFormerCadet: isFormer,
-      });
-
-      const canonicalKey = `CN:${String(rec.officialCadetNumber || rec.cadetNumber || recId)
-        .trim()
-        .toUpperCase()}`;
-
-      if (!dedupMap.has(canonicalKey)) {
-        dedupMap.set(canonicalKey, {
-          dedupKey: canonicalKey,
-          cadetRecordId: recId,
-          cadetNumber: rawNumber,
-          fullName,
-          banglaName: String(linkedCp?.fullNameBangla || rec.banglaName || "").trim(),
-          wing: desig.wing,
-          platoon: desig.platoon,
-          rank: String(linkedCp?.currentRank || rec.rank || (isFormer ? "Ex-Cadet" : "Cadet")).trim(),
-          designation: desig.designation,
-          institution: String(linkedCp?.institution || rec.institution || "Cox's Bazar City College").trim(),
-          isFormerCadet: isFormer,
-          photoUrl: photoCandidate,
-          birthMonth: parsedDob.birthMonth,
-          birthDay: parsedDob.birthDay,
-        });
-      }
-    }
-
-    // Also include active/ex-cadet profiles synced directly without a central record yet
-    for (const cp of cadetProfiles) {
-      const uid = String(cp?.userId || "").trim();
-      if (!uid || deletedUids.has(uid)) continue;
-      if (isIneligibleStatus(cp?.cadetStatus)) continue;
-      if (cp?.cadetStatus !== "Active Cadet" && cp?.cadetStatus !== "Ex-Cadet") continue;
-
-      const rawNumber = String(
-        cp?.currentProfileCadetNumber || cp?.officialCadetNumber || cp?.cadetNumber || ""
-      ).trim();
-      if (!rawNumber) continue;
-
-      const canonicalKey = `CN:${String(cp?.officialCadetNumber || cp?.cadetNumber || uid)
-        .trim()
-        .toUpperCase()}`;
-      if (dedupMap.has(canonicalKey)) continue;
-
-      const user = userByUid.get(uid);
-      if (user && (user.isActive === false || isIneligibleStatus(user.accountStatus))) {
-        continue;
-      }
-      const up = userProfileByUid.get(uid);
-      const parsedDob = parseBirthMonthDay(cp?.dateOfBirth || up?.dob || user?.dob || "");
-      if (!parsedDob) continue;
-
-      const fullName = String(cp?.fullNameEnglish || up?.fullNameEnglish || user?.displayName || "").trim();
-      if (!fullName) continue;
-
-      const isFormer = cp.cadetStatus === "Ex-Cadet";
-      const desig = buildDesignation({
-        wing: cp?.wing,
-        platoon: cp?.platoon,
-        rank: cp?.currentRank,
-        isFormerCadet: isFormer,
-      });
-
-      dedupMap.set(canonicalKey, {
-        dedupKey: canonicalKey,
-        cadetRecordId: String(cp?.centralRecordId || cp?.id || uid),
-        cadetNumber: rawNumber,
-        fullName,
-        banglaName: String(cp?.fullNameBangla || up?.fullNameBangla || "").trim(),
-        wing: desig.wing,
-        platoon: desig.platoon,
-        rank: String(cp?.currentRank || (isFormer ? "Ex-Cadet" : "Cadet")).trim(),
-        designation: desig.designation,
-        institution: String(cp?.institution || up?.institution || "Cox's Bazar City College").trim(),
-        isFormerCadet: isFormer,
-        photoUrl:
-          normalizePhotoCandidate(cp?.photoUrl) ||
-          normalizePhotoCandidate(cp?.originalPhotoUrl) ||
-          normalizePhotoCandidate(up?.photoURL) ||
-          "",
-        birthMonth: parsedDob.birthMonth,
-        birthDay: parsedDob.birthDay,
-      });
-    }
-
-    return Array.from(dedupMap.values());
+    const deletedAccounts = readDeletedAccountsRaw();
+    const projected = extractEligibleBirthdayCadetsFromCollections({
+      centralRecords,
+      cadetProfiles: Array.isArray(systemStore.cadetProfiles) ? systemStore.cadetProfiles : [],
+      userProfiles: Array.isArray(systemStore.userProfiles) ? systemStore.userProfiles : [],
+      users: Array.isArray(systemStore.users) ? systemStore.users : [],
+      deletedAccounts,
+      fallbackCentralRecords: buildHistoricalCentralCadetsSeed(),
+    });
+    return projected.map((c) => ({
+      ...c,
+      dedupKey: `CN:${String(c.cadetNumber || c.id).trim().toUpperCase()}`,
+      cadetRecordId: c.id,
+    }));
   }
 
   function toPublicBirthdayCadet(c: NormalizedEligibleCadet): PublicBirthdayCadet {
@@ -382,7 +163,7 @@ export function registerBirthdayRoutes(params: RegisterBirthdayRoutesParams) {
       rank: c.rank,
       institution: c.institution,
       isFormerCadet: c.isFormerCadet,
-      photoUrl: c.photoUrl,
+      photoUrl: sanitizeBirthdayPhotoUrl(c.photoUrl),
       birthMonth: c.birthMonth,
       birthDay: c.birthDay,
     };
@@ -516,22 +297,119 @@ export function registerBirthdayRoutes(params: RegisterBirthdayRoutesParams) {
     };
   }
 
-  // Public Non-PII Endpoint for Home Page Birthday Wishes
+  // Static HTML Serving Endpoint (ZERO database / Firebase queries on visitor page load!)
+  const rawBase = (process.env.VITE_BASE_PATH || "/").trim().replace(/^\/+|\/+$/g, "");
+  const basePrefix = rawBase ? `/${rawBase}` : "";
+  const htmlMountPaths = basePrefix ? ["", basePrefix] : [""];
+
+  for (const prefix of htmlMountPaths) {
+    app.get(`${prefix}/birthday-card.html`, (_req, res) => {
+      let html = readExistingBirthdayCardHtml(dataRootDir);
+      if (!html) {
+        html = syncBirthdayHtmlFromDiskStores(dataRootDir, {
+          source: "lazy_initial_html",
+        }).html;
+      }
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, must-revalidate");
+      return res.send(html);
+    });
+  }
+
+  // Public Non-PII Endpoint (reads pre-converted HTML snapshot first; zero DB requirement)
   app.get("/api/public/cadet-birthdays", rateLimit(5 * 60 * 1000, 180), (_req, res) => {
     res.setHeader("Cache-Control", "no-store, max-age=0");
     const dhaka = getDhakaDateParts();
-    const eligibleCadets = collectEligibleCadets();
+    let html = readExistingBirthdayCardHtml(dataRootDir);
+    if (!html) {
+      html = syncBirthdayHtmlFromDiskStores(dataRootDir, { source: "server_snapshot" }).html;
+    }
+    const extracted = extractBirthdayDataFromHtml(html);
+    const eligibleCadets: PublicBirthdayCadet[] = extracted
+      ? extracted.cadets
+      : collectEligibleCadets().map(toPublicBirthdayCadet);
+
     const birthdays = eligibleCadets
       .filter((c) => isBirthdayOnDhakaDate(c.birthMonth, c.birthDay, dhaka))
-      .sort((a, b) => a.cadetNumber.localeCompare(b.cadetNumber) || a.fullName.localeCompare(b.fullName))
-      .map(toPublicBirthdayCadet);
+      .sort((a, b) => a.cadetNumber.localeCompare(b.cadetNumber) || a.fullName.localeCompare(b.fullName));
 
     return res.json({
       dhakaDate: dhaka.isoDate,
       count: birthdays.length,
       birthdays,
+      source: "birthday_card_html",
+      generatedAt: extracted?.metadata?.generatedAt || null,
     });
   });
+
+  // Admin: Birthday Card HTML Status & Database/Firebase -> HTML Conversion
+  app.get("/api/admin/birthdays/html-status", requireAuth(fullAdminRoles), (_req, res) => {
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    let html = readExistingBirthdayCardHtml(dataRootDir);
+    if (!html) {
+      html = syncBirthdayHtmlFromDiskStores(dataRootDir, { source: "admin_status_init" }).html;
+    }
+    const extracted = extractBirthdayDataFromHtml(html);
+    const dhaka = getDhakaDateParts();
+    const todayCount = (extracted?.cadets || []).filter((c) =>
+      isBirthdayOnDhakaDate(c.birthMonth, c.birthDay, dhaka)
+    ).length;
+
+    return res.json({
+      dhakaDate: dhaka.isoDate,
+      todayCount,
+      metadata: extracted?.metadata || getExistingBirthdayHtmlMeta(dataRootDir),
+      htmlPath: "/birthday-card.html",
+    });
+  });
+
+  app.post(
+    "/api/admin/birthdays/convert-html",
+    rateLimit(5 * 60 * 1000, 60),
+    requireAuth(fullAdminRoles),
+    (req, res) => {
+      if (!verifySameOriginMutation(req)) {
+        return res.status(403).json({ error: "Cross-origin request rejected" });
+      }
+      const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+      const source = safeCleanText(body.source || "firebase_direct_sync", 80) || "firebase_direct_sync";
+      const versionTag = safeCleanText(body.versionTag || "", 60) || undefined;
+      const forceWrite = Boolean(body.forceWrite);
+
+      const cols = body.collections && typeof body.collections === "object" ? body.collections : null;
+      let result;
+      if (cols) {
+        const centralRecords = Array.isArray(cols.centralRecords) ? cols.centralRecords : [];
+        const cadetProfiles = Array.isArray(cols.cadetProfiles) ? cols.cadetProfiles : [];
+        const userProfiles = Array.isArray(cols.userProfiles) ? cols.userProfiles : [];
+        const users = Array.isArray(cols.users) ? cols.users : [];
+        result = syncBirthdayHtmlSnapshot(dataRootDir, {
+          centralRecords,
+          cadetProfiles,
+          userProfiles,
+          users,
+          deletedAccounts: readDeletedAccountsRaw(),
+          source,
+          versionTag,
+          forceWrite,
+        });
+      } else {
+        result = syncBirthdayHtmlFromDiskStores(dataRootDir, {
+          source,
+          versionTag,
+          forceWrite,
+        });
+      }
+
+      return res.json({
+        success: true,
+        updated: result.updated,
+        metadata: result.metadata,
+        totalEligibleCadets: result.metadata.totalEligibleCadets,
+        htmlPath: "/birthday-card.html",
+      });
+    }
+  );
 
   // Admin Informational Birthday Reminders Endpoint
   app.get("/api/admin/birthdays/reminders", requireAuth(fullAdminRoles), (_req, res) => {
@@ -581,7 +459,12 @@ export function registerBirthdayRoutes(params: RegisterBirthdayRoutesParams) {
     }
   );
 
-  // Run automatic server-side evaluation on startup & every 30 minutes
+  // Initialize pre-converted birthday-card.html & automatic reminders on startup
+  try {
+    syncBirthdayHtmlFromDiskStores(dataRootDir, { source: "server_startup" });
+  } catch (err) {
+    console.warn("[BIRTHDAY HTML] Initial HTML generation skipped:", err);
+  }
   try {
     evaluateAndPersistBirthdayReminders();
   } catch (err) {

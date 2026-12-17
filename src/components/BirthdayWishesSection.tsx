@@ -10,7 +10,10 @@ import {
   isBirthdayOnDhakaDate,
   sanitizeBirthdayPhotoUrl,
 } from "../lib/cadetBirthday";
-import { fetchPublicTodayBirthdays } from "../services/birthdayService";
+import {
+  BIRTHDAY_HTML_EVENT_NAME,
+  fetchPublicTodayBirthdays,
+} from "../services/birthdayService";
 
 const CONFETTI_PIECES = [
   { left: "6%", delay: "0s", duration: "6.4s", color: "#C5A059" },
@@ -202,6 +205,7 @@ export function BirthdayWishesSection() {
 
     window.addEventListener("focus", handleVisibilityOrFocus);
     document.addEventListener("visibilitychange", handleVisibilityOrFocus);
+    window.addEventListener(BIRTHDAY_HTML_EVENT_NAME, handleVisibilityOrFocus);
 
     return () => {
       window.clearTimeout(midnightTimeout);
@@ -209,6 +213,7 @@ export function BirthdayWishesSection() {
       window.clearInterval(refreshTimer);
       window.removeEventListener("focus", handleVisibilityOrFocus);
       document.removeEventListener("visibilitychange", handleVisibilityOrFocus);
+      window.removeEventListener(BIRTHDAY_HTML_EVENT_NAME, handleVisibilityOrFocus);
     };
   }, [loadedDhakaDate, loadTodayBirthdays]);
 
