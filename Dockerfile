@@ -12,9 +12,11 @@ WORKDIR /app
 
 ENV NODE_ENV=production
 ENV PORT=3000
-ENV DATA_DIR=/data/bncc-data
-ENV MEDIA_DIR=/data/bncc-media
+ENV TRUST_PROXY_HOPS=2
+ENV DATA_DIR=/var/data/bncc-data
+ENV MEDIA_DIR=/var/data/bncc-media
 ENV FIREBASE_PROJECT_ID=gen-lang-client-0584243831
+ENV FIREBASE_DATABASE_ID=cbcc-bncc-portal-db
 
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
@@ -23,7 +25,7 @@ COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/firebase-applet-config.json ./firebase-applet-config.json
 COPY --from=builder /app/public ./public
 
-RUN mkdir -p /data/bncc-data /data/bncc-media
+RUN mkdir -p /var/data/bncc-data /var/data/bncc-media
 
 EXPOSE 3000
 

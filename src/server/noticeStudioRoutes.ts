@@ -24,6 +24,7 @@ import type {
   NoticeVersionRecord,
   StudioNoticeRecord,
 } from "../types/noticeStudio";
+import type { BnccEmailService } from "./emailService";
 
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const VALID_STATUSES = new Set<NoticeStatus>([
@@ -63,6 +64,7 @@ export interface RegisterNoticeStudioRoutesParams {
   makeCadetSystemAuditEntry?: (params: any) => any;
   readCadetSystemStore?: () => any;
   writeCadetSystemStore?: (store: any) => void;
+  emailService?: BnccEmailService;
 }
 
 function hasUnsafeKeys(obj: unknown, depth = 0): boolean {
@@ -328,6 +330,7 @@ export function registerNoticeStudioRoutes(params: RegisterNoticeStudioRoutesPar
     makeCadetSystemAuditEntry,
     readCadetSystemStore,
     writeCadetSystemStore,
+    emailService,
   } = params;
 
   const STORE_FILE = path.join(dataRootDir, "notice-studio.json");
@@ -1144,6 +1147,37 @@ export function registerNoticeStudioRoutes(params: RegisterNoticeStudioRoutesPar
       store.notices[idx] = published;
       writeStore(store);
       appendAudit(actor, "NOTICE_PUBLISHED", published.id, `Published Notice ${published.noticeId} (v${published.currentVersion})`);
+      if (emailService && body?.sendEmailBroadcast !== false) {
+        const explicitRecipients = Array.isArray(body?.emailBroadcastRecipients)
+          ? body.emailBroadcastRecipients.map(String)
+          : [];
+        const sysEmails: string[] = [];
+        if (explicitRecipients.length === 0 && readCadetSystemStore) {
+          try {
+            const sysStore = readCadetSystemStore();
+            for (const u of sysStore?.users || []) {
+              if (u?.email && u?.accountStatus !== "Suspended") sysEmails.push(String(u.email));
+            }
+            for (const p of sysStore?.userProfiles || []) {
+              if (p?.email) sysEmails.push(String(p.email));
+            }
+          } catch {
+            // ignore
+          }
+        }
+        const recipients = explicitRecipients.length > 0 ? explicitRecipients : sysEmails;
+        if (recipients.length > 0) {
+          void emailService
+            .notifyNoticePublished({
+              noticeId: published.noticeId || published.id,
+              title: published.title,
+              memoNumber: published.memoNumber,
+              summary: published.shortDescription,
+              recipientEmails: recipients,
+            })
+            .catch(() => {});
+        }
+      }
       return res.json({ success: true, notice: published, version: versionRecord });
     }
   );

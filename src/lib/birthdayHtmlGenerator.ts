@@ -198,11 +198,19 @@ export function extractEligibleBirthdayCadetsFromCollections(
 
     if (!dedupMap.has(canonicalKey)) {
       const banglaName = String(linkedCp?.fullNameBangla || rec.banglaName || "").trim();
+      const batch = String(linkedCp?.batch || rec.batch || "").trim();
+      const hideCadetNumber =
+        rec.hideCadetNumberOnPublic === true ||
+        linkedCp?.hideCadetNumberOnPublic === true ||
+        rec.showCadetNumber === false ||
+        linkedCp?.showCadetNumber === false;
       dedupMap.set(canonicalKey, {
         id: recId,
         fullName,
         ...(banglaName ? { banglaName } : {}),
         cadetNumber: rawNumber,
+        ...(hideCadetNumber ? { showCadetNumber: false } : { showCadetNumber: true }),
+        ...(batch ? { batch } : {}),
         wing: desig.wing,
         platoon: desig.platoon,
         designation: desig.designation,
@@ -254,11 +262,16 @@ export function extractEligibleBirthdayCadetsFromCollections(
     });
 
     const banglaName = String(cp?.fullNameBangla || up?.fullNameBangla || "").trim();
+    const batch = String(cp?.batch || "").trim();
+    const hideCadetNumber =
+      cp?.hideCadetNumberOnPublic === true || cp?.showCadetNumber === false;
     dedupMap.set(canonicalKey, {
       id: String(cp?.centralRecordId || cp?.id || uid),
       fullName,
       ...(banglaName ? { banglaName } : {}),
       cadetNumber: rawNumber,
+      ...(hideCadetNumber ? { showCadetNumber: false } : { showCadetNumber: true }),
+      ...(batch ? { batch } : {}),
       wing: desig.wing,
       platoon: desig.platoon,
       designation: desig.designation,
@@ -345,6 +358,8 @@ export function generateBirthdayCardHtml(
       fullName: String(c.fullName || "").trim(),
       ...(c.banglaName ? { banglaName: String(c.banglaName).trim() } : {}),
       cadetNumber: String(c.cadetNumber || "").trim(),
+      ...(c.showCadetNumber === false ? { showCadetNumber: false } : { showCadetNumber: true }),
+      ...(c.batch ? { batch: String(c.batch).trim() } : {}),
       wing: String(c.wing || "Army Wing").trim(),
       platoon: String(c.platoon || "Cox's Bazar City College BNCC Platoon").trim(),
       designation: String(c.designation || "").trim(),
@@ -812,6 +827,19 @@ export function generateBirthdayCardHtml(
         return '<img class="bncc-photo-img" src="' + esc(src) + '" alt="' + esc(cadet.fullName) + '" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.outerHTML=\\'<div class=\\\\\\'bncc-initials\\\\\\'><span>' + initials + '</span></div>\\'" />';
       }
 
+      function getRequestedCadetToken() {
+        try {
+          var params = new URLSearchParams(window.location.search || "");
+          var q = (params.get("cadet") || params.get("id") || params.get("cadetNumber") || "").trim();
+          if (q) return q;
+          var hash = String(window.location.hash || "").replace(/^#/, "");
+          if (hash.indexOf("cadet=") === 0) {
+            return decodeURIComponent(hash.slice(6)).trim();
+          }
+        } catch (e) {}
+        return "";
+      }
+
       function render() {
         var root = document.getElementById("bncc-birthday-root");
         var dataEl = document.getElementById("bncc-birthday-data");
@@ -830,27 +858,46 @@ export function generateBirthdayCardHtml(
         var dhaka = getDhakaParts();
         var todayCadets = cadets.filter(function (c) { return isBirthdayToday(c, dhaka); });
 
-        if (!todayCadets.length) {
+        var requestedToken = getRequestedCadetToken();
+        var directCadet = null;
+        if (requestedToken) {
+          var needle = requestedToken.toLowerCase();
+          for (var i = 0; i < cadets.length; i++) {
+            var candidate = cadets[i];
+            if (
+              String(candidate.id || "").toLowerCase() === needle ||
+              String(candidate.cadetNumber || "").toLowerCase() === needle
+            ) {
+              directCadet = candidate;
+              break;
+            }
+          }
+        }
+
+        var visibleCadets = directCadet ? [directCadet] : todayCadets;
+        if (!visibleCadets.length) {
           root.hidden = true;
           root.innerHTML = "";
           return;
         }
 
-        var isSingle = todayCadets.length === 1;
+        var isSingle = visibleCadets.length === 1;
         var confettiHtml = CONFETTI.map(function (p) {
           return '<span class="bncc-confetti-piece" style="left:' + p.left + ';background:' + p.color + ';animation-delay:' + p.delay + ';animation-duration:' + p.duration + ';"></span>';
         }).join("");
 
         var bodyHtml = "";
         if (isSingle) {
-          var c = todayCadets[0];
+          var c = visibleCadets[0];
+          var showNo = c.showCadetNumber !== false && c.cadetNumber;
           bodyHtml =
             '<article data-testid="birthday-cadet-card-' + esc(c.cadetNumber) + '" class="bncc-spotlight">' +
               '<div class="bncc-photo-box">' + portraitHtml(c) + '</div>' +
               '<div class="bncc-cadet-meta">' +
-                '<p class="bncc-cadet-no">Cadet No: ' + esc(c.cadetNumber) + '</p>' +
+                (showNo ? '<p class="bncc-cadet-no">Cadet No: ' + esc(c.cadetNumber) + '</p>' : '') +
                 '<h3 class="bncc-cadet-name">' + esc(c.fullName) + '</h3>' +
                 (c.banglaName ? '<p class="bncc-cadet-bn">' + esc(c.banglaName) + '</p>' : '') +
+                (c.batch ? '<p class="bncc-cadet-bn" style="color:#E5C784;font-weight:700;">Batch: ' + esc(c.batch) + '</p>' : '') +
                 '<p class="bncc-cadet-wing">' + esc(c.wing) + ' · ' + esc(c.platoon) + '</p>' +
                 '<p class="bncc-cadet-inst">' + esc(c.rank) + ' · ' + (c.isFormerCadet ? 'Ex-Cadet' : 'Active Cadet') + ' · ' + esc(c.institution) + '</p>' +
                 '<div class="bncc-wish-box">' +
@@ -858,17 +905,22 @@ export function generateBirthdayCardHtml(
                   '<p class="bncc-wish-body">' + esc(WISHES[1]) + '</p>' +
                   '<p class="bncc-wish-sign">' + esc(WISHES[2]) + '</p>' +
                 '</div>' +
+                (directCadet && todayCadets.length > 1
+                  ? '<p style="margin:0.85rem 0 0;font-size:0.75rem;"><a href="?" style="color:#E5C784;font-weight:700;text-decoration:underline;">View all ' + todayCadets.length + ' birthdays today</a></p>'
+                  : '') +
               '</div>' +
             '</article>';
         } else {
-          var colsCls = todayCadets.length === 2 ? "cols-2" : "cols-3";
-          var cardsHtml = todayCadets.map(function (c) {
+          var colsCls = visibleCadets.length === 2 ? "cols-2" : "cols-3";
+          var cardsHtml = visibleCadets.map(function (c) {
+            var showNo = c.showCadetNumber !== false && c.cadetNumber;
             return '<article data-testid="birthday-cadet-card-' + esc(c.cadetNumber) + '" class="bncc-grid-card">' +
               '<div class="bncc-photo-box-sm">' + portraitHtml(c) + '</div>' +
               '<div class="bncc-cadet-meta">' +
-                '<p class="bncc-cadet-no">Cadet No: ' + esc(c.cadetNumber) + '</p>' +
+                (showNo ? '<p class="bncc-cadet-no">Cadet No: ' + esc(c.cadetNumber) + '</p>' : '') +
                 '<h3 class="bncc-cadet-name" style="font-size:1.15rem;">' + esc(c.fullName) + '</h3>' +
                 (c.banglaName ? '<p class="bncc-cadet-bn" style="font-size:0.75rem;">' + esc(c.banglaName) + '</p>' : '') +
+                (c.batch ? '<p class="bncc-cadet-bn" style="font-size:0.75rem;color:#E5C784;">Batch: ' + esc(c.batch) + '</p>' : '') +
                 '<p class="bncc-cadet-wing" style="font-size:0.75rem;">' + esc(c.wing) + ' · ' + esc(c.platoon) + '</p>' +
                 '<p class="bncc-cadet-inst">' + esc(c.rank) + ' · ' + (c.isFormerCadet ? 'Ex-Cadet' : 'Active Cadet') + '</p>' +
               '</div>' +
@@ -888,6 +940,10 @@ export function generateBirthdayCardHtml(
             '<div class="bncc-grid ' + colsCls + '">' + cardsHtml + '</div>';
         }
 
+        var headerDateText = directCadet
+          ? esc(String(directCadet.birthDay).padStart(2, "0") + " " + (MONTHS[(Number(directCadet.birthMonth) || 1) - 1] || "") + " " + dhaka.year)
+          : esc(dhaka.formatted);
+
         root.innerHTML =
           '<div class="bncc-card">' +
             '<div class="bncc-glow-a" aria-hidden="true"></div>' +
@@ -899,8 +955,8 @@ export function generateBirthdayCardHtml(
               '<div class="bncc-header">' +
                 cakeSvg() +
                 '<div class="bncc-unit-label"><span>Cox&#39;s Bazar City College BNCC Platoon</span></div>' +
-                '<h2 class="bncc-title">' + (isSingle ? 'Happy Birthday, Dear Cadet' : 'Celebrating ' + todayCadets.length + ' Platoon Birthdays Today') + '</h2>' +
-                '<p class="bncc-date">' + esc(dhaka.formatted) + ' · Bangladesh Standard Time</p>' +
+                '<h2 class="bncc-title">' + (isSingle ? ('Happy Birthday, ' + esc(visibleCadets[0].fullName)) : 'Celebrating ' + visibleCadets.length + ' Platoon Birthdays Today') + '</h2>' +
+                '<p class="bncc-date">' + headerDateText + ' · Bangladesh Standard Time</p>' +
               '</div>' +
               bodyHtml +
             '</div>' +
@@ -982,6 +1038,8 @@ export function extractBirthdayDataFromHtml(html: string): BirthdayHtmlEmbeddedP
         fullName,
         ...(item.banglaName ? { banglaName: String(item.banglaName).trim() } : {}),
         cadetNumber,
+        ...(item.showCadetNumber === false ? { showCadetNumber: false } : { showCadetNumber: true }),
+        ...(item.batch ? { batch: String(item.batch).trim() } : {}),
         wing: String(item.wing || "Army Wing").trim(),
         platoon: String(item.platoon || "Cox's Bazar City College BNCC Platoon").trim(),
         designation: String(item.designation || "").trim(),

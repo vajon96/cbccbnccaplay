@@ -25,9 +25,12 @@ import { scheduleBirthdayHtmlRefresh } from "./src/server/birthdayHtmlStore";
 import { registerCentralBackupRoutes } from "./src/server/centralBackupRoutes";
 import { registerPasswordChangeRoutes } from "./src/server/passwordChangeRoutes";
 import { registerNoticeStudioRoutes } from "./src/server/noticeStudioRoutes";
+import { createBnccEmailService, type BnccEmailService } from "./src/server/emailService";
+import { registerEmailRoutes } from "./src/server/emailRoutes";
 
 const app = express();
-app.set("trust proxy", 1);
+const TRUST_PROXY_HOPS = Math.max(1, Number(process.env.TRUST_PROXY_HOPS) || 2);
+app.set("trust proxy", TRUST_PROXY_HOPS);
 function resolvePort(): number {
   const args = process.argv.slice(2);
   for (let i = 0; i < args.length; i++) {
@@ -157,6 +160,7 @@ const EXAM_KEY_SECRET = crypto
   .digest();
 
 const ACTIVE_GEMINI_MODEL = "gemini-4-hydrogen";
+let emailService: BnccEmailService | null = null;
 
 let cachedAiClient: GoogleGenAI | null = null;
 function getAiClient(): GoogleGenAI {
@@ -262,15 +266,20 @@ function matchesConfiguredOrigin(origin: string): boolean {
 }
 
 function isSameHostOrigin(req: express.Request, origin: string): boolean {
-  const host = String(req.headers["x-forwarded-host"] || req.headers.host || "")
-    .split(",")[0]
-    .trim();
-  if (!host) return false;
+  let originHost = "";
   try {
-    return new URL(origin).host === host;
+    originHost = new URL(origin).host.toLowerCase();
   } catch {
     return false;
   }
+  if (!originHost) return false;
+  const candidateHosts = [
+    ...String(req.headers["x-forwarded-host"] || "")
+      .split(",")
+      .map((entry) => entry.trim().toLowerCase()),
+    String(req.headers.host || "").trim().toLowerCase(),
+  ].filter(Boolean);
+  return candidateHosts.includes(originHost);
 }
 
 function isOriginAllowed(req: express.Request, origin: string): boolean {
@@ -293,6 +302,9 @@ function isOriginAllowed(req: express.Request, origin: string): boolean {
 }
 
 app.use("/api", (req, res, next) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, private");
+  res.setHeader("Pragma", "no-cache");
+
   const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : "";
   const isPublicReadOnlyGet =
     (req.method === "GET" || req.method === "HEAD") &&
@@ -311,9 +323,15 @@ app.use("/api", (req, res, next) => {
         return next();
       }
       if (req.method === "OPTIONS") {
-        return res.status(403).json({ error: "Origin not allowed by CORS policy" });
+        return res.status(403).json({
+          error: "Origin not allowed by CORS policy",
+          code: "ORIGIN_NOT_ALLOWED",
+        });
       }
-      return res.status(403).json({ error: "Cross-origin request rejected" });
+      return res.status(403).json({
+        error: "Cross-origin request rejected",
+        code: "ORIGIN_NOT_ALLOWED",
+      });
     }
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
@@ -1438,6 +1456,25 @@ app.post("/api/auth/password-reset-request", rateLimit(15 * 60 * 1000, 10), (req
     targetId: resetRecord.applicantId,
     details: `Officer-assisted reset request submitted from IP ${ip}`,
   });
+
+  if (emailService) {
+    const statusSummary = emailService.getStatusSummary();
+    if (
+      statusSummary.settings.toggles.systemAlerts &&
+      statusSummary.settings.adminAlertRecipients.length > 0
+    ) {
+      for (const adminEmail of statusSummary.settings.adminAlertRecipients) {
+        void emailService
+          .sendEmail({
+            to: adminEmail,
+            subject: `Security Alert: Officer-Assisted Password Reset (${resetRecord.identifier})`,
+            html: `<p>An officer-assisted password reset request (<strong>${resetRecord.id}</strong>) was submitted on the BNCC portal for identifier <strong>${resetRecord.identifier}</strong> (Mobile: ${resetRecord.mobile}). Review it in Admin &gt; Security.</p>`,
+            category: "admin_system_alert",
+          })
+          .catch(() => {});
+      }
+    }
+  }
 
   // Always return uniform confirmation without leaking account existence
   return res.status(201).json({
@@ -3845,6 +3882,9 @@ app.post("/api/applications", rateLimit(10 * 60 * 1000, 30), (req, res) => {
 
   all.unshift(newRecord);
   writeStoredApplicants(all);
+  if (emailService) {
+    void emailService.notifyApplicationSubmitted(newRecord).catch(() => {});
+  }
   return res.status(201).json({
     success: true,
     application: sanitizePublicApplicantOut(newRecord),
@@ -3959,6 +3999,9 @@ app.patch("/api/applications/:id", requireAuth(FULL_ADMIN_ROLES), (req, res) => 
 
   all[idx] = next;
   writeStoredApplicants(all);
+  if (status !== undefined && emailService) {
+    void emailService.notifyApplicationDecision(next).catch(() => {});
+  }
   return res.json({ success: true, application: sanitizePublicApplicantOut(next) });
 });
 
@@ -3973,17 +4016,31 @@ app.post("/api/applications/bulk", requireAuth(FULL_ADMIN_ROLES), (req, res) => 
   }
   const idSet = new Set(ids);
   let all = readStoredApplicants();
+  const notifiedTargets: StoredOnlineApplicant[] = [];
   if (action === "Delete") {
     all = all.filter((a) => !idSet.has(a.id));
   } else {
-    const nextStatus = action === "Approve" ? "Approved" : "Rejected";
-    const nextRole = action === "Approve" ? "cadet" : "user";
+    const nextStatus: "Approved" | "Rejected" = action === "Approve" ? "Approved" : "Rejected";
+    const nextRole: "cadet" | "user" = action === "Approve" ? "cadet" : "user";
     const nowIso = new Date().toISOString();
-    all = all.map((a) =>
-      idSet.has(a.id) ? { ...a, status: nextStatus, role: nextRole, updatedAtIso: nowIso } : a
-    );
+    all = all.map((a) => {
+      if (!idSet.has(a.id)) return a;
+      const updated: StoredOnlineApplicant = {
+        ...a,
+        status: nextStatus,
+        role: nextRole,
+        updatedAtIso: nowIso,
+      };
+      notifiedTargets.push(updated);
+      return updated;
+    });
   }
   writeStoredApplicants(all);
+  if (emailService && notifiedTargets.length > 0) {
+    for (const target of notifiedTargets) {
+      void emailService.notifyApplicationDecision(target).catch(() => {});
+    }
+  }
   return res.json({ success: true });
 });
 
@@ -7383,6 +7440,36 @@ cadetSyncApi = registerCadetSyncRoutes({
   adminRoleList: ADMIN_ROLE_LIST,
 });
 
+emailService = createBnccEmailService({
+  dataRootDir: DATA_ROOT_DIR,
+  getPortalPublicUrl: () =>
+    (process.env.FRONTEND_URL || process.env.APP_URL || "https://cbccbncc.netlify.app").trim(),
+  readCadetEmailsForBirthdays: () => {
+    try {
+      const sys = readCadetSystemStore();
+      const profiles = sys.userProfiles || [];
+      const users = sys.users || [];
+      const cadets = sys.cadetProfiles || [];
+      const list: Array<{ name?: string; cadetNumber?: string; email?: string }> = [];
+      for (const c of cadets) {
+        const u = users.find((x: any) => x?.uid === c.userId || x?.id === c.userId);
+        const p = profiles.find((x: any) => x?.uid === c.userId);
+        const email = u?.email || p?.email;
+        if (email) {
+          list.push({
+            name: c.fullNameEnglish,
+            cadetNumber: c.currentProfileCadetNumber || c.cadetNumber,
+            email,
+          });
+        }
+      }
+      return list;
+    } catch {
+      return [];
+    }
+  },
+});
+
 registerCertificateRoutes({
   app,
   dataRootDir: DATA_ROOT_DIR,
@@ -7399,6 +7486,7 @@ registerCertificateRoutes({
   readStoredApplicants,
   makePermanentUserId,
   makeCadetSystemAuditEntry,
+  emailService,
 });
 
 registerBirthdayRoutes({
@@ -7640,6 +7728,7 @@ registerPasswordChangeRoutes({
       targetId: entry.targetId,
       details: entry.details,
     }),
+  emailService,
 });
 
 registerNoticeStudioRoutes({
@@ -7655,6 +7744,23 @@ registerNoticeStudioRoutes({
   makeCadetSystemAuditEntry,
   readCadetSystemStore,
   writeCadetSystemStore,
+  emailService,
+});
+
+registerEmailRoutes({
+  app,
+  emailService,
+  requireAuth,
+  rateLimit,
+  verifySameOriginMutation,
+  safeCleanText: (input: unknown, maxLen = 400) => safeCleanText(input, maxLen),
+  fullAdminRoles: FULL_ADMIN_ROLES,
+  parseCookies,
+  isHttpsRequest,
+  readCadetSystemStore,
+  readStoredApplicants,
+  readCentralStore: centralCadetApi?.readCentralStore,
+  appendSecurityAudit,
 });
 
 app.get("/api/cms/state", async (req, res) => {
@@ -7735,7 +7841,11 @@ app.get("/api/health", (_req, res) => {
   res.json({
     status: "ok",
     service: "CBCC BNCC Platoon Portal",
+    environment: process.env.NODE_ENV || "development",
+    uptimeSeconds: Math.round(process.uptime()),
+    trustProxyHops: TRUST_PROXY_HOPS,
     firebaseProjectId: FIREBASE_PROJECT_ID,
+    firebaseDatabaseId: FIREBASE_DATABASE_ID,
     corsConfigured: configuredOriginPatterns.length > 0,
     allowedOriginCount: configuredOriginPatterns.length,
     storageConfigured: {
@@ -7747,6 +7857,149 @@ app.get("/api/health", (_req, res) => {
       persistentMediaStorage: MEDIA_STORAGE.persistent,
     },
     timestamp: new Date().toISOString(),
+  });
+});
+
+function probeDirWritable(targetDir: string): boolean {
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+    const probeFile = path.join(targetDir, `.health-probe-${process.pid}-${Date.now()}`);
+    fs.writeFileSync(probeFile, "ok", "utf8");
+    fs.unlinkSync(probeFile);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readJsonFileSafe<T>(filePath: string, fallback: T): T {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    return (parsed ?? fallback) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+app.get("/api/admin/system-health", requireAuth(ADMIN_ROLE_LIST), (req, res) => {
+  const actor = (req as any).serverUser as ServerSessionUser;
+  const cookies = parseCookies(req);
+  const authHeader = String(req.headers.authorization || "");
+  const bearerPresent = authHeader.startsWith("Bearer ") && authHeader.length > 10;
+
+  const dataWritable = probeDirWritable(DATA_ROOT_DIR);
+  const mediaWritable = probeDirWritable(MEDIA_ROOT_DIR);
+
+  const cadetStore = readCadetSystemStore();
+  const centralStore = centralCadetApi?.readCentralStore?.();
+  const certStoreRaw = readJsonFileSafe<Record<string, any>>(
+    path.join(DATA_ROOT_DIR, "certificates-store.json"),
+    {}
+  );
+  const noticeStoreRaw = readJsonFileSafe<Record<string, any>>(
+    path.join(DATA_ROOT_DIR, "notice-studio.json"),
+    {}
+  );
+  const pwReqRaw = readJsonFileSafe<any>(
+    path.join(DATA_ROOT_DIR, "password-change-requests.json"),
+    []
+  );
+  const backupManifest = readJsonFileSafe<Record<string, any> | null>(
+    path.join(DATA_ROOT_DIR, "database-backups", "manifest.json"),
+    null
+  );
+  const cmsStore = readServerCmsStore();
+
+  const certCount = Array.isArray(certStoreRaw)
+    ? certStoreRaw.length
+    : Array.isArray(certStoreRaw?.certificates)
+    ? certStoreRaw.certificates.length
+    : Array.isArray(certStoreRaw?.items)
+    ? certStoreRaw.items.length
+    : typeof certStoreRaw?.applications === "object"
+    ? Object.keys(certStoreRaw.applications || {}).length
+    : 0;
+
+  const noticeCount = Array.isArray(noticeStoreRaw?.notices)
+    ? noticeStoreRaw.notices.length
+    : Array.isArray(noticeStoreRaw)
+    ? noticeStoreRaw.length
+    : 0;
+
+  const pwReqCount = Array.isArray(pwReqRaw)
+    ? pwReqRaw.length
+    : Array.isArray(pwReqRaw?.requests)
+    ? pwReqRaw.requests.length
+    : 0;
+
+  return res.json({
+    status: dataWritable && mediaWritable ? "healthy" : "degraded",
+    timestamp: new Date().toISOString(),
+    runtime: {
+      service: "CBCC BNCC Platoon Portal",
+      environment: process.env.NODE_ENV || "development",
+      nodeVersion: process.version,
+      uptimeSeconds: Math.round(process.uptime()),
+      trustProxyHops: TRUST_PROXY_HOPS,
+      forwardedProtoDetected: Boolean(req.headers["x-forwarded-proto"]),
+      forwardedHostDetected: Boolean(req.headers["x-forwarded-host"]),
+      vercelProxyDetected: Boolean(req.headers["x-vercel-id"] || req.headers["x-forwarded-host"]),
+    },
+    firebase: {
+      projectId: FIREBASE_PROJECT_ID,
+      databaseId: FIREBASE_DATABASE_ID,
+      webApiKeyConfigured: Boolean(FIREBASE_WEB_API_KEY),
+    },
+    securityAndEnv: {
+      sessionSecretConfigured: Boolean((process.env.SESSION_SECRET || "").trim()),
+      examKeySecretConfigured: Boolean((process.env.EXAM_KEY_SECRET || "").trim()),
+      adminLoginPasswordConfigured: Boolean((process.env.ADMIN_LOGIN_PASSWORD || "").trim()),
+      geminiApiKeyConfigured: Boolean((process.env.GEMINI_API_KEY || "").trim()),
+      bnccAiServiceConfigured: Boolean((process.env.BNCC_AI_URL || "").trim()),
+      corsConfigured: configuredOriginPatterns.length > 0,
+      allowedOriginCount: configuredOriginPatterns.length,
+    },
+    session: {
+      authenticated: true,
+      role: actor?.role || "unknown",
+      authSource: actor?.authSource || "unknown",
+      cookiePresent: Boolean(cookies["bncc_sid"]),
+      bearerPresent,
+      hasPermissionsMap: Boolean(actor?.permissions && Object.keys(actor.permissions).length > 0),
+    },
+    storage: {
+      dataDirConfigured: Boolean((process.env.DATA_DIR || "").trim()),
+      mediaDirConfigured: Boolean((process.env.MEDIA_DIR || "").trim()),
+      dataMode: DATA_STORAGE.mode,
+      mediaMode: MEDIA_STORAGE.mode,
+      persistentDataStorage: DATA_STORAGE.persistent,
+      persistentMediaStorage: MEDIA_STORAGE.persistent,
+      dataWritable,
+      mediaWritable,
+    },
+    stores: {
+      applicants: readStoredApplicants().length,
+      staffAccounts: readJsonArrayFile<StoredStaffCredential>(STAFF_AUTH_FILE).length,
+      cadetProfiles: Array.isArray(cadetStore?.cadetProfiles) ? cadetStore.cadetProfiles.length : 0,
+      portalUsers: Array.isArray(cadetStore?.users) ? cadetStore.users.length : 0,
+      centralCadets: Array.isArray(centralStore?.records) ? centralStore.records.length : 0,
+      certificates: certCount,
+      notices: noticeCount,
+      passwordChangeRequests: pwReqCount,
+      mediaAssets: readMediaMetaList().length,
+      exams: Array.isArray(readExamStore()?.exams) ? readExamStore().exams.length : 0,
+      cmsSynced: Boolean(cmsStore?.settings?.lastUpdated),
+      cmsLastUpdated: cmsStore?.settings?.lastUpdated || null,
+    },
+    backup: {
+      manifestPresent: Boolean(backupManifest),
+      latestVersion: backupManifest?.currentVersionTag || backupManifest?.latestVersion || null,
+      lastSnapshotAt: backupManifest?.lastBackupAt || backupManifest?.lastSnapshotAt || null,
+      lastSyncAt: backupManifest?.lastIncrementalSyncAt || backupManifest?.lastSyncAt || null,
+      totalVersions: Array.isArray(backupManifest?.versions) ? backupManifest.versions.length : 0,
+      lastIntegrityStatus: backupManifest?.latestIntegrityStatus || backupManifest?.lastIntegrityStatus || null,
+    },
   });
 });
 

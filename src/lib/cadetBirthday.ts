@@ -39,6 +39,8 @@ export interface PublicBirthdayCadet {
   fullName: string;
   banglaName?: string;
   cadetNumber: string;
+  showCadetNumber?: boolean;
+  batch?: string;
   wing: string;
   platoon: string;
   designation: string;
@@ -48,6 +50,35 @@ export interface PublicBirthdayCadet {
   photoUrl: string;
   birthMonth: number;
   birthDay: number;
+}
+
+export function buildPermanentBirthdayCardUrl(
+  baseUrl: string,
+  cadet: Pick<PublicBirthdayCadet, "id" | "cadetNumber">
+): string {
+  const cleanBase = String(baseUrl || "").trim().replace(/\/+$/, "");
+  const token = String(cadet.id || cadet.cadetNumber || "").trim();
+  if (!cleanBase) {
+    return token ? `/birthday-card.html?cadet=${encodeURIComponent(token)}` : "/birthday-card.html";
+  }
+  return token
+    ? `${cleanBase}/birthday-card.html?cadet=${encodeURIComponent(token)}`
+    : `${cleanBase}/birthday-card.html`;
+}
+
+export function maskEmailAddress(email: string): string {
+  const clean = String(email || "").trim();
+  const atIndex = clean.indexOf("@");
+  if (atIndex <= 0) return clean ? "***" : "";
+  const local = clean.slice(0, atIndex);
+  const domain = clean.slice(atIndex + 1);
+  if (local.length <= 2) {
+    return `${local[0] || "*"}***@${domain}`;
+  }
+  if (local.length <= 4) {
+    return `${local[0]}***${local[local.length - 1]}@${domain}`;
+  }
+  return `${local.slice(0, 2)}***${local.slice(-2)}@${domain}`;
 }
 
 export interface PublicBirthdaysResponse {

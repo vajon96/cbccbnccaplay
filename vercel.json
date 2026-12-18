@@ -4,11 +4,44 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
+      "source": "/api/:path*",
+      "destination": "https://cbcc-bncc-platoon-api.onrender.com/api/:path*"
+    },
+    {
+      "source": "/database-backups/:path*",
+      "destination": "https://cbcc-bncc-platoon-api.onrender.com/database-backups/:path*"
+    },
+    {
+      "source": "/cbcc-bncc-portal-db/database-backups/:path*",
+      "destination": "https://cbcc-bncc-platoon-api.onrender.com/cbcc-bncc-portal-db/database-backups/:path*"
+    },
+    {
+      "source": "/birthday-card.html",
+      "destination": "https://cbcc-bncc-platoon-api.onrender.com/birthday-card.html"
+    },
+    {
       "source": "/((?!api/).*)",
       "destination": "/index.html"
     }
   ],
   "headers": [
+    {
+      "source": "/api/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-store, no-cache, must-revalidate, proxy-revalidate"
+        },
+        {
+          "key": "Pragma",
+          "value": "no-cache"
+        },
+        {
+          "key": "Expires",
+          "value": "0"
+        }
+      ]
+    },
     {
       "source": "/(.*)",
       "headers": [

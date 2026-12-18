@@ -85,7 +85,7 @@ import {
 import { useAuth } from "../context/AuthContext";
 import { useCMS } from "../context/CMSContext";
 import { isAdminRole, normalizeRole, UserRole } from "../lib/rbac";
-import { apiFetch, resolveMediaUrl } from "../lib/api";
+import { apiFetch, isJsonResponse, resolveMediaUrl } from "../lib/api";
 import { AuditLogs } from "../components/modular/AuditLogs";
 import { NotificationCenter, type Notification as AdminBellNotification } from "../components/modular/NotificationCenter";
 import { AdminQrCodeModal } from "../components/AdminQrCodeModal";
@@ -112,6 +112,8 @@ import { NoticeStudioWorkspace } from "../components/admin/notice-studio/NoticeS
 import type { NoticeStudioSubModule } from "../types/noticeStudio";
 import { AdminBirthdayRemindersPanel } from "../components/admin/AdminBirthdayRemindersPanel";
 import { LocalSyncManagerCard } from "../components/admin/LocalSyncManagerCard";
+import { AdminSystemHealthPanel } from "../components/admin/AdminSystemHealthPanel";
+import { EmailManagementWorkspace } from "../components/admin/EmailManagementWorkspace";
 import { RecordDeletionModal } from "../components/admin/RecordDeletionModal";
 import { adminFetchCentralOverview } from "../services/centralCadetService";
 import {
@@ -178,6 +180,8 @@ const VALID_MODULES = new Set<AdminModuleId>([
   "logs",
   "settings",
   "security",
+  "email-management",
+  "system-health",
 ]);
 
 function normalizeApplicantStatusValue(status: unknown): "Pending" | "Approved" | "Rejected" {
@@ -470,6 +474,10 @@ export function AdminDashboard() {
   const [reauthPassword, setReauthPassword] = useState("");
   const [reauthError, setReauthError] = useState("");
   const [reauthing, setReauthing] = useState(false);
+  const [backendProxyIssue, setBackendProxyIssue] = useState<{
+    title: string;
+    message: string;
+  } | null>(null);
 
   const navigate = useNavigate();
   const {
@@ -604,8 +612,39 @@ export function AdminDashboard() {
       });
     };
 
+    const checkBackendHealthProxy = async () => {
+      try {
+        const res = await apiFetch("/api/health", { credentials: "include", cache: "no-store" });
+        if (cancelled) return;
+        if (!isJsonResponse(res)) {
+          setBackendProxyIssue({
+            title: "Backend API Proxy Unconfigured",
+            message:
+              "Requests to /api/health returned HTML instead of Express JSON. Check Vercel /api/:path* rewrite to your live Render backend.",
+          });
+          return;
+        }
+        if (res.status === 403) {
+          const payload = await res.json().catch(() => null);
+          if (payload?.code === "ORIGIN_NOT_ALLOWED") {
+            setBackendProxyIssue({
+              title: "Backend CORS Origin Rejected",
+              message:
+                "Add this Vercel domain to ALLOWED_ORIGINS in your Render backend environment settings.",
+            });
+            return;
+          }
+        }
+        setBackendProxyIssue(null);
+      } catch {
+        // Transient offline handled by backup mode diagnostics
+      }
+    };
+
+    void checkBackendHealthProxy();
     void hydrateBackupAndSync();
     const onOnline = () => {
+      void checkBackendHealthProxy();
       void hydrateBackupAndSync();
     };
     window.addEventListener("online", onOnline);
@@ -653,6 +692,18 @@ export function AdminDashboard() {
     const paramMod = searchParams.get("module");
     if (paramMod && VALID_MODULES.has(paramMod as AdminModuleId) && paramMod !== activeModule) {
       setActiveModule(paramMod as AdminModuleId);
+    }
+    const oauthStatus = searchParams.get("oauth");
+    if (oauthStatus === "connected") {
+      setToastMessage({
+        type: "success",
+        text: "Gmail OAuth 2.0 account connected successfully!",
+      });
+    } else if (oauthStatus === "error") {
+      setToastMessage({
+        type: "error",
+        text: "Google Gmail OAuth authorization did not complete. Please try again.",
+      });
     }
   }, [searchParams]);
 
@@ -2129,6 +2180,21 @@ export function AdminDashboard() {
 
         {/* Workspace Viewport */}
         <div className="p-4 sm:p-6 lg:p-8 space-y-6 flex-1">
+          {backendProxyIssue && activeModule !== "system-health" && (
+            <div className="bg-rose-950/60 border border-rose-500/40 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="space-y-0.5 text-xs">
+                <p className="font-bold text-rose-200">{backendProxyIssue.title}</p>
+                <p className="text-rose-100/80">{backendProxyIssue.message}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSelectModule("system-health")}
+                className="px-3.5 py-1.5 rounded-xl bg-[#C5A059] text-[#00152e] text-xs font-extrabold cursor-pointer"
+              >
+                Open System Health
+              </button>
+            </div>
+          )}
           {backupModeState.mode === "backup_mode" && activeModule !== "central-backup" && (
             <div className="bg-amber-950/50 border border-amber-500/35 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
               <div className="space-y-0.5 text-xs">
@@ -2952,14 +3018,16 @@ export function AdminDashboard() {
           {activeModule === "password-change-requests" && (
             <PasswordChangeManagementWorkspace
               currentAdminUid={firebaseUser?.uid || adminSession?.uid || adminSession?.id}
-              onNotify={handleWorkspaceNotify}
+              onNotify={(msg, type) => showToast(msg, type === "error" ? "error" : "success")}
               onCountsChanged={setPendingPasswordChangeCount}
             />
           )}
 
           {/* MODULE 4D: OFFICIAL BNCC CERTIFICATE GENERATION & MANAGEMENT */}
           {activeModule === "certificates" && (
-            <CertificateManagementWorkspace onNotify={handleWorkspaceNotify} />
+            <CertificateManagementWorkspace
+              onNotify={(msg, type) => showToast(msg, type === "error" ? "error" : "success")}
+            />
           )}
 
           {/* MODULE 5: MEDIA MANAGEMENT */}
@@ -3692,6 +3760,20 @@ export function AdminDashboard() {
                 )}
               </div>
             </div>
+          )}
+
+          {/* MODULE 13: EMAIL MANAGEMENT */}
+          {activeModule === "email-management" && (
+            <EmailManagementWorkspace onNotify={handleWorkspaceNotify} />
+          )}
+
+          {/* MODULE 14: PRODUCTION SYSTEM HEALTH */}
+          {activeModule === "system-health" && (
+            <AdminSystemHealthPanel
+              adminRole={adminSession?.role}
+              onRequireReauth={handleRequireCentralReauth}
+              onOpenBackupWorkspace={() => handleSelectModule("central-backup")}
+            />
           )}
         </div>
       </div>

@@ -9,6 +9,7 @@ import type {
   PasswordSecurityNotification,
   PasswordSecurityNotificationEvent,
 } from "../types/passwordChange";
+import type { BnccEmailService } from "./emailService";
 
 const AUTHORIZATION_TTL_MS = 30 * 60 * 1000; // 30 minutes short-lived authorization window
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -52,6 +53,7 @@ export interface RegisterPasswordChangeRoutesParams {
   readCentralStore: () => any;
   makeCadetSystemAuditEntry: (params: any) => any;
   appendSecurityAudit: (entry: { event: string; actor?: string; targetId?: string; details: string }) => void;
+  emailService?: BnccEmailService;
 }
 
 function hasUnsafeKeys(obj: unknown, depth = 0): boolean {
@@ -126,7 +128,28 @@ export function registerPasswordChangeRoutes(params: RegisterPasswordChangeRoute
     readCentralStore,
     makeCadetSystemAuditEntry,
     appendSecurityAudit,
+    emailService,
   } = params;
+
+  function resolveUnmaskedEmail(uid: string, sessionEmail?: string): string {
+    try {
+      const sysStore = readCadetSystemStore();
+      const userDoc = (sysStore.users || []).find((u: any) => u?.uid === uid || u?.id === uid);
+      const personalProfile = (sysStore.userProfiles || []).find((p: any) => p?.uid === uid);
+      const applicantRec = readStoredApplicants().find(
+        (a: any) => a?.ownerUid === uid || a?.id === uid
+      );
+      return String(
+        sessionEmail ||
+          userDoc?.email ||
+          personalProfile?.email ||
+          applicantRec?.studentEmail ||
+          ""
+      ).trim();
+    } catch {
+      return String(sessionEmail || "").trim();
+    }
+  }
 
   const REQUESTS_FILE = path.join(dataRootDir, "password-change-requests.json");
   const AUTH_TOKENS_FILE = path.join(dataRootDir, "password-change-authorizations.json");
@@ -594,6 +617,18 @@ export function registerPasswordChangeRoutes(params: RegisterPasswordChangeRoute
         details: `Password change request submitted by ${identity.displayName} (${identity.userId})`,
       });
 
+      if (emailService) {
+        void emailService
+          .notifyPasswordChangeEvent({
+            event: "submitted",
+            recipientEmail: resolveUnmaskedEmail(uid, sessionUser?.email),
+            displayName: identity.displayName,
+            userId: identity.userId,
+            requestId,
+          })
+          .catch(() => {});
+      }
+
       return res.status(201).json({
         success: true,
         request: newRequest,
@@ -801,6 +836,18 @@ export function registerPasswordChangeRoutes(params: RegisterPasswordChangeRoute
         details: `Authorized password change completed and single-use token invalidated for ${uid}`,
       });
 
+      if (emailService) {
+        void emailService
+          .notifyPasswordChangeEvent({
+            event: "completed",
+            recipientEmail: resolveUnmaskedEmail(uid, sessionUser?.email),
+            displayName: target.displayName,
+            userId: target.userId,
+            requestId,
+          })
+          .catch(() => {});
+      }
+
       return res.json({
         success: true,
         request: completedReq,
@@ -965,6 +1012,19 @@ export function registerPasswordChangeRoutes(params: RegisterPasswordChangeRoute
         details: `Approved request ${requestId} for ${existing.userUid} until ${expiresIso}`,
       });
 
+      if (emailService) {
+        void emailService
+          .notifyPasswordChangeEvent({
+            event: "approved",
+            recipientEmail: resolveUnmaskedEmail(existing.userUid),
+            displayName: existing.displayName,
+            userId: existing.userId,
+            requestId,
+            expiresAt: expiresIso,
+          })
+          .catch(() => {});
+      }
+
       return res.json({
         success: true,
         request: enrichForAdmin(updatedReq, allRequests),
@@ -1065,6 +1125,19 @@ export function registerPasswordChangeRoutes(params: RegisterPasswordChangeRoute
         targetId: requestId,
         details: `Rejected request ${requestId} for ${existing.userUid}: ${rejectionReason}`,
       });
+
+      if (emailService) {
+        void emailService
+          .notifyPasswordChangeEvent({
+            event: "rejected",
+            recipientEmail: resolveUnmaskedEmail(existing.userUid),
+            displayName: existing.displayName,
+            userId: existing.userId,
+            requestId,
+            reason: rejectionReason,
+          })
+          .catch(() => {});
+      }
 
       return res.json({
         success: true,

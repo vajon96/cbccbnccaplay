@@ -3,7 +3,7 @@ services:
     name: cbcc-bncc-platoon-api
     runtime: node
     plan: starter
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     disk:
@@ -15,12 +15,16 @@ services:
         value: production
       - key: PORT
         value: "3000"
+      - key: TRUST_PROXY_HOPS
+        value: "2"
       - key: DATA_DIR
         value: /var/data/bncc-data
       - key: MEDIA_DIR
         value: /var/data/bncc-media
       - key: FIREBASE_PROJECT_ID
         value: gen-lang-client-0584243831
+      - key: FIREBASE_DATABASE_ID
+        value: cbcc-bncc-portal-db
       - key: VITE_ADMIN_EMAIL
         value: sajondey102@gmail.com
       - key: ALLOWED_ORIGINS
@@ -33,3 +37,19 @@ services:
         sync: false
       - key: GEMINI_API_KEY
         sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: TOKEN_ENCRYPTION_KEY
+        generateValue: true
+      - key: BNCC_EMAIL_USER
+        sync: false
+      - key: BNCC_EMAIL_APP_PASSWORD
+        sync: false
+      - key: CRON_SECRET
+        generateValue: true

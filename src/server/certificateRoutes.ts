@@ -26,6 +26,7 @@ import type {
   PublicCertificateVerification,
   RankUpdateScope,
 } from "../types/certificate";
+import type { BnccEmailService } from "./emailService";
 
 export interface DuplicateCertificateOverride {
   userId: string;
@@ -62,6 +63,7 @@ export interface RegisterCertificateRoutesParams {
   readStoredApplicants: () => any[];
   makePermanentUserId: (uid: string) => string;
   makeCadetSystemAuditEntry: (params: any) => any;
+  emailService?: BnccEmailService;
 }
 
 const VALID_APPLICATION_STATUSES = new Set<CertificateStatus>([
@@ -285,7 +287,33 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
     readStoredApplicants,
     makePermanentUserId,
     makeCadetSystemAuditEntry,
+    emailService,
   } = params;
+
+  function resolveCadetEmail(userId: string, fallbackEmail?: string): string {
+    const cleanFallback = String(fallbackEmail || "").trim();
+    try {
+      const sysStore = readCadetSystemStore();
+      const userRec = (sysStore.users || []).find(
+        (u: any) => u?.uid === userId || u?.id === userId || u?.permanentUserId === userId
+      );
+      const personal = (sysStore.userProfiles || []).find((p: any) => p?.uid === userId);
+      const applicant = (readStoredApplicants() || []).find(
+        (a: any) => a?.ownerUid === userId || a?.id === userId
+      );
+      return (
+        String(
+          userRec?.email ||
+            personal?.email ||
+            applicant?.studentEmail ||
+            cleanFallback ||
+            ""
+        ).trim()
+      );
+    } catch {
+      return cleanFallback;
+    }
+  }
 
   const CERT_STORE_FILE = path.join(dataRootDir, "certificates-store.json");
   const CERT_PDF_DIR = path.join(mediaRootDir, "certificates");
@@ -913,6 +941,17 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
         })
       );
       writeCertificateStore(store);
+      if (status === "Pending" && emailService) {
+        void emailService
+          .notifyCertificateEvent({
+            event: "applied",
+            recipientEmail: resolveCadetEmail(uid, session?.email),
+            cadetName: draftData.cadetNameEnglish || record.submittedByName,
+            cadetNumber: record.cadetNumber,
+            certificateType: record.certificateType,
+          })
+          .catch(() => {});
+      }
       return res.status(201).json({ success: true, application: record });
     }
   );
@@ -1261,6 +1300,22 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       }
 
       writeCertificateStore(store);
+      if (
+        emailService &&
+        nextStatus !== existing.status &&
+        (nextStatus === "Rejected" || nextStatus === "Revision Required")
+      ) {
+        void emailService
+          .notifyCertificateEvent({
+            event: "rejected",
+            recipientEmail: resolveCadetEmail(updated.userId),
+            cadetName: updated.draftData?.cadetNameEnglish || updated.submittedByName || "Cadet",
+            cadetNumber: updated.draftData?.cadetNumber || updated.cadetNumber,
+            certificateType: updated.certificateType,
+            reason: updated.rejectionOrRevisionReason || updated.adminReviewNotes || nextStatus,
+          })
+          .catch(() => {});
+      }
       return res.json({ success: true, application: updated, diffs });
     }
   );
@@ -1590,6 +1645,19 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       );
 
       writeCertificateStore(store);
+      if (emailService) {
+        void emailService
+          .notifyCertificateEvent({
+            event: "approved",
+            recipientEmail: resolveCadetEmail(existing.userId),
+            cadetName: finalDraft.cadetNameEnglish || existing.submittedByName || "Cadet",
+            cadetNumber: finalDraft.cadetNumber,
+            certificateType: finalDraft.certificateType,
+            serialNumber,
+            certificateId,
+          })
+          .catch(() => {});
+      }
       return res.status(201).json({
         success: true,
         application: store.applications[idx],
@@ -1871,6 +1939,19 @@ export function registerCertificateRoutes(params: RegisterCertificateRoutesParam
       );
 
       writeCertificateStore(store);
+      if (emailService && !targetUserId.startsWith("manual_")) {
+        void emailService
+          .notifyCertificateEvent({
+            event: "approved",
+            recipientEmail: resolveCadetEmail(targetUserId),
+            cadetName: finalDraft.cadetNameEnglish || "Cadet",
+            cadetNumber: finalDraft.cadetNumber,
+            certificateType: finalDraft.certificateType,
+            serialNumber,
+            certificateId,
+          })
+          .catch(() => {});
+      }
       return res.status(201).json({
         success: true,
         application: directApp,

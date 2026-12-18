@@ -29,6 +29,8 @@ import {
   CheckCircle2,
   Archive,
   LayoutTemplate,
+  Activity,
+  Mail,
 } from "lucide-react";
 
 export type AdminModuleId =
@@ -58,7 +60,9 @@ export type AdminModuleId =
   | "notifications"
   | "logs"
   | "settings"
-  | "security";
+  | "security"
+  | "email-management"
+  | "system-health";
 
 export const ADMIN_MODULE_LABELS: Record<AdminModuleId, { title: string; subtitle: string; group: string }> = {
   overview: {
@@ -194,6 +198,16 @@ export const ADMIN_MODULE_LABELS: Record<AdminModuleId, { title: string; subtitl
   security: {
     title: "Security & Alerts",
     subtitle: "Password reset alerts, session status, and access controls",
+    group: "SYSTEM",
+  },
+  "email-management": {
+    title: "Email Management",
+    subtitle: "Gmail OAuth 2.0, Official SMTP, bulk compose, automated alerts & delivery history",
+    group: "SYSTEM",
+  },
+  "system-health": {
+    title: "System Health",
+    subtitle: "Backend proxy, Firebase, Firestore, storage persistence & deployment diagnostics",
     group: "SYSTEM",
   },
 };
@@ -368,6 +382,8 @@ export function AdminSidebar({
       icon: Shield,
       badge: pendingResetsCount > 0 ? pendingResetsCount : undefined,
     },
+    { id: "email-management", label: "Email Management", icon: Mail },
+    { id: "system-health", label: "System Health", icon: Activity },
   ];
 
   const sidebarContent = (
